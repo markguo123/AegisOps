@@ -40,7 +40,10 @@ func unixBody(windows string) string {
 	s := strings.ReplaceAll(windows, "%*", "$@")
 	s = strings.ReplaceAll(s, "exit /b ", "exit ")
 	s = strings.ReplaceAll(s, "ping -n 5 127.0.0.1 >nul", "sleep 2")
-	s = envVarRe.ReplaceAllString(s, `$$1`)
+	// %VAR% → $VAR：用函数替换避免 $ 在替换串里被当成引用（$$1 会输出字面 "$1"）。
+	s = envVarRe.ReplaceAllStringFunc(s, func(m string) string {
+		return "$" + m[1:len(m)-1] // 去掉两侧 %，保留变量名
+	})
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	return strings.ReplaceAll(s, "\r", "\n")
 }
@@ -52,6 +55,24 @@ var envVarRe = regexp.MustCompile(`%([A-Za-z_][A-Za-z0-9_]*)%`)
 func fakeKubectl(t *testing.T, body string) string {
 	t.Helper()
 	return writeKubectlScript(t, body)
+}
+
+// TestUnixBody 锁定批处理→sh 的转换：%VAR% 必须变成 $VAR（不是字面 $1），
+// 退出码/休眠/行尾同步转换。这条用例是 Linux CI 上 KUBECONFIG=en env 回归的护栏。
+func TestUnixBody(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"echo ARGS:%*", "echo ARGS:$@"},
+		{"echo KUBECONFIG=%KUBECONFIG%", "echo KUBECONFIG=$KUBECONFIG"},
+		{"echo MODEL=[%AEGISOPS_TEST_MODEL_KEY%] KUBECONFIG=[%KUBECONFIG%]",
+			"echo MODEL=[$AEGISOPS_TEST_MODEL_KEY] KUBECONFIG=[$KUBECONFIG]"},
+		{"echo boom\r\nexit /b 3", "echo boom\nexit 3"},
+		{"echo stream-marker\r\nping -n 5 127.0.0.1 >nul", "echo stream-marker\nsleep 2"},
+	}
+	for _, c := range cases {
+		if got := unixBody(c.in); got != c.want {
+			t.Errorf("unixBody(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
 }
 
 func TestRunKubectlSuccess(t *testing.T) {
