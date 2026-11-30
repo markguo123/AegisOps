@@ -31,6 +31,7 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 	defer func() { a.SetState(AgentStateDone) }()
 	a.clearSensitiveValues()
 	a.flowContextBudget = nil
+	a.flowPlanRevision = 0
 	sensitiveContext := false
 	a.unknownWrite = false
 	a.decisionUnresolved = false

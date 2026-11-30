@@ -16,6 +16,7 @@ import type {
   ChatTokenUsage,
   ChatToolCall,
   ChatTurn,
+  ChatTurnPlan,
 } from '@/api/chat'
 
 export interface ChatState {
@@ -264,6 +265,15 @@ export function applyChatEvent(state: ChatState, event: ChatEvent): ApplyResult 
       })
       break
     }
+    case 'plan.updated': {
+      // 任务进度清单是回合级覆盖对象（方案 14 §12.3）：每次事件携带完整清单，
+      // 只以 Agent 明确声明为依据，不从工具调用记录推算。
+      const plan = data.plan as ChatTurnPlan | undefined
+      if (plan && Array.isArray(plan.items)) {
+        next = touchTurn(next, String(plan.turn_id ?? turnID), { plan: { ...plan } })
+      }
+      break
+    }
     default:
       break
   }
@@ -336,6 +346,33 @@ export function totalTokenUsage(state: ChatState): ChatTokenUsage {
 /** 是否仍有运行中的 Turn（用于输入框停止按钮与“正在生成”状态）。 */
 export function hasActiveTurn(state: ChatState): boolean {
   return activeTurn(state) !== null
+}
+
+/** 任务进度：分子是已完成（done）项数，分母是当前计划总项数（方案 14 §12.3）。 */
+export function planProgress(plan: ChatTurnPlan | null | undefined): { done: number; total: number } {
+  if (!plan || !plan.items.length) {
+    return { done: 0, total: 0 }
+  }
+  let done = 0
+  for (const item of plan.items) {
+    if (item.status === 'done') {
+      done += 1
+    }
+  }
+  return { done, total: plan.items.length }
+}
+
+/** 收起态的当前工作文案：取进行中项，其次首个待处理项；都没有时返回空。 */
+export function planCurrentLabel(plan: ChatTurnPlan | null | undefined): string {
+  if (!plan) {
+    return ''
+  }
+  const running = plan.items.find((item) => item.status === 'running')
+  if (running) {
+    return running.title
+  }
+  const pending = plan.items.find((item) => item.status === 'pending')
+  return pending ? pending.title : ''
 }
 
 /** 等待状态的可读文案；没有等待时不显示。 */

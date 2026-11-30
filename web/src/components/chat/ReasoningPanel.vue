@@ -14,11 +14,14 @@ const props = withDefaults(
     streaming: boolean
     /** 未手动操作时的初始展开态（默认折叠，仅流式时自动展开）。 */
     defaultOpen?: boolean
+    /** §12.1 嵌入「查看过程」步骤详情：步骤行已是头部，正文直接常显。 */
+    embedded?: boolean
   }>(),
   {
     text: '',
     streaming: false,
     defaultOpen: false,
+    embedded: false,
   },
 )
 
@@ -47,15 +50,15 @@ function toggle(): void {
 </script>
 
 <template>
-  <section class="reasoning" :class="{ open, streaming }">
-    <button type="button" class="reasoning-head" @click="toggle" :aria-expanded="open">
+  <section class="reasoning" :class="{ open, streaming, embedded }">
+    <button v-if="!embedded" type="button" class="reasoning-head" @click="toggle" :aria-expanded="open">
       <span class="reasoning-dot" :class="{ on: streaming }"></span>
       <span class="reasoning-title">思考过程</span>
       <span v-if="streaming" class="reasoning-hint">推理中…</span>
       <span v-else-if="hasContent" class="reasoning-summary">{{ summary }}</span>
       <el-icon class="reasoning-caret" :class="{ open }"><ArrowDown /></el-icon>
     </button>
-    <div v-if="open" class="reasoning-body">
+    <div v-if="embedded || open" class="reasoning-body">
       <pre class="reasoning-text"><template v-if="hasContent">{{ text }}</template><template v-else><el-icon class="reasoning-loading"><View /></el-icon> 正在思考…</template></pre>
       <p class="reasoning-foot">reasoning · 仅为模型推理过程，不进入最终报告</p>
     </div>
@@ -68,6 +71,18 @@ function toggle(): void {
   max-width: 820px;
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius);
+}
+
+/* 嵌入步骤详情时不再另画卡片外壳，由步骤行提供边界 */
+.reasoning.embedded {
+  border: 0;
+  border-radius: 0;
+}
+
+.reasoning.embedded .reasoning-body {
+  border-top: 0;
+  background: transparent;
+  padding: 4px 2px;
 }
 
 .reasoning-head {

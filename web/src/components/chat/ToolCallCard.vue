@@ -12,6 +12,7 @@ import StructuredTable from './render/StructuredTable.vue'
 import StructuredKv from './render/StructuredKv.vue'
 import StructuredEvents from './render/StructuredEvents.vue'
 import { maskSensitiveValues, parseJsonLoose, stripUntrusted } from './render/constants'
+import { toolActionLabel } from './turn'
 import copyText from '@/composables/useClipboard'
 
 /**
@@ -124,16 +125,8 @@ watch(
   },
 )
 
-const displayName = computed(() => {
-  const names: Record<string, string> = {
-    get_pods: '检查 Pod 状态', get_pod: '查看 Pod 详情', get_logs: '读取容器日志',
-    get_resource: '查看资源详情', list_resources: '查询资源列表', diagnose_resource: '诊断资源',
-    get_resources: '查询资源', get_statefulset: '查看 StatefulSet',
-    get_secret_info: '检查 Secret 元数据', read_tool_result: '读取检查结果',
-    kubectl: '执行集群命令', get_events: '查看集群事件',
-  }
-  return names[props.tool.name] ?? props.tool.name
-})
+// §12.1：动作标签与「查看过程」步骤行共用 turn.ts 的同一份映射。
+const displayName = computed(() => toolActionLabel(props.tool.name))
 
 const riskTag = computed<'danger' | 'warning' | 'info' | 'primary'>(() => {
   const risk = props.tool.risk?.toUpperCase() ?? ''

@@ -2,12 +2,12 @@
 import { apiPost } from '@/api/request'
 import DiagnosticMemories from './DiagnosticMemories.vue'
 import { parseDiagnosticMemoryDraft, type DiagnosticMemoryDraft } from './diagnosticMemoryDraft'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ChatDotRound, RefreshRight } from '@element-plus/icons-vue'
 
-import { fetchTimeline, type ChatToolCall } from '@/api/chat'
+import { fetchTimeline } from '@/api/chat'
 import type { SessionSummary } from '@/api/sessions'
 import { branchSession, getBranchOrigin, listChatModels, type BranchOrigin } from '@/api/sessions'
 import {
@@ -26,6 +26,8 @@ import MessageTimeline from '@/components/chat/MessageTimeline.vue'
 import ComposerBox from '@/components/chat/ComposerBox.vue'
 import TaskStatusBar from '@/components/chat/TaskStatusBar.vue'
 import TokenUsageBadge from '@/components/chat/TokenUsageBadge.vue'
+import ContextUsagePanel from '@/components/chat/ContextUsagePanel.vue'
+import { computeContextUsage, formatUsagePercent } from '@/utils/contextUsage'
 import TechEmptyState from '@/components/TechEmptyState.vue'
 import {useClusterAccess} from '@/composables/useClusterAccess'
 import { buildSessionMarkdown, markdownFileName } from '@/utils/exportMarkdown'
@@ -86,46 +88,14 @@ function reviewMemorySuggestion() {
   reviewedMemoryTurn.value = latestTurn.value?.turn_id ?? ''
 }
 
-const latestTools = computed<ChatToolCall[]>((previous) => {
-  const turnId = latestTurn.value?.turn_id
-  const tools = stream.items.value.flatMap(item =>
-    item.type === 'tool' && item.tool.turn_id === turnId ? [item.tool] : [],
-  )
-  return previous?.length === tools.length && tools.every((tool, index) => tool === previous[index])
-    ? previous
-    : tools
-})
-const runStatus = computed(() => {
-  const turn = latestTurn.value
-  if (turn?.status === 'waiting') {
-    if (turn.wait_reason === 'question') return '等待你补充信息'
-    if (turn.wait_reason === 'secret') return '等待你提供所需的值'
-    return '等待你确认'
-  }
-  if (turn?.status === 'running') return '处理中'
-  if (turn?.status === 'pending') return '已接收'
-  if (turn?.status === 'failed') return '上一轮未完成'
-  if (turn?.status === 'canceled') return '上一轮已停止'
-  return ''
-})
 const contextBudget = computed(() => {
   const sample = latestTurn.value?.context_budget
   if (!stream.running.value && nextModel.value && sample?.model_id && sample.model_id !== nextModel.value) return undefined
   return sample
 })
-const contextPercent = computed(() => {
-  const sample = contextBudget.value
-  if (!sample || sample.unavailable || sample.window <= sample.output_reserve) return null
-  return (100 * (sample.input_actual ?? sample.input_estimate)) / (sample.window - sample.output_reserve)
-})
-const contextDetails = computed(() => {
-  const sample = contextBudget.value
-  const percent = contextPercent.value
-  if (!sample || percent === null) return '暂无可展示的请求预算'
-  const inputBudget = sample.window - sample.output_reserve
-  const input = sample.input_actual == null ? `本地估算 ${sample.input_estimate.toLocaleString()}` : `网关计量 ${sample.input_actual.toLocaleString()}`
-  return `总窗口 ${sample.window.toLocaleString()} · 输出预留 ${sample.output_reserve.toLocaleString()} · 可用输入 ${inputBudget.toLocaleString()} · ${input} · 约剩余 ${Math.max(0, Math.round(100 - percent))}%`
-})
+/** §12.2 使用量与触发按钮共用同一份快照换算，避免两处分母不一致。 */
+const contextUsage = computed(() => computeContextUsage(contextBudget.value))
+const contextPercent = computed(() => contextUsage.value.percent)
 const stoppingSession = ref('')
 const branchOrigin = ref<BranchOrigin | null>(null)
 const branching = ref(false)
@@ -584,6 +554,36 @@ watch([stoppingSession, activeId], ([id, active], _, onCleanup) => {
   })
 })
 
+/**
+ * §12.3 等待确认入口：滚动定位到当前请求的确认卡并短暂高亮。
+ * 锚点用 turn_id + interaction_id（与 TurnBlock 的 itemAnchor 同源），不用数组下标。
+ */
+let locateTimer: number | undefined
+let locateTarget: HTMLElement | null = null
+function clearLocateFlash(): void {
+  window.clearTimeout(locateTimer)
+  locateTarget?.classList.remove('locate-flash')
+  locateTarget = null
+}
+function locateInteraction(interactionId: string): void {
+  const turnId = stream.pending.value?.turn_id ?? latestTurn.value?.turn_id
+  if (!turnId || !interactionId) return
+  const target = document.getElementById(`step-${turnId}-${interactionId}`)
+  if (!target) {
+    ElMessage.warning('未找到对应的确认卡，请在该轮消息中查看')
+    return
+  }
+  clearLocateFlash()
+  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  target.scrollIntoView({ behavior: reduced ? 'instant' : 'smooth', block: 'center' })
+  // 重复点击时重启动画：先移除类并强制重排，再加回。
+  void target.offsetWidth
+  target.classList.add('locate-flash')
+  locateTarget = target
+  locateTimer = window.setTimeout(clearLocateFlash, 1600)
+}
+onUnmounted(clearLocateFlash)
+
 /** 审批回传：把用户选择回传给服务端。 */
 function handleApprove(value: string,id?:string): void {
   if (!activeId.value) {
@@ -673,6 +673,7 @@ watch(
   (id) => {
     stoppingSession.value = ''
     branchOrigin.value = null
+    clearLocateFlash()
     if (id) {
       void getBranchOrigin(id).then(origin => {
         if (activeId.value === id && origin?.sessionId && origin.turnId) branchOrigin.value = origin
@@ -867,24 +868,33 @@ watch(
           @stop="handleStop"
         />
         <div v-if="activeSession" class="chat-budget">
+          <!-- §12.3：任务栏自行判断按需展示（无计划/终态/空闲收起），常挂载以免丢失停止与定位入口 -->
           <TaskStatusBar
-            v-if="latestTools.length"
             :key="latestTurn?.turn_id"
-            :tools="latestTools"
             :turn="latestTurn"
             :pending="stream.pending.value"
             :stopping="stoppingSession === activeId"
+            @stop="handleStop"
+            @locate="locateInteraction"
           />
-          <span v-else-if="runStatus" class="chat-task-status" role="status">{{ runStatus }}</span>
           <TokenUsageBadge :token="sessionToken" />
-          <el-tooltip :content="contextDetails" placement="top" :trigger="['hover', 'focus', 'click']">
-            <button type="button" class="chat-budget-button">
-              <span class="chat-budget-ring" aria-hidden="true"
-                :style="{ '--budget': `${Math.min(100, contextPercent ?? 0)}%` }" />
-              {{ stream.running.value ? '上下文预算' : '上下文预算（上次请求）' }} ·
-              {{ contextPercent === null ? '—' : `约 ${Math.round(contextPercent)}%` }}
-            </button>
-          </el-tooltip>
+          <el-popover
+            placement="top-end"
+            trigger="click"
+            :width="300"
+            :show-arrow="false"
+            popper-class="chat-budget-popper"
+          >
+            <template #reference>
+              <button type="button" class="chat-budget-button" aria-label="上下文使用量">
+                <span class="chat-budget-ring" aria-hidden="true"
+                  :style="{ '--budget': `${Math.min(100, contextPercent ?? 0)}%` }" />
+                {{ stream.running.value ? '上下文预算' : '上下文预算（上次请求）' }} ·
+                {{ contextPercent === null ? '—' : `约 ${formatUsagePercent(contextPercent)}` }}
+              </button>
+            </template>
+            <ContextUsagePanel :budget="contextBudget" :running="stream.running.value" />
+          </el-popover>
         </div>
       </footer>
     </main>
@@ -901,10 +911,6 @@ watch(
   gap: 4px 10px;
   padding-top: 4px;
 }
-.chat-task-status {
-  color: var(--app-muted);
-  font-size: 12px;
-}
 .chat-budget-button {
   display: inline-flex;
   gap: 6px;
@@ -913,7 +919,10 @@ watch(
   border: 0;
   color: var(--app-muted);
   font-size: 12px;
-  cursor: help;
+  cursor: pointer;
+}
+.chat-budget-button:hover {
+  color: var(--app-text);
 }
 .chat-budget-ring {
   width: 14px;

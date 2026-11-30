@@ -3,7 +3,7 @@
 // 这是 Chat 输出、SSE 传输、历史回放与前端归并的唯一公共契约：
 //   - 规范展示对象：Turn / Message / Part / ToolCall / Interaction / Notice
 //   - 语义事件：turn.status / message.* / tool.updated / interaction.updated /
-//     notice.created / usage.updated
+//     notice.created / usage.updated / plan.updated
 //   - 连接控制帧：stream.snapshot / stream.reset_required / stream.fatal
 //
 // 协议 v2 表示 Chat 流契约版本，不是平台 API 大版本；路径仍在 /api/v1/sessions*。
@@ -36,6 +36,7 @@ const (
 	EventInteractionUpdated EventType = "interaction.updated"
 	EventNoticeCreated      EventType = "notice.created"
 	EventUsageUpdated       EventType = "usage.updated"
+	EventPlanUpdated        EventType = "plan.updated"
 
 	// 连接控制帧：不占用持久业务 seq，也不进入事件日志。
 	FrameSnapshot      EventType = "stream.snapshot"
@@ -171,6 +172,35 @@ func (k InteractionKind) AllowedStatuses() map[InteractionStatus]bool {
 		}
 	}
 	return nil
+}
+
+// PlanItemStatus 是任务计划中单项的状态（方案 14 §12.3）。
+// 计划只来自 Agent 明确声明与更新，不由工具调用记录推算。
+type PlanItemStatus string
+
+const (
+	PlanItemPending PlanItemStatus = "pending"
+	PlanItemRunning PlanItemStatus = "running"
+	PlanItemDone    PlanItemStatus = "done"
+	PlanItemFailed  PlanItemStatus = "failed"
+	PlanItemSkipped PlanItemStatus = "skipped"
+)
+
+// PlanItem 是用户可理解的诊断/操作目标；一个目标可包含多次工具调用，
+// 调用细节走 tool.updated 与「查看过程」，不在计划里展开。
+type PlanItem struct {
+	ID     string         `json:"id"`
+	Title  string         `json:"title"`
+	Status PlanItemStatus `json:"status"`
+	Detail string         `json:"detail,omitempty"`
+}
+
+// TurnPlan 是本回合的任务进度清单（覆盖语义：每次 plan.updated 携带完整清单）。
+type TurnPlan struct {
+	TurnID    string     `json:"turn_id"`
+	Items     []PlanItem `json:"items"`
+	Revision  uint64     `json:"revision"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }
 
 // NoticeSeverity 是用户可见告警等级。
@@ -372,6 +402,7 @@ type ContextBudget struct {
 // TurnView 是快照与 turn.status 共用的完整 Turn 状态。
 type TurnView struct {
 	ContextBudget *ContextBudget `json:"context_budget,omitempty"`
+	Plan          *TurnPlan      `json:"plan,omitempty"`
 	TurnID        string         `json:"turn_id"`
 	SessionID     string         `json:"session_id"`
 	Input         string         `json:"input,omitempty"`
@@ -476,6 +507,11 @@ type NoticeCreatedData struct {
 type UsageUpdatedData struct {
 	TurnID string     `json:"turn_id"`
 	Usage  TokenUsage `json:"usage"`
+}
+
+// PlanUpdatedData 是 plan.updated 载荷（完整清单覆盖，revision 单调递增）。
+type PlanUpdatedData struct {
+	Plan *TurnPlan `json:"plan"`
 }
 
 // Event 是 v2 事件信封。
@@ -591,7 +627,7 @@ func ValidateEvent(e Event) error {
 			return fmt.Errorf("%s: turn_id required", e.EventType)
 		}
 	case EventMessageStarted, EventMessageDelta, EventMessageCompleted, EventMessageFailed,
-		EventToolUpdated, EventInteractionUpdated:
+		EventToolUpdated, EventInteractionUpdated, EventPlanUpdated:
 		if e.TurnID == "" {
 			return fmt.Errorf("%s: turn_id required", e.EventType)
 		}

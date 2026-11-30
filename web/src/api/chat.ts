@@ -163,8 +163,27 @@ export interface ChatContextBudget {
   unavailable?: boolean
 }
 
+export type ChatPlanItemStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
+
+/** 任务进度清单单项：用户可理解的诊断/操作目标（方案 14 §12.3）。 */
+export interface ChatPlanItem {
+  id: string
+  title: string
+  status: ChatPlanItemStatus
+  detail?: string
+}
+
+/** 回合级任务进度清单；只来自 Agent 明确声明（plan.updated），不由工具记录推算。 */
+export interface ChatTurnPlan {
+  turn_id: string
+  items: ChatPlanItem[]
+  revision: number
+  updated_at?: string
+}
+
 export interface ChatTurn {
   context_budget?: ChatContextBudget
+  plan?: ChatTurnPlan
   turn_id: string
   session_id: string
   input?: string
@@ -198,6 +217,7 @@ export type ChatEventType =
   | 'interaction.updated'
   | 'notice.created'
   | 'usage.updated'
+  | 'plan.updated'
 
 export interface ChatEvent {
   protocol_version: number

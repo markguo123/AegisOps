@@ -1,9 +1,16 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
 
 import { TOKEN_KEY, USER_KEY } from '@/api/request'
 import SettingsView from '@/views/settings/SettingsView.vue'
+
+// SettingsView 通过 useRoute 读 query.tab；测试挂载需提供 router 注入。
+const router = createRouter({
+  history: createMemoryHistory(),
+  routes: [{ path: '/:catchAll(.*)', component: { render: () => null } }],
+})
 
 /**
  * P6.13 配置中心布局回归：左 rail + 全宽内容。
@@ -37,7 +44,7 @@ function installFetch(data: Record<string, unknown> = {}): void {
 }
 
 async function mountGenericGroup() {
-  const wrapper = mount(SettingsView)
+  const wrapper = mount(SettingsView, { global: { plugins: [router] } })
   await flushPromises()
   await wrapper.findAll('.rail-item')[1]!.trigger('click')
   return wrapper
@@ -63,7 +70,7 @@ describe('SettingsView 布局（P6.13 左 rail + 全宽内容）', () => {
       { key: 'base_url', kind: 'string', value: 'https://example.invalid' },
       { key: 'model_profiles', sensitive: true },
     ] })
-    const wrapper = mount(SettingsView, { global: { stubs: { ModelProfiles: true } } })
+    const wrapper = mount(SettingsView, { global: { plugins: [router], stubs: { ModelProfiles: true } } })
     await flushPromises()
     expect(wrapper.findAll('.field')).toHaveLength(1)
     expect(wrapper.find('.field').text()).toContain('启用模型调用')
