@@ -26,6 +26,30 @@ func testDeployment(ns, name string, replicas int32) *appsv1.Deployment {
 
 func int32Ptr(v int32) *int32 { return &v }
 
+func TestVerifyDeploymentRejectsDifferentIdentityOrGeneration(t *testing.T) {
+	submitted := testDeployment("default", "web", 2)
+	submitted.UID = "original"
+	submitted.Generation = 2
+	for _, tc := range []struct {
+		name   string
+		change func(*appsv1.Deployment)
+	}{
+		{"recreated", func(dep *appsv1.Deployment) { dep.UID = "replacement" }},
+		{"new generation", func(dep *appsv1.Deployment) { dep.Generation++ }},
+		{"stale generation", func(dep *appsv1.Deployment) { dep.Generation-- }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := submitted.DeepCopy()
+			tc.change(current)
+			r := NewRunner(Options{Clientset: fake.NewSimpleClientset(current)})
+			res, err := r.verifyDeployment(context.Background(), submitted, "submitted")
+			if err != nil || res.SubmissionStatus != "submitted" || res.Verification != nil {
+				t.Fatalf("unexpected verification: %+v, %v", res, err)
+			}
+		})
+	}
+}
+
 func TestScaleDeployment(t *testing.T) {
 	cs := fake.NewSimpleClientset(testDeployment("default", "web", 2))
 	r := NewRunner(Options{Clientset: cs})

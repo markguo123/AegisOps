@@ -11,14 +11,12 @@ import (
 	"strings"
 	"testing"
 
-	"k8s.io/client-go/kubernetes/fake"
-
-	"github.com/k8s-ai/k8s-ai/internal/config"
 	"github.com/k8s-ai/k8s-ai/internal/executor"
 	"github.com/k8s-ai/k8s-ai/internal/kubernetes"
 	"github.com/k8s-ai/k8s-ai/internal/llm"
 	"github.com/k8s-ai/k8s-ai/internal/scanner"
 	"github.com/k8s-ai/k8s-ai/internal/tools"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // createWriteRunner 让测试写执行器同时满足 tools.CreateRunner（创建通道的执行面）。
@@ -55,10 +53,7 @@ func runCreateDryRun(t *testing.T, enabled bool, disabledTools []string) string 
 		{ToolCalls: []llm.ToolCall{{ID: "c1", Name: "create_resource", Arguments: arguments}}},
 		{Content: "done"},
 	}}
-	cfg, err := config.Load(config.LoadOptions{NoEnv: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := loadChatTestConfig(t)
 	cfg.Agent.SessionDir = t.TempDir()
 	cfg.Agent.AuditDir = t.TempDir()
 	cfg.Agent.Create.Enabled = enabled

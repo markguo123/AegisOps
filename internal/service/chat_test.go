@@ -178,10 +178,7 @@ func (f *fakeWriteRunner) DeletePod(_ context.Context, _, _ string, _ *int64) (e
 
 func testChatService(t *testing.T, fl *scriptedLLM) (ChatService, *config.Config, *fakeWriteRunner) {
 	t.Helper()
-	cfg, err := config.Load(config.LoadOptions{NoEnv: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := loadChatTestConfig(t)
 	cfg.Agent.SessionDir = t.TempDir()
 	cfg.Agent.AuditDir = t.TempDir()
 	reader := kubernetes.NewClientWithClientset(fake.NewSimpleClientset())

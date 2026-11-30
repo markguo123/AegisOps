@@ -9,15 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"k8s.io/client-go/kubernetes/fake"
-
-	"github.com/k8s-ai/k8s-ai/internal/config"
 	"github.com/k8s-ai/k8s-ai/internal/kubernetes"
 	"github.com/k8s-ai/k8s-ai/internal/llm"
 	"github.com/k8s-ai/k8s-ai/internal/scanner"
 	"github.com/k8s-ai/k8s-ai/internal/sse"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 	"github.com/k8s-ai/k8s-ai/internal/tools"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 type rejectFinishStore struct{ store.ChatStore }
@@ -186,12 +184,7 @@ func (c *collector) contains(t sse.EventType) bool {
 // testChatServiceWithFlow 装配带 SQLite 事实源与单一输出管道的 Chat 服务。
 func testChatServiceWithFlow(t *testing.T, fl llm.LLMClient, col *collector) ChatService {
 	t.Helper()
-	cfg, err := config.Load(config.LoadOptions{NoEnv: true, Overrides: map[string]any{
-		"platform.store.driver": config.StoreDriverSQLite,
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := loadChatTestConfig(t)
 	cfg.Agent.SessionDir = t.TempDir()
 	cfg.Agent.AuditDir = t.TempDir()
 	st, err := store.OpenSQLite("file:" + t.Name() + "?mode=memory&cache=shared")

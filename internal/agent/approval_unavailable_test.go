@@ -22,7 +22,7 @@ func TestRequiredApprovalWithoutApproverNeverExecutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		a := New(Options{Tools: reg, Session: &session.Session{ID: "approval-unavailable"}, ApprovalPolicy: &approval.Policy{RequireApproval: true}})
-		result := a.executeTool(context.Background(), call("probe", "write_probe", `{}`), batch)
+		result := a.executeTool(context.Background(), call("probe", "write_probe", `{}`), batch, nil)
 		if count != 0 {
 			t.Fatalf("batch=%v: unapproved tool executed %d times", batch, count)
 		}
@@ -99,7 +99,7 @@ func TestMandatoryApprovalIgnoresSessionAndBatch(t *testing.T) {
 	a := New(Options{Tools: reg, Session: sess, Approver: approver, ApprovalPolicy: &approval.Policy{SkipPermissions: true, RequireApproval: false}})
 	a.turn = &session.Turn{ID: "mandatory-turn"}
 	for i := 0; i < 2; i++ {
-		result := a.executeTool(context.Background(), call("probe", "exec_probe", `{}`), true)
+		result := a.executeTool(context.Background(), call("probe", "exec_probe", `{}`), true, nil)
 		if !tools.Present(result).Ok {
 			t.Fatalf("%+v", result)
 		}

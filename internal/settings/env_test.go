@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/k8s-ai/k8s-ai/internal/store"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/k8s-ai/k8s-ai/internal/config"
+	"github.com/k8s-ai/k8s-ai/internal/store"
 )
 
 // staticEnv 用固定 map 冒充进程环境变量，避免测试污染真实进程环境。
@@ -22,7 +24,11 @@ func staticEnv(values map[string]string) func(string) (string, bool) {
 // loadTestBaseline 取一份完整合法的启动基线（空 &config.Config{} 过不了 Validate）。
 func loadTestBaseline(t *testing.T) *config.Config {
 	t.Helper()
-	cfg, err := config.Load(config.LoadOptions{NoEnv: true})
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(config.LoadOptions{ConfigFile: path, NoEnv: true})
 	if err != nil {
 		t.Fatalf("load baseline: %v", err)
 	}
@@ -92,9 +98,9 @@ func TestSeedOverrideYieldsToDBValue(t *testing.T) {
 	svc := New(st, WithEnvLookup(staticEnv(map[string]string{"AEGISOPS_LLM_ENDPOINT": envEndpoint})))
 
 	// 态一：空库 —— 种子值进运行时，页面标注来源与档位。
-	cfg, err := svc.ChatRuntimeConfig(ctx, loadTestBaseline(t))
+	cfg, err := svc.LoadRuntimeConfig(ctx, loadTestBaseline(t))
 	if err != nil {
-		t.Fatalf("ChatRuntimeConfig: %v", err)
+		t.Fatalf("LoadRuntimeConfig: %v", err)
 	}
 	if cfg.LLM.Endpoint != envEndpoint {
 		t.Fatalf("DB 无值时种子值应生效, got %q", cfg.LLM.Endpoint)
@@ -120,9 +126,9 @@ func TestSeedOverrideYieldsToDBValue(t *testing.T) {
 	if item := itemOf(t, saved, "base_url"); item.EnvOverride != "" || item.EnvOverrideTier != "" {
 		t.Fatalf("DB 接管后不应再标注覆盖, got envOverride=%q tier=%q", item.EnvOverride, item.EnvOverrideTier)
 	}
-	cfg, err = svc.ChatRuntimeConfig(ctx, loadTestBaseline(t))
+	cfg, err = svc.LoadRuntimeConfig(ctx, loadTestBaseline(t))
 	if err != nil {
-		t.Fatalf("ChatRuntimeConfig: %v", err)
+		t.Fatalf("LoadRuntimeConfig: %v", err)
 	}
 	if cfg.LLM.Endpoint != dbEndpoint {
 		t.Fatalf("保存后应以页面值为准, got %q", cfg.LLM.Endpoint)
@@ -132,9 +138,9 @@ func TestSeedOverrideYieldsToDBValue(t *testing.T) {
 	if _, err := svc.PatchGroup(ctx, GroupModel, patch(t, `{"base_url":""}`), Actor{UserID: "u-1"}); err != nil {
 		t.Fatalf("清空: %v", err)
 	}
-	cfg, err = svc.ChatRuntimeConfig(ctx, loadTestBaseline(t))
+	cfg, err = svc.LoadRuntimeConfig(ctx, loadTestBaseline(t))
 	if err != nil {
-		t.Fatalf("ChatRuntimeConfig: %v", err)
+		t.Fatalf("LoadRuntimeConfig: %v", err)
 	}
 	if cfg.LLM.Endpoint != envEndpoint {
 		t.Fatalf("DB 清空后种子值应重新生效, got %q", cfg.LLM.Endpoint)
@@ -249,9 +255,9 @@ func TestDBValuePrecedesBuiltinDefault(t *testing.T) {
 	if _, err := svc.PatchGroup(ctx, GroupModel, patch(t, `{"base_url":"http://db.example:9000/v1","model":"db-model"}`), Actor{UserID: "u-1"}); err != nil {
 		t.Fatalf("patch: %v", err)
 	}
-	cfg, err := svc.ChatRuntimeConfig(ctx, loadTestBaseline(t))
+	cfg, err := svc.LoadRuntimeConfig(ctx, loadTestBaseline(t))
 	if err != nil {
-		t.Fatalf("ChatRuntimeConfig: %v", err)
+		t.Fatalf("LoadRuntimeConfig: %v", err)
 	}
 	if cfg.LLM.Endpoint != "http://db.example:9000/v1" || cfg.LLM.Model != "db-model" {
 		t.Fatalf("配置中心取值应生效, got endpoint=%q model=%q", cfg.LLM.Endpoint, cfg.LLM.Model)

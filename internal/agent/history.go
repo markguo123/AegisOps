@@ -52,7 +52,8 @@ func historyToMessages(msgs []session.Message, maxTurns int) []llm.Message {
 	}
 	out := make([]llm.Message, 0, len(msgs)-start)
 	for _, m := range msgs[start:] {
-		if m.Type == "reasoning" {
+		// Old acceptance records have no chat role and cannot be replayed to the model.
+		if m.Type == "reasoning" || m.Type == "business-acceptance" {
 			continue
 		}
 		switch m.Role {

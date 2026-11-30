@@ -265,7 +265,7 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			}
 		}
 		// 批量审批：native 模式下一轮返回 2+ 写工具调用时，合并为一次确认。
-		batchApproved, batchDeclined := a.batchApprove(ctx, step.calls)
+		batchApproved, batchDeclined, batchApprovalID := a.batchApprove(ctx, step.calls)
 		answered := map[string]bool{}
 		// Divide only inline preview space. Each tool can still execute under
 		// the existing approval and tool-call limits.
@@ -285,6 +285,7 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			failureKey := normalizedFailureKey(call)
 			var tr tools.ToolResult
 			toolExecuted := false
+			writeWasUnknown := a.unknownWrite
 			// P1.8: 工具调用 Step（参数在落库前由 Store 统一脱敏）。
 			safeCallArgs := a.safeArguments(call.Arguments)
 			toolStep := a.beginStep(ctx, session.StepTool, call.Name, string(safeCallArgs))
@@ -294,8 +295,11 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			flowTool := &sse.ToolCall{
 				ToolCallID: call.ID, TurnID: a.turn.ID, StepID: toolStep.ID,
 				MessageID: a.flowLastMessageID, Name: call.Name, ContractVersion: tools.CatalogVersion,
-				Params: string(safeCallArgs), Status: sse.ToolStarted,
+				Params: string(safeCallArgs), TargetSummary: toolTargetSummary(call.Name, safeCallArgs), Status: sse.ToolStarted,
 				Risk: risk, StartedAt: &started,
+			}
+			if batchApproved[call.ID] || batchDeclined[call.ID] {
+				flowTool.ApprovalID = batchApprovalID
 			}
 			a.flowTool(ctx, flowTool)
 			flowTool.Status = sse.ToolRunning
@@ -316,7 +320,7 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 					toolExecuted = tool.IsReadOnly(call.Arguments)
 				}
 				toolCtx := audit.WithOperation(ctx, audit.Operation{SessionID: a.Session.ID, TurnID: a.turn.ID, StepID: toolStep.ID})
-				tr = a.executeTool(toolCtx, call, batchApproved[call.ID])
+				tr = a.executeTool(toolCtx, call, batchApproved[call.ID], flowTool)
 			}
 			readonly := false
 			if tool, exists := a.Tools.Lookup(call.Name); exists {
@@ -355,9 +359,9 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			flowTool.Status = sse.ToolSucceeded
 			if !ok {
 				switch {
-				case batchDeclined[call.ID], a.declinedResult(tr.Text):
+				case batchDeclined[call.ID], a.declinedResult(tr.Text), presentation.Status == tools.ToolStatusDenied:
 					flowTool.Status = sse.ToolDenied
-				case a.unknownWrite:
+				case !writeWasUnknown && a.unknownWrite:
 					flowTool.Status = sse.ToolUnknown
 				default:
 					flowTool.Status = sse.ToolFailed
@@ -416,7 +420,7 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 				sessionObs := fmt.Sprintf("工具 %s 返回：\n%s", call.Name, sessionContent)
 				msgs = append(msgs, llm.Message{Role: "user", Content: modelObs})
 				a.Session.AddMessage(session.Message{
-					Role: "user", Type: "tool-call-response", Name: call.Name, ContractVersion: tools.CatalogVersion, ResultStatus: presentation.Status,
+					Role: "user", Type: "tool-call-response", Name: call.Name, ContractVersion: tools.CatalogVersion, ResultStatus: presentation.Status, ToolCallID: call.ID,
 					Content: a.redactSensitive(sessionObs), Arguments: safeCallArgs, Data: safeData, Ok: &ok,
 					PodObservation: observation,
 					Summary:        summary, DisplayType: displayType, DurationMs: durationMs, Risk: risk,
@@ -878,7 +882,7 @@ func (a *Agent) approvalDecision(t tools.Tool, args json.RawMessage) approval.De
 	return a.approvalDecisionDetail(t, args).decision
 }
 
-func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approved, declined map[string]bool) {
+func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approved, declined map[string]bool, interactionID string) {
 	approved = map[string]bool{}
 	declined = map[string]bool{}
 	if a.decisionUnresolved || a.unknownWrite || a.Approver == nil || len(calls) < 2 {
@@ -943,11 +947,25 @@ func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approve
 		}
 	}
 	sb.WriteString("\n\n是否全部执行？")
-	choice, err := a.Approver.Confirm(ctx, sb.String(), []UserChoiceOption{
+	options := []UserChoiceOption{
 		{Label: "是", Value: ChoiceYes},
 		{Label: "是，本次会话不再询问", Value: ChoiceYesNoAskAgain},
 		{Label: "否", Value: ChoiceNo},
-	})
+	}
+	var choice string
+	var err error
+	if structured, ok := a.Approver.(StructuredApprover); ok {
+		interactionID = "int_" + newID()
+		ids := make([]string, 0, len(pendingWrites))
+		for _, pw := range pendingWrites {
+			ids = append(ids, pw.call.ID)
+		}
+		choice, err = structured.ConfirmStructured(ctx, ApprovalRequest{
+			Prompt: sb.String(), Options: options, ToolCallIDs: ids, InteractionID: interactionID,
+		})
+	} else {
+		choice, err = a.Approver.Confirm(ctx, sb.String(), options)
+	}
 	if err != nil {
 		// Approver 出错：不预授权，走个体审批兜底。
 		return
@@ -985,13 +1003,13 @@ func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approve
 			})
 		}
 	}
-	return approved, declined
+	return approved, declined, interactionID
 }
 
 // executeTool 校验并执行单个工具调用；写操作先走审批（Approver）。
 // batchApproved=true 时跳过个体审批（已被批量审批预授权）。
 // 错误以 ToolResult 回传 LLM，不中断 Loop。
-func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApproved bool) tools.ToolResult {
+func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApproved bool, record *sse.ToolCall) tools.ToolResult {
 	executionStarted := false
 	defer func() {
 		if !executionStarted {
@@ -1158,6 +1176,9 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 			// 统一 Interaction：审批卡与问题卡同源展示，答复只代表展示状态，
 			// 写权限仍由原审批门禁决定。
 			interaction := a.newApprovalInteraction(plan, call.ID)
+			if record != nil {
+				record.ApprovalID = interaction.InteractionID
+			}
 			// P1.8: 审批 Step（挂起到等待用户确认）。
 			approvalStep := a.beginStep(ctx, session.StepApproval, call.Name, "")
 			a.waitStep(ctx, approvalStep)
