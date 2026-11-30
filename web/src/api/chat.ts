@@ -54,6 +54,8 @@ export interface ChatToolCall {
   message_id?: string
   name: string
   params?: string
+  target_summary?: string
+  approval_id?: string
   status: ChatToolStatus
   ok?: boolean
   result?: string
@@ -97,6 +99,7 @@ export interface ChatInteraction {
   interaction_id: string
   turn_id: string
   tool_call_id?: string
+  tool_call_ids?: string[]
   kind: ChatInteractionKind
   status: ChatInteractionStatus
   revision: number

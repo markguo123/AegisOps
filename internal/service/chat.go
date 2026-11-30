@@ -1202,7 +1202,8 @@ func interactionFromPlan(req agent.ApprovalRequest) *sse.Interaction {
 	plan := req.Plan
 	in := &sse.Interaction{
 		InteractionID: "int_" + flowID(), TurnID: "", ToolCallID: req.ToolCallID,
-		Kind: sse.InteractionApproval, Status: sse.InteractionPending, Revision: 0,
+		ToolCallIDs: append([]string(nil), req.ToolCallIDs...),
+		Kind:        sse.InteractionApproval, Status: sse.InteractionPending, Revision: 0,
 		Title: plan.Title, Tool: plan.Tool, Operation: plan.Operation, Risk: plan.Risk,
 		Summary: plan.Summary, Command: plan.Command, Prompt: req.Prompt,
 		Verification: append([]string(nil), plan.Verification...),

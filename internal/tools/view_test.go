@@ -64,7 +64,7 @@ func TestPresentExecutorForbiddenIsDeniedFailure(t *testing.T) {
 	if p.Ok {
 		t.Fatal("non-zero kubectl exit must not be successful")
 	}
-	if p.ErrorCode != ErrorRBACDenied {
-		t.Fatalf("ErrorCode = %q, want %q", p.ErrorCode, ErrorRBACDenied)
+	if p.ErrorCode != ErrorUpstreamDenied {
+		t.Fatalf("ErrorCode = %q, want %q", p.ErrorCode, ErrorUpstreamDenied)
 	}
 }

@@ -7,7 +7,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ChatDotRound, RefreshRight } from '@element-plus/icons-vue'
 
-import type { ChatToolCall } from '@/api/chat'
+import { fetchTimeline, type ChatToolCall } from '@/api/chat'
 import type { SessionSummary } from '@/api/sessions'
 import { branchSession, getBranchOrigin, listChatModels, type BranchOrigin } from '@/api/sessions'
 import {
@@ -426,11 +426,15 @@ async function handlePin(payload: { id: string; pinned: boolean }): Promise<void
 /** P7.5：导出当前会话为 Markdown 文件（前端 Blob 下载，不新增后端接口）。 */
 async function handleExport(target: SessionSummary): Promise<void> {
   try {
-    const detail = await createSession({ id: target.id })
+    const [detail, timeline] = await Promise.all([
+      createSession({ id: target.id }),
+      fetchTimeline(target.id),
+    ])
     const markdown = buildSessionMarkdown(detail.messages ?? [], {
       id: detail.id,
       name: detail.name ?? target.name,
       model: detail.model,
+      timeline: timeline.items,
     })
     const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)

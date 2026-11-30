@@ -398,3 +398,34 @@ func TestPartialToolResultSurvivesSnapshot(t *testing.T) {
 		t.Fatalf("partial result changed in replay: %+v", stored)
 	}
 }
+
+func TestApprovalLinkSurvivesSnapshot(t *testing.T) {
+	ctx := context.Background()
+	cs := chatStoreOf(t)
+	tool := &sse.ToolCall{
+		ToolCallID: "call-1", TurnID: "t1", Name: "kubectl", ItemOrder: 2,
+		ApprovalID: "approval-1",
+		Status:     sse.ToolSucceeded,
+	}
+	approval := &sse.Interaction{
+		InteractionID: "approval-1", TurnID: "t1", ItemOrder: 1,
+		ToolCallIDs: []string{tool.ToolCallID}, Kind: sse.InteractionApproval, Status: sse.InteractionApproved,
+	}
+	_, err := cs.CommitChat(ctx, ChatCommit{
+		CommandID: "approval-link-commit", SessionID: "s1",
+		Turn:  &session.Turn{ID: "t1", SessionID: "s1", Status: session.TurnRunning},
+		Tools: []*sse.ToolCall{tool}, Interactions: []*sse.Interaction{approval},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := cs.ChatSnapshot(ctx, "s1", 10)
+	if err != nil || len(snap.Items) != 2 {
+		t.Fatalf("missing snapshot items: %+v, %v", snap, err)
+	}
+	in, call := snap.Items[0].Interaction, snap.Items[1].Tool
+	if in == nil || call == nil || len(in.ToolCallIDs) != 1 || in.ToolCallIDs[0] != call.ToolCallID ||
+		call.ApprovalID != in.InteractionID {
+		t.Fatalf("approval link lost: %+v / %+v", in, call)
+	}
+}

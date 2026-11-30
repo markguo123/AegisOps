@@ -292,6 +292,8 @@ type ToolCall struct {
 	MessageID       string     `json:"message_id,omitempty"`
 	Name            string     `json:"name"`
 	Params          string     `json:"params,omitempty"`
+	TargetSummary   string     `json:"target_summary,omitempty"`
+	ApprovalID      string     `json:"approval_id,omitempty"`
 	Status          ToolStatus `json:"status"`
 	Ok              *bool      `json:"ok,omitempty"`
 	Result          string     `json:"result,omitempty"`
@@ -318,6 +320,7 @@ type Interaction struct {
 	InteractionID string            `json:"interaction_id"`
 	TurnID        string            `json:"turn_id"`
 	ToolCallID    string            `json:"tool_call_id,omitempty"`
+	ToolCallIDs   []string          `json:"tool_call_ids,omitempty"`
 	Kind          InteractionKind   `json:"kind"`
 	Status        InteractionStatus `json:"status"`
 	Revision      uint64            `json:"revision"`

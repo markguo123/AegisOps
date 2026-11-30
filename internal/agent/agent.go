@@ -30,7 +30,8 @@ type ApprovalRequest struct {
 	Options []UserChoiceOption
 	Plan    tools.ApprovalPlan
 	// ToolCallID 关联发起本次审批的工具调用，Interaction 展示与工具卡同源。
-	ToolCallID string
+	ToolCallID  string
+	ToolCallIDs []string
 	// InteractionID 是本轮审批交互的稳定 ID（由 Agent 生成，展示与答复共用）。
 	InteractionID string
 }

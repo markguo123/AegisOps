@@ -3,6 +3,43 @@ import { describe, expect, it } from 'vitest'
 import type { ChatMessage } from '@/api/sessions'
 import { buildSessionMarkdown, markdownFileName } from '../exportMarkdown'
 
+it('exports the target of a failed structured read without arbitrary arguments', () => {
+  const markdown = buildSessionMarkdown([{
+    role: 'tool', type: 'tool-call-response', toolCallId: 'call-1',
+    name: 'get_logs', content: '', ok: false, timestamp: '2026-11-27T10:00:00Z',
+  }], { id: 's', timeline: [{
+    type: 'tool', item_order: 1,
+    tool: {
+      tool_call_id: 'call-1', turn_id: 'turn-1', name: 'get_logs',
+      status: 'failed', revision: 1, item_order: 1,
+      params: JSON.stringify({ namespace: 'apps', pod: 'worker-0', token: 'private-value' }),
+      target_summary: 'namespace=apps, pod=worker-0',
+    },
+  }] })
+  expect(markdown).toContain('请求目标：namespace=apps, pod=worker-0')
+  expect(markdown).not.toContain('private-value')
+})
+
+it('exports approval decisions by tool call ID with allowlisted fields', () => {
+  const markdown = buildSessionMarkdown([], { id: 's', timeline: [{
+    type: 'interaction',
+    item_order: 1,
+    interaction: {
+      interaction_id: 'approval-1', turn_id: 'turn-1', tool_call_id: 'call-1',
+      tool_call_ids: ['call-2', 'call-3'],
+      kind: 'approval', status: 'rejected', item_order: 1, revision: 2,
+      target: { namespace: 'apps', kind: 'Deployment', name: 'worker' },
+      command: 'sensitive-command', answer: 'sensitive-answer',
+    },
+  }] })
+  expect(markdown).toContain('工具调用 ID：call-1')
+  expect(markdown).toContain('工具调用 ID：call-2')
+  expect(markdown).toContain('工具调用 ID：call-3')
+  expect(markdown).toContain('已拒绝')
+  expect(markdown).toContain('apps / Deployment / worker')
+  expect(markdown).not.toContain('sensitive-')
+})
+
 const messages: ChatMessage[] = [
   { role: 'user', type: 'text', content: 'web 为什么不稳', timestamp: '2026-10-15T10:00:00Z' },
   { role: 'assistant', type: 'reasoning', content: '先看 Pod 列表', timestamp: '2026-10-15T10:00:01Z' },

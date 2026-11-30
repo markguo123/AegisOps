@@ -89,6 +89,10 @@ func (r *Runner) Verify(ctx context.Context, req VerifyRequest) (VerifyResult, e
 				return VerifyResult{APIVersion: ref.APIVersion, Kind: ref.Kind, Namespace: ref.Namespace, Name: ref.Name, Reason: "对象代际已变化，无法验证本次提交"}, nil
 			}
 			last = observe(obj)
+			if req.ExpectedGeneration > 0 && obj.GetGeneration() < req.ExpectedGeneration {
+				last.ready = false
+				last.reason = fmt.Sprintf("当前读到的对象代际为 %d，等待本次提交的代际 %d", obj.GetGeneration(), req.ExpectedGeneration)
+			}
 			if last.fields == nil {
 				last.fields = map[string]any{}
 			}
