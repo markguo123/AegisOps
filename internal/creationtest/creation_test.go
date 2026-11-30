@@ -165,13 +165,23 @@ func doneResp() *llm.ChatResponse {
 
 func newCreationChat(t *testing.T, runner *executor.Runner, llmClient *scriptLLM) (service.ChatService, *config.Config) {
 	t.Helper()
-	cfg, err := config.Load(config.LoadOptions{NoEnv: true})
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(config.LoadOptions{ConfigFile: path, NoEnv: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.Agent.SessionDir = t.TempDir()
 	cfg.Agent.AuditDir = t.TempDir()
 	cfg.Agent.Create.Enabled = true
+	cfg.LLM.ModelProfiles = []config.ModelProfile{{
+		ID: cfg.LLM.Model, Name: cfg.LLM.Model, Model: cfg.LLM.Model,
+		Endpoint: cfg.LLM.Endpoint, APIFormat: cfg.LLM.APIFormat,
+		ContextWindow: cfg.Agent.ContextWindow, MaxTokens: cfg.LLM.MaxTokens,
+	}}
+	cfg.LLM.DefaultChatModel = cfg.LLM.Model
 	reader := kubernetes.NewClientWithClientset(fake.NewSimpleClientset())
 	svc := service.NewChat(cfg,
 		func() (scanner.Reader, error) { return reader, nil },

@@ -4,20 +4,54 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
-// fakeKubectl 生成一个回显参数的可执行 kubectl.bat（Windows 测试用）。
-func fakeKubectl(t *testing.T, body string) string {
+// writeKubectlScript 生成一个只回显/只执行 body 的可执行假 kubectl，替换 PATH 里的
+// 真实 kubectl 用于单元测试。Windows 使用 .bat，其它平台（Linux CI）使用带 shebang
+// 的 POSIX 脚本并设置执行位，保证同一套用例在本地与 GitHub Actions 上都能实际跑通。
+func writeKubectlScript(t *testing.T, body string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "kubectl.bat")
-	content := "@echo off\r\n" + body + "\r\n"
+	name := "kubectl"
+	if runtime.GOOS == "windows" {
+		name = "kubectl.bat"
+	}
+	path := filepath.Join(t.TempDir(), name)
+	var content string
+	if runtime.GOOS == "windows" {
+		content = "@echo off\r\n" + body + "\r\n"
+	} else {
+		content = "#!/bin/sh\n" + unixBody(body) + "\n"
+	}
 	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// unixBody 把测试脚本里的 Windows 批处理语法转成等价的 POSIX sh：
+// %* → $@、%VAR% → $VAR、exit /b N → exit N、ping 休眠 → sleep 2。
+// 参数与路径本身在调用处已由 filepath.Join(t.TempDir(), …) 按平台生成。
+func unixBody(windows string) string {
+	s := strings.ReplaceAll(windows, "%*", "$@")
+	s = strings.ReplaceAll(s, "exit /b ", "exit ")
+	s = strings.ReplaceAll(s, "ping -n 5 127.0.0.1 >nul", "sleep 2")
+	s = envVarRe.ReplaceAllString(s, `$$1`)
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
+}
+
+// envVarRe 匹配 %VAR% 形式的批处理环境变量引用。
+var envVarRe = regexp.MustCompile(`%([A-Za-z_][A-Za-z0-9_]*)%`)
+
+// fakeKubectl 生成一个回显参数的可执行假 kubectl（Windows 用 .bat，其它平台用 sh 脚本）。
+func fakeKubectl(t *testing.T, body string) string {
+	t.Helper()
+	return writeKubectlScript(t, body)
 }
 
 func TestRunKubectlSuccess(t *testing.T) {
@@ -89,16 +123,11 @@ func TestIsStreaming(t *testing.T) {
 	}
 }
 
-// streamingFakeKubectl 生成先输出一行标记再阻塞的 kubectl.bat，模拟 logs -f 持续输出。
+// streamingFakeKubectl 生成先输出一行标记再阻塞的假 kubectl，模拟 logs -f 持续输出。
+// echo 标记后转入睡眠：Windows 用 ping 阻塞、其它平台用 sleep，均超过流式采样时长。
 func streamingFakeKubectl(t *testing.T) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "kubectl.bat")
-	// echo 标记后用 ping 阻塞（Windows 惯用睡眠手法），输出重定向到 nul 不污染 stdout。
-	content := "@echo off\r\necho stream-marker\r\nping -n 5 127.0.0.1 >nul\r\n"
-	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return fakeKubectl(t, "echo stream-marker\r\nping -n 5 127.0.0.1 >nul")
 }
 
 func TestRunKubectlStreamingTimeout(t *testing.T) {

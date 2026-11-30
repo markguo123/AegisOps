@@ -853,6 +853,7 @@ func (w *chatWriter) sanitizeMessage(m *sse.Message) {
 
 func (w *chatWriter) sanitizeTool(t *sse.ToolCall) {
 	t.Params = redactText(t.Params)
+	t.TargetSummary = redactText(t.TargetSummary)
 	t.Result = redactText(t.Result)
 	t.Summary = redactText(t.Summary)
 	t.Command = redactText(t.Command)

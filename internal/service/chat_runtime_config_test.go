@@ -18,14 +18,12 @@ import (
 // "本轮生效配置"真的进了 LLM 装配面（P6.1 / D-29）。
 func newRuntimeConfigChat(t *testing.T, baseline string) (ChatService, *config.Config, func() *llm.Options) {
 	t.Helper()
-	cfg, err := config.Load(config.LoadOptions{NoEnv: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := loadChatTestConfig(t)
 	cfg.Agent.SessionDir = t.TempDir()
 	cfg.Agent.AuditDir = t.TempDir()
 	cfg.LLM.Model = baseline
 	cfg.LLM.Endpoint = "http://baseline.example/v1"
+	setChatTestModel(cfg)
 	reader := kubernetes.NewClientWithClientset(fake.NewSimpleClientset())
 	fl := &scriptedLLM{responses: []*llm.ChatResponse{{Content: "done"}}}
 	var got *llm.Options
@@ -60,6 +58,7 @@ func TestChatUsesRuntimeConfigPerRound(t *testing.T) {
 	resolved := *baseline
 	resolved.LLM.Model = "runtime-model"
 	resolved.LLM.Endpoint = "http://runtime.example/v1"
+	setChatTestModel(&resolved)
 	svc.(RuntimeConfigBinder).SetRuntimeConfigResolver(func(context.Context) (*config.Config, error) {
 		calls++
 		out := resolved

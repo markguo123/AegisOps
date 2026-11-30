@@ -21,6 +21,7 @@ const (
 	ToolStatusPartial = "partial"
 
 	ErrorRBACDenied         = "RBAC_DENIED"
+	ErrorUpstreamDenied     = "UPSTREAM_DENIED"
 	ErrorAuthentication     = "AUTHENTICATION_EXPIRED"
 	ErrorNotFound           = "NOT_FOUND"
 	ErrorConflict           = "CONFLICT"
@@ -30,6 +31,7 @@ const (
 	ErrorClusterUnavailable = "CLUSTER_UNAVAILABLE"
 	ErrorToolUnavailable    = "TOOL_UNAVAILABLE"
 	ErrorToolFailed         = "TOOL_ERROR"
+	ErrorSubmissionUnknown  = "SUBMISSION_UNKNOWN"
 	ErrorScopeDenied        = "SCOPE_DENIED"
 	ErrorPolicyDenied       = "POLICY_DENIED"
 	ErrorTargetIsolation    = "TARGET_ISOLATION_DENIED"
@@ -131,6 +133,10 @@ func Present(result ToolResult) ToolPresentation {
 				}
 				return p
 			}
+			partial, _ := data["partial"].(bool)
+			if partial || data["status"] == "partial" {
+				p.Status = ToolStatusPartial
+			}
 			if raw, exists := data["error"]; exists {
 				message := strings.TrimSpace(toString(raw))
 				p.Status = ToolStatusError
@@ -170,12 +176,22 @@ func applyExecutorPresentation(p *ToolPresentation, result executor.Result) {
 	if result.ExitCode != 0 {
 		p.Status = ToolStatusError
 		p.Ok = false
-		p.ErrorCode = classifyToolError(strings.TrimSpace(result.Stderr + "\n" + result.Stdout))
+		p.ErrorCode = classifyToolError(result.Stderr)
+		p.Status = statusForErrorCode(p.ErrorCode)
 	}
 }
 
 func classifyToolError(message string) string {
-	for _, code := range []string{ErrorPolicyDenied, ErrorTargetIsolation, ErrorExecutionBusy, ErrorScopeDenied, ErrorRBACDenied, ErrorToolUnavailable, ErrorInvalidArgument, ErrorUnsupported, ErrorConflict, ErrorTimeout} {
+	message = strings.TrimSpace(message)
+	// kubectl wraps Kubernetes Status.message with a server error prefix.
+	// Unwrap only the recognized envelope, never scan stdout for error codes.
+	for _, prefix := range []string{"Error from server (Forbidden): ", "Error from server (Unauthorized): ", "Error from server (ServiceUnavailable): ", "Error from server (BadGateway): "} {
+		if strings.HasPrefix(message, prefix) {
+			message = strings.TrimPrefix(message, prefix)
+			break
+		}
+	}
+	for _, code := range []string{ErrorPolicyDenied, ErrorTargetIsolation, ErrorExecutionBusy, ErrorScopeDenied, ErrorRBACDenied, ErrorUpstreamDenied, ErrorAuthentication, ErrorClusterUnavailable, ErrorToolUnavailable, ErrorInvalidArgument, ErrorUnsupported, ErrorConflict, ErrorTimeout} {
 		if strings.HasPrefix(message, code+":") {
 			return code
 		}
@@ -190,10 +206,8 @@ func classifyToolError(message string) string {
 	switch {
 	case lower == "":
 		return ErrorToolFailed
-	case strings.Contains(lower, "forbidden"), strings.Contains(lower, "unauthorized"),
-		strings.Contains(lower, "cannot patch"), strings.Contains(lower, "cannot create"),
-		strings.Contains(lower, "cannot update"), strings.Contains(lower, "cannot delete"):
-		return ErrorRBACDenied
+	case strings.Contains(lower, "forbidden"), strings.Contains(lower, "denied"), strings.Contains(lower, "unauthorized"):
+		return ErrorUpstreamDenied
 	case strings.Contains(lower, "not found"), strings.Contains(lower, "does not exist"):
 		return ErrorNotFound
 	case strings.Contains(lower, "already exists"), strings.Contains(lower, "conflict"):
@@ -216,7 +230,7 @@ func classifyToolError(message string) string {
 }
 
 func statusForErrorCode(code string) string {
-	if code == ErrorRBACDenied || code == ErrorAuthentication || code == ErrorScopeDenied || code == ErrorPolicyDenied || code == ErrorTargetIsolation {
+	if code == ErrorRBACDenied || code == ErrorUpstreamDenied || code == ErrorAuthentication || code == ErrorScopeDenied || code == ErrorPolicyDenied || code == ErrorTargetIsolation {
 		return ToolStatusDenied
 	}
 	return ToolStatusError

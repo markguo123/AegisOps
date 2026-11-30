@@ -2,10 +2,13 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
+	"github.com/k8s-ai/k8s-ai/internal/audit"
+	"github.com/k8s-ai/k8s-ai/internal/k8sgateway"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
 
@@ -16,6 +19,23 @@ import (
 // 需求 v1.2 §24）。
 type AuditService struct {
 	store store.Store
+}
+
+func (s *AuditService) RecordKubernetesAccess(ctx context.Context, user, cluster string, record k8sgateway.RequestRecord) error {
+	payload, _ := json.Marshal(map[string]any{
+		"method": record.Method, "path": record.Path,
+		"allowed": record.Allowed, "duration_ms": record.Duration.Milliseconds(),
+	})
+	decision := "denied"
+	if record.Allowed {
+		decision = "allowed"
+	}
+	operation := audit.OperationFrom(ctx)
+	return s.Record(ctx, store.AuditEvent{
+		UserID: user, ClusterID: cluster, SessionID: operation.SessionID,
+		TurnID: operation.TurnID, StepID: operation.StepID, Action: "k8s.access",
+		EventType: "K8S_ACCESS", Operation: record.Method, Decision: decision, Payload: string(payload),
+	})
 }
 
 // NewAuditService 创建审计服务（st 为空视为未装配，Record 直接报错）。

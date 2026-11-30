@@ -28,15 +28,20 @@ func TestReadRetryBudgetAndCanonicalArguments(t *testing.T) {
 }
 
 func TestUnknownWriteCannotBeReplayedOrFollowedByAnotherWrite(t *testing.T) {
-	first, second := 0, 0
+	first, second, reads := 0, 0, 0
 	fl := &fakeLLM{responses: []*llm.ChatResponse{
-		toolCallResp(call("1", "patch", `{}`)), toolCallResp(call("2", "scale", `{}`)), {Content: "verify manually"},
+		toolCallResp(call("1", "patch", `{}`)),
+		toolCallResp(call("2", "scale", `{}`)),
+		toolCallResp(call("3", "inspect", `{}`)),
+		{Content: "Follow-up observation is available. The original write outcome remains unknown."},
 	}}
 	a, _ := testAgent(t, fl, []tools.Tool{
 		&stubTool{name: "patch", readonly: false, executed: &first, fail: context.DeadlineExceeded},
 		&stubTool{name: "scale", readonly: false, executed: &second},
+		&stubTool{name: "inspect", readonly: true, executed: &reads},
 	}, &stubApprover{choices: []string{ChoiceYes, ChoiceYes}})
-	if _, _, err := a.Chat(context.Background(), "q"); err != nil {
+	answer, _, err := a.Chat(context.Background(), "q")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if first != 1 || second != 0 {
@@ -44,6 +49,9 @@ func TestUnknownWriteCannotBeReplayedOrFollowedByAnotherWrite(t *testing.T) {
 	}
 	if !containsMessage(fl.captured[1], "UNKNOWN") {
 		t.Fatal("model did not receive reconciliation guidance")
+	}
+	if reads != 1 || !strings.Contains(answer, "Follow-up observation is available") {
+		t.Fatalf("read or final diagnostic conclusion lost: reads=%d answer=%q", reads, answer)
 	}
 }
 

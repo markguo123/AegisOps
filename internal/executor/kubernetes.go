@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -18,19 +19,21 @@ func (r *Runner) ScaleDeployment(ctx context.Context, namespace, name string, re
 	}
 	// 直接更新 spec.replicas 与 /scale 语义等价（fake 客户端对 /scale 子资源支持有限）。
 	dep.Spec.Replicas = &replicas
-	if _, err := r.cs.AppsV1().Deployments(ns).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+	submitted, err := r.cs.AppsV1().Deployments(ns).Update(ctx, dep, metav1.UpdateOptions{})
+	if err != nil {
 		return Result{}, fmt.Errorf("update deployment %s/%s replicas: %w", ns, name, err)
 	}
-	return r.verifyDeployment(ctx, ns, name, fmt.Sprintf("scaled deployment %s/%s to %d replicas", ns, name, replicas))
+	return r.verifyDeployment(ctx, submitted, fmt.Sprintf("scaled deployment %s/%s to %d replicas", ns, name, replicas))
 }
 
 // PatchDeployment 通过 client-go strategic merge patch 修改 Deployment。
 func (r *Runner) PatchDeployment(ctx context.Context, namespace, name, patch string) (Result, error) {
 	ns := r.nsOr(namespace)
-	if _, err := r.cs.AppsV1().Deployments(ns).Patch(ctx, name, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
+	submitted, err := r.cs.AppsV1().Deployments(ns).Patch(ctx, name, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{})
+	if err != nil {
 		return Result{}, fmt.Errorf("patch deployment %s/%s: %w", ns, name, err)
 	}
-	return r.verifyDeployment(ctx, ns, name, fmt.Sprintf("patched deployment %s/%s", ns, name))
+	return r.verifyDeployment(ctx, submitted, fmt.Sprintf("patched deployment %s/%s", ns, name))
 }
 
 // RestartRollout 通过注入 restartedAt 注解触发滚动重启。
@@ -44,10 +47,11 @@ func (r *Runner) RestartRollout(ctx context.Context, namespace, name string) (Re
 		dep.Spec.Template.Annotations = map[string]string{}
 	}
 	dep.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"] = time.Now().UTC().Format(time.RFC3339)
-	if _, err := r.cs.AppsV1().Deployments(ns).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+	submitted, err := r.cs.AppsV1().Deployments(ns).Update(ctx, dep, metav1.UpdateOptions{})
+	if err != nil {
 		return Result{}, fmt.Errorf("restart rollout %s/%s: %w", ns, name, err)
 	}
-	return r.verifyDeployment(ctx, ns, name, fmt.Sprintf("restarted rollout deployment %s/%s", ns, name))
+	return r.verifyDeployment(ctx, submitted, fmt.Sprintf("restarted rollout deployment %s/%s", ns, name))
 }
 
 // LabelResource 给资源打标签（deployment/statefulset/daemonset/pod/service）。
@@ -151,26 +155,39 @@ func setLabel(labels *map[string]string, key, value string) {
 }
 
 // verifyDeployment 执行写操作后核对 Deployment 状态（需求规格 §14.1）。
-func (r *Runner) verifyDeployment(ctx context.Context, ns, name, summary string) (Result, error) {
+func (r *Runner) verifyDeployment(ctx context.Context, submitted *appsv1.Deployment, summary string) (Result, error) {
+	ns, name := submitted.Namespace, submitted.Name
+	result := Result{
+		Command: summary, Stdout: summary,
+		SubmissionStatus: "submitted", SymptomStatus: "unverified",
+		VerificationTarget: &VerificationTarget{Kind: "Deployment", Namespace: ns, Name: name},
+	}
 	dep, err := r.cs.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return Result{Command: summary, Stdout: summary + "（验证失败：无法读取 Deployment）"}, nil
+		result.Stdout += "（验证失败：无法读取 Deployment）"
+		return result, nil
+	}
+	if dep.UID != submitted.UID || dep.Generation != submitted.Generation {
+		result.Stdout += "（对象 UID 或代际已改变，本次提交的对象状态待核对）"
+		return result, nil
 	}
 	conditions := make([]string, 0)
 	for _, c := range dep.Status.Conditions {
 		conditions = append(conditions, string(c.Type)+"="+string(c.Status))
 	}
-	return Result{
-		Command: summary,
-		Stdout:  summary,
-		Verification: map[string]any{
-			"replicas":          derefI32p(dep.Spec.Replicas),
-			"readyReplicas":     dep.Status.ReadyReplicas,
-			"updatedReplicas":   dep.Status.UpdatedReplicas,
-			"availableReplicas": dep.Status.AvailableReplicas,
-			"conditions":        conditions,
-		},
-	}, nil
+	result.Verification = map[string]any{
+		"replicas":                  derefI32p(dep.Spec.Replicas),
+		"targetUID":                 dep.UID,
+		"resourceVersion":           dep.ResourceVersion,
+		"generation":                dep.Generation,
+		"observedGeneration":        dep.Status.ObservedGeneration,
+		"currentGenerationObserved": dep.Generation > 0 && dep.Status.ObservedGeneration >= dep.Generation,
+		"readyReplicas":             dep.Status.ReadyReplicas,
+		"updatedReplicas":           dep.Status.UpdatedReplicas,
+		"availableReplicas":         dep.Status.AvailableReplicas,
+		"conditions":                conditions,
+	}
+	return result, nil
 }
 
 func derefI32p(p *int32) int32 {

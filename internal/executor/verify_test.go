@@ -267,6 +267,30 @@ func TestVerifyReadyImmediately(t *testing.T) {
 	}
 }
 
+func TestVerifyWaitsForSubmittedGeneration(t *testing.T) {
+	stale := u("v1", "ConfigMap", "web", "settings", nil)
+	stale.SetGeneration(1)
+	current := stale.DeepCopy()
+	current.SetGeneration(2)
+	r, client := newSSARunner(t, Options{}, stale)
+	gets := 0
+	client.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		gets++
+		if gets == 1 {
+			return true, stale, nil
+		}
+		return true, current, nil
+	})
+	res, err := r.Verify(context.Background(), VerifyRequest{
+		Ref:                ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Namespace: "web", Name: "settings"},
+		ExpectedGeneration: 2,
+		Timeout:            2 * time.Second,
+	})
+	if err != nil || !res.Ready || gets < 2 || res.Observations["generation"] != int64(2) {
+		t.Fatalf("expected verification on submitted generation, got %+v after %d reads, err=%v", res, gets, err)
+	}
+}
+
 func TestVerifyWaitsUntilReady(t *testing.T) {
 	pending := u("v1", "Pod", "web", "web-1", map[string]any{"status": map[string]any{"phase": "Pending"}})
 	running := u("v1", "Pod", "web", "web-1", map[string]any{

@@ -26,6 +26,10 @@ func failureFeedback(tr tools.ToolResult, readonly bool) string {
 	switch p.ErrorCode {
 	case tools.ErrorScopeDenied, tools.ErrorRBACDenied, tools.ErrorAuthentication:
 		return "Permission denied: do not retry or switch tools to bypass authorization. Ask for the required access."
+	case tools.ErrorPolicyDenied, tools.ErrorTargetIsolation, tools.ErrorUpstreamDenied:
+		return "Execution was denied. Preserve the reported denial reason and continue only with independent authorized checks. Do not retry the same operation through another tool."
+	case tools.ErrorConflict:
+		return "A target precondition failed. Read the current target state before proposing another operation. If a container is not running, check its state and previous logs when available."
 	case tools.ErrorInvalidArgument:
 		return "Invalid arguments: correct them using the tool schema and observed resource identity; do not invent a target."
 	case tools.ErrorNotFound:

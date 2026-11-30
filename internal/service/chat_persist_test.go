@@ -6,15 +6,13 @@ import (
 	"testing"
 	"time"
 
-	"k8s.io/client-go/kubernetes/fake"
-
-	"github.com/k8s-ai/k8s-ai/internal/config"
 	"github.com/k8s-ai/k8s-ai/internal/kubernetes"
 	"github.com/k8s-ai/k8s-ai/internal/llm"
 	"github.com/k8s-ai/k8s-ai/internal/scanner"
 	"github.com/k8s-ai/k8s-ai/internal/session"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 	"github.com/k8s-ai/k8s-ai/internal/tools"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 func persistTestStore(t *testing.T, opts ...store.Option) store.Store {
@@ -32,10 +30,7 @@ func persistTestStore(t *testing.T, opts ...store.Option) store.Store {
 
 func testChatServiceWithStore(t *testing.T, fl *scriptedLLM) (ChatService, store.Store) {
 	t.Helper()
-	cfg, err := config.Load(config.LoadOptions{NoEnv: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := loadChatTestConfig(t)
 	cfg.Agent.SessionDir = t.TempDir()
 	cfg.Agent.AuditDir = t.TempDir()
 	reader := kubernetes.NewClientWithClientset(fake.NewSimpleClientset())
@@ -50,7 +45,7 @@ func testChatServiceWithStore(t *testing.T, fl *scriptedLLM) (ChatService, store
 
 func TestChatServicePersistsTurnAndSteps(t *testing.T) {
 	fl := &scriptedLLM{responses: []*llm.ChatResponse{
-		{ToolCalls: []llm.ToolCall{{ID: "c1", Name: "get_resources", Arguments: json.RawMessage(`{"kind":"nodes"}`)}}},
+		{ToolCalls: []llm.ToolCall{{ID: "c1", Name: "list_resources", Arguments: json.RawMessage(`{"kind":"Node"}`)}}},
 		{Content: "集群就绪，节点数正常", Usage: llm.TokenUsage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5}},
 	}}
 	svc, st := testChatServiceWithStore(t, fl)

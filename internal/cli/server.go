@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,12 +12,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/k8s-ai/k8s-ai/internal/audit"
 	"github.com/k8s-ai/k8s-ai/internal/auth"
 	"github.com/k8s-ai/k8s-ai/internal/authz"
 	"github.com/k8s-ai/k8s-ai/internal/cluster"
 	"github.com/k8s-ai/k8s-ai/internal/config"
-	"github.com/k8s-ai/k8s-ai/internal/k8sgateway"
 	"github.com/k8s-ai/k8s-ai/internal/model"
 	"github.com/k8s-ai/k8s-ai/internal/server"
 	"github.com/k8s-ai/k8s-ai/internal/service"
@@ -130,15 +127,7 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 				}
 			}
 			platformAccess := &service.PlatformAccess{Grants: authzSvc, Clusters: clusterSvc}
-			platformAccess.Observe = func(ctx context.Context, user, cluster string, record k8sgateway.RequestRecord) error {
-				payload, _ := json.Marshal(map[string]any{"method": record.Method, "path": record.Path, "allowed": record.Allowed, "duration_ms": record.Duration.Milliseconds()})
-				decision := "denied"
-				if record.Allowed {
-					decision = "allowed"
-				}
-				operation := audit.OperationFrom(ctx)
-				return auditSvc.Record(ctx, store.AuditEvent{UserID: user, ClusterID: cluster, SessionID: operation.SessionID, TurnID: operation.TurnID, StepID: operation.StepID, Action: "k8s.access", EventType: "K8S_ACCESS", Operation: record.Method, Decision: decision, Payload: string(payload)})
-			}
+			platformAccess.Observe = auditSvc.RecordKubernetesAccess
 			reports := service.NewReportPlatform(st, blobGW)
 			retentionCtx, stopRetention := context.WithCancel(cmd.Context())
 			retentionDone := make(chan struct{})

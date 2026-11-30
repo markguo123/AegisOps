@@ -22,7 +22,7 @@ func TestRequiredApprovalWithoutApproverNeverExecutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		a := New(Options{Tools: reg, Session: &session.Session{ID: "approval-unavailable"}, ApprovalPolicy: &approval.Policy{RequireApproval: true}})
-		result := a.executeTool(context.Background(), call("probe", "write_probe", `{}`), batch)
+		result := a.executeTool(context.Background(), call("probe", "write_probe", `{}`), batch, nil)
 		if count != 0 {
 			t.Fatalf("batch=%v: unapproved tool executed %d times", batch, count)
 		}
@@ -61,7 +61,7 @@ func TestExecPodAgentApprovalIntegration(t *testing.T) {
 			if e := reg.Register(tools.NewPodExecTool(runner)); e != nil {
 				t.Fatal(e)
 			}
-			fl := &fakeLLM{responses: []*llm.ChatResponse{toolCallResp(call("exec-1", "exec_pod", `{"namespace":"team","pod":"api","argv":["id"]}`)), {Content: "done"}}}
+			fl := &fakeLLM{responses: []*llm.ChatResponse{toolCallResp(call("exec-1", "exec_pod", `{"namespace":"team","pod":"api","argv":["ls","-R","/app"]}`)), {Content: "done"}}}
 			sess := &session.Session{ID: "exec-integration", UserID: "session-owner"}
 			opts := Options{LLM: fl, Tools: reg, Session: sess, TurnUserID: "user", ApprovalPolicy: &approval.Policy{SkipPermissions: true}}
 			if choice != "unavailable" {
@@ -99,12 +99,28 @@ func TestMandatoryApprovalIgnoresSessionAndBatch(t *testing.T) {
 	a := New(Options{Tools: reg, Session: sess, Approver: approver, ApprovalPolicy: &approval.Policy{SkipPermissions: true, RequireApproval: false}})
 	a.turn = &session.Turn{ID: "mandatory-turn"}
 	for i := 0; i < 2; i++ {
-		result := a.executeTool(context.Background(), call("probe", "exec_probe", `{}`), true)
+		result := a.executeTool(context.Background(), call("probe", "exec_probe", `{}`), true, nil)
 		if !tools.Present(result).Ok {
 			t.Fatalf("%+v", result)
 		}
 	}
 	if approver.calls != 2 || count != 2 {
 		t.Fatalf("approval calls=%d executions=%d", approver.calls, count)
+	}
+}
+
+func TestExecPodLowRiskDoesNotRequireApprover(t *testing.T) {
+	runner := &execApprovalRunner{}
+	registry := tools.NewRegistry()
+	if err := registry.Register(tools.NewPodExecTool(runner)); err != nil {
+		t.Fatal(err)
+	}
+	model := &fakeLLM{responses: []*llm.ChatResponse{toolCallResp(call("read", "exec_pod", `{"namespace":"team","pod":"api","argv":["id"]}`)), {Content: "done"}}}
+	agent := New(Options{LLM: model, Tools: registry, Session: &session.Session{ID: "exec-integration"}, TurnUserID: "user"})
+	if _, _, err := agent.Chat(context.Background(), "inspect identity"); err != nil {
+		t.Fatal(err)
+	}
+	if runner.prepared != 1 || runner.executed != 1 {
+		t.Fatalf("prepared=%d executed=%d", runner.prepared, runner.executed)
 	}
 }
