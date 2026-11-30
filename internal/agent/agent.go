@@ -151,6 +151,7 @@ type Agent struct {
 	flowLastMessageID  string
 	flowContextBudget  *sse.ContextBudget
 	flowFinalMessageID string
+	flowPlanRevision   uint64
 }
 
 // New 创建 Agent 实例并应用默认值。
@@ -244,6 +245,10 @@ func New(opts Options) *Agent {
 		if !disabled {
 			_ = a.Tools.Register(&questionTool{agent: a})
 		}
+		// 任务进度清单是本地展示工具（方案 14 §12.3）：不访问集群，
+		// 无 namespace 授权也可用；计划本身不授予任何操作权限。
+		a.Tools.Remove("update_plan")
+		_ = a.Tools.Register(&planTool{agent: a})
 	}
 	if a.ApprovalPolicy == nil {
 		// 未显式指定时默认 strict + 要求审批，与 v1 行为一致。

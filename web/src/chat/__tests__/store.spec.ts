@@ -9,6 +9,8 @@ import {
   emptyChatState,
   itemsOfTurn,
   pendingInteraction,
+  planCurrentLabel,
+  planProgress,
   totalTokenUsage,
   waitLabel,
 } from '@/chat/store'
@@ -209,5 +211,58 @@ describe('Chat reducer（历史与实时同源）', () => {
     const state = emptyChatState()
     expect(activeTurn(state)).toBeNull()
     expect(pendingInteraction(state)).toBeNull()
+  })
+
+  it('plan.updated 覆盖回合级清单，不产生过程条目；计数只依据明确声明', () => {
+    let state = applySnapshot(snapshot())
+    const plan = {
+      turn_id: 't1',
+      revision: 1,
+      items: [
+        { id: 'p1', title: '确认哪些 Pod 在重启', status: 'done' },
+        { id: 'p2', title: '检查退出原因和容器日志', status: 'running' },
+        { id: 'p3', title: '对照发布变更', status: 'pending' },
+      ],
+    }
+    state = applyChatEvent(state, event(3, 'plan.updated', { plan })).state
+    expect(state.turns.t1.plan?.items).toHaveLength(3)
+    // 清单是回合级覆盖对象，不入 chat_items（不从工具记录推算）
+    expect(state.items).toHaveLength(1)
+    expect(planProgress(state.turns.t1.plan)).toEqual({ done: 1, total: 3 })
+    expect(planCurrentLabel(state.turns.t1.plan)).toBe('检查退出原因和容器日志')
+
+    state = applyChatEvent(
+      state,
+      event(4, 'plan.updated', {
+        plan: {
+          ...plan,
+          revision: 2,
+          items: [
+            { id: 'p1', title: '确认哪些 Pod 在重启', status: 'done' },
+            { id: 'p2', title: '检查退出原因和容器日志', status: 'done' },
+            { id: 'p3', title: '对照发布变更', status: 'running' },
+          ],
+        },
+      }),
+    ).state
+    expect(planProgress(state.turns.t1.plan)).toEqual({ done: 2, total: 3 })
+    expect(planCurrentLabel(state.turns.t1.plan)).toBe('对照发布变更')
+  })
+
+  it('快照回放保留计划最后状态；无计划时计数与当前项为空', () => {
+    const snap = snapshot()
+    snap.turns[0].plan = {
+      turn_id: 't1',
+      revision: 2,
+      items: [
+        { id: 'p1', title: '确认重启 Pod', status: 'done' },
+        { id: 'p2', title: '对照发布变更', status: 'pending' },
+      ],
+    }
+    const state = applySnapshot(snap)
+    expect(planProgress(state.turns.t1.plan)).toEqual({ done: 1, total: 2 })
+    expect(planCurrentLabel(state.turns.t1.plan)).toBe('对照发布变更')
+    expect(planProgress(undefined)).toEqual({ done: 0, total: 0 })
+    expect(planCurrentLabel(null)).toBe('')
   })
 })

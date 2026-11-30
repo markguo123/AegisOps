@@ -5,8 +5,7 @@ import { ArrowDown, WarningFilled } from '@element-plus/icons-vue'
 import type { TurnItem, TurnUiData } from './turn'
 import { formatDuration } from './turn'
 import ProcessGroup from './ProcessGroup.vue'
-import ReasoningPanel from './ReasoningPanel.vue'
-import ToolCallCard from './ToolCallCard.vue'
+import PlanChecklist from './PlanChecklist.vue'
 import ApprovalCard from './ApprovalCard.vue'
 import QuestionInteraction from './QuestionInteraction.vue'
 import MarkdownView from './MarkdownView.vue'
@@ -139,6 +138,8 @@ const reportDone = computed(() =>
 const groups = computed(() => {
   const result: Array<{ key: string; process: boolean; items: TurnItem[] }> = []
   for (const item of props.turn.items) {
+    // §12.3：update_plan 是任务进度展示协议，不是排查步骤，不进「查看过程」计数。
+    if (item.type === 'tool' && item.data.name === 'update_plan') continue
     const process = item.type === 'tool' || item.type === 'reasoning' ||
       (item.type === 'report' && item.data.purpose !== 'final')
     const previous = result[result.length - 1]
@@ -147,6 +148,14 @@ const groups = computed(() => {
   }
   return result
 })
+
+/** §12.3 终态后底栏移除，清单最后状态随本轮消息保留（未完成项保持实际状态）。 */
+const terminal = computed(() =>
+  props.turn.status === 'completed' || props.turn.status === 'failed' || props.turn.status === 'canceled',
+)
+const retainedPlan = computed(() =>
+  terminal.value && props.turn.plan?.items.length ? props.turn.plan : null,
+)
 
 
 
@@ -200,85 +209,78 @@ function itemAnchor(item: { data: { key: string } }): string {
 
       <p v-if="unknownTask" class="turn-error" role="alert">有操作结果未知，请先核实集群现场，不要直接重试。</p>
       <div class="turn-items">
-        <component
-          :is="group.process ? ProcessGroup : 'div'"
-          v-for="group in groups"
-          :key="group.key"
-          :items="group.process ? group.items : undefined"
-          :completed="turn.status === 'completed' && reportDone"
-          :failed="turn.status === 'failed' || turn.status === 'canceled'"
-        >
-        <template
-          v-for="item in group.items"
-          :key="item.type === 'reasoning' || item.type === 'report' ? item.data.key : item.data.key"
-        >
-          <ReasoningPanel
-            v-if="item.type === 'reasoning'"
-            :id="itemAnchor(item)"
-            class="turn-item"
-            :text="item.data.text"
-            :streaming="item.data.streaming"
-          />
-          <ToolCallCard
-            v-else-if="item.type === 'tool'"
-            :id="itemAnchor(item)"
-            class="turn-item"
-            :tool="item.data"
+        <template v-for="group in groups" :key="group.key">
+          <!-- §12.1：过程条目（推理/工具/过程说明）统一进「查看过程」步骤行 -->
+          <ProcessGroup
+            v-if="group.process"
+            :items="group.items"
+            :completed="turn.status === 'completed' && reportDone"
+            :failed="turn.status === 'failed' || turn.status === 'canceled'"
+            :turn-key="turn.key"
             :session-id="turn.sessionId"
-            :auto-open="false"
             :report-done="reportDone"
             :collapse-all="collapseAllSignal"
             :expand-all="expandAllSignal"
           />
-          <ApprovalCard
-            v-else-if="item.type === 'approval'"
-            class="turn-item"
-            :approval="item.data"
-            :can-decide="canDecide"
-            :cluster-label="clusterName"
-            @approve="(v,id)=>emit('approve',v,id)"
-            @reject="emit('reject',$event)"
-          />
-          <QuestionInteraction
-            v-else-if="item.type === 'question'"
-            class="turn-item"
-            :question="item.data"
-            @answer="(payload)=>emit('answer',payload)"
-          />
-          <p
-            v-else-if="item.type === 'notice'"
-            class="turn-item notice"
-            :class="item.data.severity"
-          >
-            {{ item.data.message }}
-          </p>
-          <div
-            v-else-if="item.type === 'report'"
-            class="message-shell"
-            :class="{ latest: latest && item.data.key === lastActionableReply?.data.key }"
-          >
-            <article
-              :id="itemAnchor(item)"
-              class="turn-item report-block"
-              :class="{ streaming: item.data.streaming, commentary: item.data.purpose !== 'final' }"
-            >
-              <div class="report-head">
-                <span class="report-label">{{ item.data.purpose === 'final' ? '诊断回复' : '分析' }}</span>
-                <span v-if="item.data.streaming" class="report-hint">正在生成…</span>
+          <div v-else class="turn-group-plain">
+            <template v-for="item in group.items" :key="item.data.key">
+              <ApprovalCard
+                v-if="item.type === 'approval'"
+                :id="itemAnchor(item)"
+                class="turn-item"
+                :approval="item.data"
+                :can-decide="canDecide"
+                :cluster-label="clusterName"
+                @approve="(v,id)=>emit('approve',v,id)"
+                @reject="emit('reject',$event)"
+              />
+              <QuestionInteraction
+                v-else-if="item.type === 'question'"
+                :id="itemAnchor(item)"
+                class="turn-item"
+                :question="item.data"
+                @answer="(payload)=>emit('answer',payload)"
+              />
+              <p
+                v-else-if="item.type === 'notice'"
+                class="turn-item notice"
+                :class="item.data.severity"
+              >
+                {{ item.data.message }}
+              </p>
+              <div
+                v-else-if="item.type === 'report'"
+                class="message-shell"
+                :class="{ latest: latest && item.data.key === lastActionableReply?.data.key }"
+              >
+                <article
+                  :id="itemAnchor(item)"
+                  class="turn-item report-block"
+                  :class="{ streaming: item.data.streaming }"
+                >
+                  <div class="report-head">
+                    <span class="report-label">诊断回复</span>
+                    <span v-if="item.data.streaming" class="report-hint">正在生成…</span>
+                  </div>
+                  <MarkdownView :text="item.data.text" />
+                </article>
+                <MessageActionBar
+                  v-if="item.data.purpose === 'final' && item.data.done"
+                  :text="item.data.text"
+                  :can-branch="canBranch && turn.status === 'completed' && !!item.data.text.trim()"
+                  :timestamp="turn.completedAt"
+                  :time-label="timeLabel(turn.completedAt)"
+                  @branch="emit('branch', turn.key)"
+                />
               </div>
-              <MarkdownView :text="item.data.text" />
-            </article>
-            <MessageActionBar
-              v-if="item.data.purpose === 'final' && item.data.done"
-              :text="item.data.text"
-              :can-branch="canBranch && turn.status === 'completed' && !!item.data.text.trim()"
-              :timestamp="turn.completedAt"
-              :time-label="timeLabel(turn.completedAt)"
-              @branch="emit('branch', turn.key)"
-            />
+            </template>
           </div>
         </template>
-        </component>
+      </div>
+
+      <!-- §12.3 终态留存的任务进度清单（待办样式，与底栏展开面板同源） -->
+      <div v-if="retainedPlan" class="turn-plan">
+        <PlanChecklist :plan="retainedPlan" />
       </div>
     </div>
   </section>
@@ -489,6 +491,19 @@ function itemAnchor(item: { data: { key: string } }): string {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.turn-group-plain {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.turn-plan {
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  background: var(--app-surface);
 }
 
 .report-block {

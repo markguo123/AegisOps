@@ -331,6 +331,7 @@ const uiTurns = computed<TurnUiData[]>(() => {
       token: turn.usage ?? null,
       startedAt: turn.started_at,
       completedAt: turn.finished_at,
+      plan: turn.plan,
       items,
     }
   })

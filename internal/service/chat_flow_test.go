@@ -110,6 +110,42 @@ func TestApprovalCommitChecksRevisionAndPersistsDecision(t *testing.T) {
 	}
 }
 
+// TestPlanUpdatedIngestAndSnapshot 验证 plan.updated 经 ingest 落事件日志，
+// 快照从最新事件回放清单（方案 14 §12.3）。
+func TestPlanUpdatedIngestAndSnapshot(t *testing.T) {
+	svc := testChatServiceWithFlow(t, &scriptedLLM{}, &collector{}).(*chatService)
+	sess, err := svc.GetOrCreateSession("plan-flow", "", "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := svc.flow.Open(sess.ID)
+	ctx := context.Background()
+	w.Emit(ctx, sse.NewEvent(sess.ID, "turn", sse.EventTurnStatus, sse.TurnStatusData{TurnID: "turn", Status: sse.TurnRunning}))
+	w.Emit(ctx, sse.NewEvent(sess.ID, "turn", sse.EventPlanUpdated, sse.PlanUpdatedData{Plan: &sse.TurnPlan{
+		TurnID: "turn", Revision: 1,
+		Items:  []sse.PlanItem{{ID: "a", Title: "检查 Pod 状态", Status: sse.PlanItemRunning}, {ID: "b", Title: "核对日志", Status: sse.PlanItemPending}},
+	}}))
+	snap, err := svc.Snapshot(ctx, sess.ID, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Turns) != 1 || snap.Turns[0].Plan == nil || snap.Turns[0].Plan.Revision != 1 {
+		t.Fatalf("plan not persisted: %+v", snap.Turns)
+	}
+	w.Emit(ctx, sse.NewEvent(sess.ID, "turn", sse.EventPlanUpdated, sse.PlanUpdatedData{Plan: &sse.TurnPlan{
+		TurnID: "turn", Revision: 2,
+		Items:  []sse.PlanItem{{ID: "a", Title: "检查 Pod 状态", Status: sse.PlanItemDone}, {ID: "b", Title: "核对日志", Status: sse.PlanItemRunning}},
+	}}))
+	snap, err = svc.Snapshot(ctx, sess.ID, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := snap.Turns[0].Plan
+	if plan == nil || plan.Revision != 2 || plan.Items[0].Status != sse.PlanItemDone {
+		t.Fatalf("plan overwrite mismatch: %+v", plan)
+	}
+}
+
 func (s rejectFinishStore) CommitChat(ctx context.Context, commit store.ChatCommit) (store.ChatCommitResult, error) {
 	if commit.Session != nil {
 		return store.ChatCommitResult{}, errors.New("injected final save failure")

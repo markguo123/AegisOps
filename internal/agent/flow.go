@@ -243,6 +243,15 @@ func (a *Agent) flowTool(ctx context.Context, tool *sse.ToolCall) {
 	a.flowEmit(ctx, sse.NewEvent(a.turn.SessionID, a.turn.ID, sse.EventToolUpdated, sse.ToolUpdatedData{Tool: tool}))
 }
 
+// flowPlan 发布本回合任务进度清单（完整覆盖，revision 单调递增）。
+// 清单只来自 update_plan 的明确声明，不由工具调用记录推算（方案 14 §12.3）。
+func (a *Agent) flowPlan(ctx context.Context, plan *sse.TurnPlan) {
+	if plan == nil || a.turn == nil {
+		return
+	}
+	a.flowEmit(ctx, sse.NewEvent(a.turn.SessionID, a.turn.ID, sse.EventPlanUpdated, sse.PlanUpdatedData{Plan: plan}))
+}
+
 // flowInteraction 发布问题/审批/敏感读取的统一交互外壳。
 func (a *Agent) flowInteraction(ctx context.Context, in *sse.Interaction) {
 	if in == nil || a.turn == nil {

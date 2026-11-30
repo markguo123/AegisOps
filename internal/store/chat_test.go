@@ -176,6 +176,70 @@ func TestCommitChatSnapshotAndReplay(t *testing.T) {
 	}
 }
 
+// TestChatSnapshotPlanReplay 验证任务进度清单从最新 plan.updated 事件回放：
+// 终态后刷新仍能从快照拿到清单最后状态（方案 14 §12.3）。
+func TestChatSnapshotPlanReplay(t *testing.T) {
+	ctx := context.Background()
+	cs := chatStoreOf(t)
+	plan1 := &sse.TurnPlan{TurnID: "t1", Revision: 1, Items: []sse.PlanItem{
+		{ID: "a", Title: "确认哪些 Pod 在重启", Status: sse.PlanItemDone},
+		{ID: "b", Title: "检查退出原因", Status: sse.PlanItemRunning},
+		{ID: "c", Title: "对照发布变更", Status: sse.PlanItemPending},
+	}}
+	if _, err := cs.CommitChat(ctx, ChatCommit{
+		CommandID: "plan-1", SessionID: "s-plan", ExpectedHead: 0,
+		Turn: &session.Turn{ID: "t1", SessionID: "s-plan", Status: session.TurnRunning, Input: "为什么重启"},
+		Events: []sse.Event{
+			sse.NewEvent("s-plan", "t1", sse.EventTurnStatus, sse.TurnStatusData{TurnID: "t1", Status: sse.TurnRunning}),
+			sse.NewEvent("s-plan", "t1", sse.EventPlanUpdated, sse.PlanUpdatedData{Plan: plan1}),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := cs.ChatSnapshot(ctx, "s-plan", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Turns) != 1 || snap.Turns[0].Plan == nil || snap.Turns[0].Plan.Revision != 1 || len(snap.Turns[0].Plan.Items) != 3 {
+		t.Fatalf("running plan snapshot: %+v", snap.Turns)
+	}
+	plan2 := &sse.TurnPlan{TurnID: "t1", Revision: 2, Items: []sse.PlanItem{
+		{ID: "a", Title: "确认哪些 Pod 在重启", Status: sse.PlanItemDone},
+		{ID: "b", Title: "检查退出原因", Status: sse.PlanItemDone},
+		{ID: "c", Title: "对照发布变更", Status: sse.PlanItemRunning},
+	}}
+	if _, err := cs.CommitChat(ctx, ChatCommit{
+		CommandID: "plan-2", SessionID: "s-plan", ExpectedHead: 2,
+		Turn: &session.Turn{ID: "t1", SessionID: "s-plan", Status: session.TurnDone, Input: "为什么重启", Output: "结论"},
+		Events: []sse.Event{
+			sse.NewEvent("s-plan", "t1", sse.EventPlanUpdated, sse.PlanUpdatedData{Plan: plan2}),
+			sse.NewEvent("s-plan", "t1", sse.EventTurnStatus, sse.TurnStatusData{TurnID: "t1", Status: sse.TurnDone}),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = cs.ChatSnapshot(ctx, "s-plan", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := snap.Turns[0].Plan
+	if plan == nil || plan.Revision != 2 || plan.Items[1].Status != sse.PlanItemDone || plan.Items[2].Status != sse.PlanItemRunning {
+		t.Fatalf("terminal plan should replay latest revision: %+v", plan)
+	}
+	// 无计划的回合不携带 plan 字段。
+	if _, err := cs.CommitChat(ctx, ChatCommit{
+		CommandID: "plain", SessionID: "s-plain", ExpectedHead: 0,
+		Turn:   &session.Turn{ID: "t1", SessionID: "s-plain", Status: session.TurnDone, Input: "几个集群"},
+		Events: []sse.Event{sse.NewEvent("s-plain", "t1", sse.EventTurnStatus, sse.TurnStatusData{TurnID: "t1", Status: sse.TurnDone})},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = cs.ChatSnapshot(ctx, "s-plain", 10)
+	if err != nil || len(snap.Turns) != 1 || snap.Turns[0].Plan != nil {
+		t.Fatalf("plain turn must not carry plan: %+v %v", snap.Turns, err)
+	}
+}
+
 func TestCommitChatCommandIdempotency(t *testing.T) {
 	ctx := context.Background()
 	cs := chatStoreOf(t)

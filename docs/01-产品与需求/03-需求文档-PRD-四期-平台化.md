@@ -465,7 +465,7 @@ Agent 执行多少步，UI 就展示多少步。
 # 10. 前端架构
 
 前端体验基线（主题与令牌、布局与滚动、会话列表、聊天交互与 Run Bar、工具卡与 `tool_result`、Markdown 报告、登录页）见
-`docs/02-架构与设计/14-方案-前端体验优化-四期.md`（2026-10-15 评审通过，落地任务 P7.1–P7.5）。前端必须遵守两条硬约束：
+`docs/02-架构与设计/14-方案-前端整体优化.md`（2026-10-15 评审通过，落地任务 P7.1–P7.5）。前端必须遵守两条硬约束：
 
 1. **主题与令牌**：`<html data-theme="dark|light">` 与 `<html class="dark">` 同步切换，模式支持 `light|dark|system`，
    默认深色，首屏由 `index.html` 内联脚本设置（不得闪烁）；组件禁止写死颜色（ADR-033 / D-23）。
@@ -1985,7 +1985,7 @@ Security Boundary Unchanged
 | v1.3 | 2026-10-13 | 审批与授权方案修订（见 `docs/02-架构与设计/13-方案-企业级身份权限与审批中心.md`）：角色收敛为 user/operator/admin；授权以 namespace 为唯一边界、零权限起步、admin 划分 namespace；销毁类仅 admin 并支持 operator 委派、未授权直接提示联系管理员；审批主体只有本人自确认或审批子 agent 自动；自动审批显式白名单（默认关闭+会话开关）；AuthzGrant 权威 + RBAC 派生对账 + 执行前 SAR；平台演进为多 Agent 编排并引入 Approval Agent；修正 P4.8 审批人约束 |
 | v1.4 | 2026-10-14 | 部署与交付口径修订（不改需求范围）：Kubernetes 为四期唯一生产形态，单进程运行降为三期兼容与本地开发调试口径；平台主进程 = `aopsctl server`（`/api/v1` + Chat SSE + 内嵌 SPA 同源单端口），`aopsctl web` 冻结为三期兼容入口；新增平台进程默认单副本约束与扩副本前置条件；见 ADR-029 / ADR-030。（**已被 v1.12 取代**：「唯一生产形态」改为「默认一体化 + 可选前后端分离」，见 ADR-036） |
 | v1.5 | 2026-10-14 | 补两条协议级需求（不改范围，只补此前隐含的约束）：① §8 增补"事件顺序与展示语义"——分片不是展示单元、终态必须最后、增量统一脱敏、思考面板语义；② §26 增补四期配置面——`platform:` 段承载平台级非敏感参数、敏感值只走环境变量/Secret、`server` 支持 `--config`、`config init` 输出全量模板。见 ADR-031 / ADR-032、D-21 / D-22 |
-| v1.6 | 2026-10-15 | 增补前端体验基线需求（不改范围）：§10 指向《14-方案-前端体验优化-四期.md》，并固化两条硬约束——主题与令牌（data-theme + 默认深色 + 支持跟随系统 + 首屏防闪烁）与工具结果同源（`tool_result` 由后端计算并同时下发与落库）。见 ADR-033/ADR-034、D-23/D-24、任务 P7.1–P7.5 |
+| v1.6 | 2026-10-15 | 增补前端体验基线需求（不改范围）：§10 指向《14-方案-前端整体优化.md》，并固化两条硬约束——主题与令牌（data-theme + 默认深色 + 支持跟随系统 + 首屏防闪烁）与工具结果同源（`tool_result` 由后端计算并同时下发与落库）。见 ADR-033/ADR-034、D-23/D-24、任务 P7.1–P7.5 |
 | v1.7 | 2026-10-16 | Skill 双轨口径统一（不改需求范围，消除术语与设计矛盾）：Skill 拆为正交两维——`type`（structured / procedural）与 `source`（builtin / custom / third-party，只表达提供方、不再混用为类型）；structured 为资源创建类确定性规则（`create_resource` 消费 findings、Approval Risk 只升不降、custom/third-party 禁设 `risk.default`），procedural 为标准 Agent 技能（SKILL.md + frontmatter，聊天回合前意图检索后注入系统提示词、支持显式调用）；统一消费与安全边界（SKILL.md 正文为不可信文本上下文、技能包 `scripts/` 一律 inert 且平台不提供脚本执行引擎、方法论文本由 Agent 翻译为受信工具调用、交互式命令与 shell 审批红线及 Secret/kubeconfig 红线不变、能力缺失明确拒绝并记 `SKILL_RUN` 审计）；procedural 导入载体 v1 = 粘贴单/多篇 SKILL.md 文本 + 单个技能包 zip（assets 白名单 md/yaml/json/txt/csv，文件总大小/文件数/解压深度/路径穿越/符号链接有界校验），多技能 zip 与沙箱执行延后。见新增 §13.0 及 §13.1/§13.2、§4 非目标、《01-系统架构与技术方案》§11、开发计划-四期 P3.8.1–P3.8.4 |
 | v1.8 | 2026-10-16 | procedural 导入载体 v1 落地状态回写（不改需求范围）：§13.2 所述粘贴单/多篇 SKILL.md 文本导入、单个技能包 zip 导入与静态资产存储均已实现——文本导入前置扫描多文档边界、frontmatter `name/description` 强制解析、KnownFields 严格解码（`POST /api/v1/skills/import-procedural`，2MiB 上限）；zip 导入仅收根目录唯一 `SKILL.md` 主文、assets 走 md/yaml/json/txt/csv 白名单落库为元数据、`scripts/` 一律 `inert=true` 不执行，并带解压总大小/条目数/路径长度/深度/路径穿越/盘符/symlink 防御（`POST /api/v1/skills/import-zip`，32MiB 上限）；Chat 回合前意图检索注入已把 SKILL.md 渐进披露内容注入 Agent`SkillContext` 并记 `SKILL_RUN(retrieve)` 审计。见开发计划-四期 v1.30，代码尚未提交、待真机验证后入库 |
 | v1.9 | 2026-10-16 | procedural 导入兼容性收尾（不改范围）：修复两类真实导入报错——① 「直接压缩技能文件夹」的 zip（根目录无 SKILL.md、整包被单层目录包裹）在确认全部条目恰好归入唯一顶层目录后自动剥离该前缀再导入，多顶层目录整包拒绝；② SKILL.md 首行是代码围栏把 frontmatter 整个包起来的写法，按「围栏开行 + 下一行 `---`」识别并跳过开闭围栏。路径穿越/绝对路径/盘符/symlink/非白名单资产/总大小/条目数/深度限制全部保留并整包拒绝。见开发计划-四期 v1.31、§13.2，代码尚未提交、待真机验证后入库 |

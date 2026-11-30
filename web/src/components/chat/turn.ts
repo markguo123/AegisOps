@@ -1,4 +1,4 @@
-import type { ChatTokenUsage } from '@/api/chat'
+import type { ChatTokenUsage, ChatTurnPlan } from '@/api/chat'
 import type { ToolUiData } from './ToolCallCard.vue'
 import type { ApprovalUiData } from './ApprovalCard.vue'
 
@@ -71,7 +71,26 @@ export interface TurnUiData {
   token?: ChatTokenUsage | null
   startedAt?: string
   completedAt?: string
+  /** §12.3 Agent 明确声明的任务进度清单；终态后随本轮消息保留最后状态。 */
+  plan?: ChatTurnPlan
   items: TurnItem[]
+}
+
+/**
+ * §12.1 动作标签：工具卡头部与「查看过程」步骤行共用同一份映射，
+ * 保证实时过程与刷新后的历史标签一致（ADR-034：不在两处各判一套）。
+ */
+export const TOOL_ACTION_LABELS: Record<string, string> = {
+  get_pods: '检查 Pod 状态', get_pod: '查看 Pod 详情', get_logs: '读取容器日志',
+  get_resource: '查看资源详情', list_resources: '查询资源列表', diagnose_resource: '诊断资源',
+  get_resources: '查询资源', get_statefulset: '查看 StatefulSet',
+  get_secret_info: '检查 Secret 元数据', read_tool_result: '读取检查结果',
+  kubectl: '执行集群命令', get_events: '查看集群事件',
+  list_skills: '查询技能', get_skill: '使用技能',
+}
+
+export function toolActionLabel(name: string): string {
+  return TOOL_ACTION_LABELS[name] ?? name
 }
 
 /** 单回合耗时（ms）。 */

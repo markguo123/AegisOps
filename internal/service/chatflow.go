@@ -582,6 +582,18 @@ func (w *chatWriter) ingest(e sse.Event) error {
 		}
 	case sse.EventUsageUpdated:
 		// 累计用量由 Turn 状态与 Finish 快照承载，事件本身照常落日志供回放。
+	case sse.EventPlanUpdated:
+		// 任务进度清单是回合级覆盖对象（不入 chat_items）；快照从最新
+		// plan.updated 事件回放，这里只做脱敏后落事件日志。
+		d := asPlanUpdated(e.Data)
+		if d == nil || d.Plan == nil {
+			return nil
+		}
+		for i := range d.Plan.Items {
+			d.Plan.Items[i].Title = redactText(d.Plan.Items[i].Title)
+			d.Plan.Items[i].Detail = redactText(d.Plan.Items[i].Detail)
+		}
+		e.Data = *d
 	default:
 		return fmt.Errorf("unsupported chat event type %q", e.EventType)
 	}
@@ -835,6 +847,16 @@ func asTurnStatus(v any) *sse.TurnStatusData {
 	case sse.TurnStatusData:
 		return &d
 	case *sse.TurnStatusData:
+		return d
+	}
+	return nil
+}
+
+func asPlanUpdated(v any) *sse.PlanUpdatedData {
+	switch d := v.(type) {
+	case sse.PlanUpdatedData:
+		return &d
+	case *sse.PlanUpdatedData:
 		return d
 	}
 	return nil

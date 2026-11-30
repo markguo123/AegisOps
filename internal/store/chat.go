@@ -578,7 +578,9 @@ func readSnapshotTurns(ctx context.Context, tx *sql.Tx, sessionID string, limit 
 		SELECT id, session_id, status, input, output, error,
 			prompt_tokens, completion_tokens, total_tokens, started_at, finished_at, updated_at,
 			(SELECT e.payload FROM chat_events e WHERE e.session_id = turns.session_id
-				AND e.turn_id = turns.id AND e.event_type = 'turn.status' ORDER BY e.seq DESC LIMIT 1)
+				AND e.turn_id = turns.id AND e.event_type = 'turn.status' ORDER BY e.seq DESC LIMIT 1),
+			(SELECT e.payload FROM chat_events e WHERE e.session_id = turns.session_id
+				AND e.turn_id = turns.id AND e.event_type = 'plan.updated' ORDER BY e.seq DESC LIMIT 1)
 		FROM turns WHERE session_id = ?`
 	args := []any{sessionID}
 	if turnID != "" {
@@ -595,10 +597,10 @@ func readSnapshotTurns(ctx context.Context, tx *sql.Tx, sessionID string, limit 
 	for rows.Next() {
 		t := &session.Turn{}
 		var started, finished sql.NullTime
-		var statusPayload []byte
+		var statusPayload, planPayload []byte
 		if err := rows.Scan(&t.ID, &t.SessionID, &t.Status, &t.Input, &t.Output, &t.Error,
 			&t.Token.PromptTokens, &t.Token.CompletionTokens, &t.Token.TotalTokens,
-			&started, &finished, &t.UpdatedAt, &statusPayload); err != nil {
+			&started, &finished, &t.UpdatedAt, &statusPayload, &planPayload); err != nil {
 			return nil, nil, fmt.Errorf("scan snapshot turn: %w", err)
 		}
 		if started.Valid {
@@ -620,6 +622,15 @@ func readSnapshotTurns(ctx context.Context, tx *sql.Tx, sessionID string, limit 
 				return nil, nil, fmt.Errorf("decode snapshot turn status: %w", err)
 			}
 			view.ContextBudget = stored.Data.ContextBudget
+		}
+		if len(planPayload) > 0 {
+			var stored struct {
+				Data sse.PlanUpdatedData `json:"data"`
+			}
+			if err := json.Unmarshal(planPayload, &stored); err != nil {
+				return nil, nil, fmt.Errorf("decode snapshot turn plan: %w", err)
+			}
+			view.Plan = stored.Data.Plan
 		}
 		out = append(out, view)
 		ids = append(ids, t.ID)

@@ -1,8 +1,26 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { TurnItem } from './turn'
+import ProcessStep from './ProcessStep.vue'
 
-const props = defineProps<{ items: TurnItem[]; completed: boolean; failed: boolean }>()
+/**
+ * §12.1「查看过程」：每轮回答的可折叠过程入口。展开后按发生顺序渲染
+ * 步骤行（图标 + 动作名称 + 简短摘要）；步骤顺序与标签来自同一份规范
+ * 条目，实时过程与刷新后的历史一致。完成后默认收起，手动开合优先。
+ */
+const props = withDefaults(
+  defineProps<{
+    items: TurnItem[]
+    completed: boolean
+    failed: boolean
+    turnKey: string
+    sessionId?: string
+    reportDone?: boolean
+    collapseAll?: number
+    expandAll?: number
+  }>(),
+  { sessionId: '', reportDone: false, collapseAll: 0, expandAll: 0 },
+)
 const manual = ref<boolean | null>(null)
 const open = computed(() => manual.value ?? !props.completed)
 const tools = computed(() => props.items.filter((item) => item.type === 'tool'))
@@ -19,11 +37,25 @@ const issues = computed(
   <section class="process-group">
     <button class="process-heading" type="button" :aria-expanded="open" @click="manual = !open">
       <span class="caret">{{ open ? '⌄' : '›' }}</span>
-      <span>{{ completed ? '已完成分析' : failed ? '分析已中断' : '分析过程' }}</span>
-      <span v-if="tools.length" class="detail">{{ tools.length }} 次工具调用</span>
+      <span>查看过程</span>
+      <span class="detail">
+        {{ items.length }} 步<template v-if="tools.length"> · {{ tools.length }} 次工具调用</template>
+      </span>
       <span v-if="issues" class="issues">{{ issues }} 项异常或受限</span>
+      <span v-if="failed" class="issues">已中断</span>
     </button>
-    <div v-if="open" class="process-content"><slot /></div>
+    <div v-if="open" class="process-content">
+      <ProcessStep
+        v-for="item in items"
+        :key="item.data.key"
+        :item="item"
+        :turn-key="turnKey"
+        :session-id="sessionId"
+        :report-done="reportDone"
+        :collapse-all="collapseAll"
+        :expand-all="expandAll"
+      />
+    </div>
   </section>
 </template>
 
@@ -61,9 +93,9 @@ const issues = computed(
 .process-content {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 2px;
   border-left: 1px solid var(--app-border);
   margin-left: 5px;
-  padding: 0 0 8px 16px;
+  padding: 0 0 8px 12px;
 }
 </style>
