@@ -28,10 +28,7 @@ type platformChatFixture struct {
 
 func newPlatformChatFixture(t *testing.T, fl *scriptedLLM, tweak func(*config.Config)) *platformChatFixture {
 	t.Helper()
-	cfg, err := config.Load(config.LoadOptions{NoEnv: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := loadChatTestConfig(t)
 	cfg.Agent.SessionDir = t.TempDir()
 	cfg.Agent.AuditDir = t.TempDir()
 	if tweak != nil {
