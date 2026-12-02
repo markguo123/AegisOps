@@ -15,6 +15,9 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/security"
 )
 
+// Bound output draining when a child inherits the command's output handles.
+const commandIOWaitDelay = time.Second
+
 // ErrTargetIsolation 是目标绑定模式下拒绝执行的稳定原因。
 //
 // 多集群平台模式下，人工审批不能替代目标隔离：任意 shell 命令都能通过
@@ -194,6 +197,7 @@ func (r *Runner) RunKubectl(ctx context.Context, command string) (Result, error)
 		// argv 模式：直调二进制，无 shell。
 		cmd = exec.CommandContext(runCtx, r.bin, argv[1:]...)
 	}
+	cmd.WaitDelay = commandIOWaitDelay
 	stdout := newCappedBuffer(r.maxBytes)
 	stderr := newCappedBuffer(r.maxBytes)
 	cmd.Stdout = stdout

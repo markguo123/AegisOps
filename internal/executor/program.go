@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -162,8 +161,8 @@ func (r *Runner) runReadOnlyProgram(ctx context.Context, command string, prog cm
 			break
 		}
 	}
-	if ctx.Err() != nil && kubectlFailure == nil {
-		return Result{Command: command}, fmt.Errorf("command cancelled: %w", ctx.Err())
+	if err := runCtx.Err(); err != nil {
+		return Result{Command: command}, fmt.Errorf("command cancelled: %w", err)
 	}
 	result.Stdout = redactor.Redact(lastOutput)
 	result.Stderr = redactor.Redact(strings.TrimRight(stderr.String(), "\n"))
@@ -219,54 +218,62 @@ func (r *Runner) runPipeline(ctx context.Context, stages []resolvedStage, env []
 	stdout := newCappedBuffer(maxBytes)
 	statuses := make([]pipeStatus, len(stages))
 	cmds := make([]*exec.Cmd, len(stages))
-	writers := make([]*io.PipeWriter, len(stages))
 	buffers := make([]*lockedBuffer, len(stages))
-	var reader *io.PipeReader
-
-	abort := func() {
-		for _, c := range cmds {
-			if c != nil && c.Process != nil {
-				_ = c.Process.Kill()
-			}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var pipes []*os.File
+	closePipes := func() {
+		for _, pipe := range pipes {
+			_ = pipe.Close()
 		}
-		for _, w := range writers {
-			if w != nil {
-				_ = w.Close()
-			}
-		}
-		if reader != nil {
-			_ = reader.Close()
-		}
+		pipes = nil
 	}
+	started := false
+	defer func() {
+		closePipes()
+		if !started {
+			cancel()
+			for _, cmd := range cmds {
+				if cmd != nil {
+					_ = cmd.Wait()
+				}
+			}
+		}
+	}()
 
+	var reader *os.File
 	for i, st := range stages {
-		cmd := exec.CommandContext(ctx, st.bin, st.args...)
+		cmd := exec.CommandContext(runCtx, st.bin, st.args...)
+		cmd.WaitDelay = commandIOWaitDelay
 		cmd.Env = env
 		buf := newLockedBuffer(maxBytes)
 		buffers[i] = buf
 		cmd.Stderr = buf
-		if i > 0 && reader != nil {
+		if reader != nil {
 			cmd.Stdin = reader
 		}
 		if i < len(stages)-1 {
-			pr, pw := io.Pipe()
+			// Connect the processes directly so an early downstream exit
+			// releases the upstream writer even while we wait for it.
+			pr, pw, err := os.Pipe()
+			if err != nil {
+				return "", nil, false, fmt.Errorf("create command pipe: %w", err)
+			}
+			pipes = append(pipes, pr, pw)
 			cmd.Stdout = pw
-			writers[i] = pw
 			reader = pr
 		} else {
 			cmd.Stdout = stdout
 		}
 		if err := cmd.Start(); err != nil {
-			abort()
 			return "", nil, false, fmt.Errorf("start %s: %w", st.bin, err)
 		}
 		cmds[i] = cmd
 	}
+	closePipes()
+	started = true
 	for i, cmd := range cmds {
 		waitErr := cmd.Wait()
-		if writers[i] != nil {
-			_ = writers[i].Close()
-		}
 		statuses[i].stderr = buffers[i].String()
 		statuses[i].code = exitCode(waitErr)
 		if i < len(stages)-1 && isBrokenPipe(waitErr) {

@@ -2,11 +2,13 @@ package executor
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 可证明只读的组合走受控 argv 管道（方案 24 §3.2）：
@@ -131,4 +133,72 @@ func TestReadOnlyProgramFilterPipeline(t *testing.T) {
 func fileExists(path string) bool {
 	_, err := exec.LookPath(path)
 	return err == nil
+}
+
+func TestPipelineCancellationAfterDownstreamExit(t *testing.T) {
+
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := filepath.Join(t.TempDir(), "ready")
+	// Both stages share the runner's environment. Test names select the role.
+	env := append(os.Environ(), "AEGISOPS_TEST_PIPELINE_READY="+ready)
+	stages := []resolvedStage{
+		{bin: bin, args: []string{"-test.run=^TestPipelineCancellationProducer$"}},
+		{bin: bin, args: []string{"-test.run=^TestPipelineCancellationConsumer$"}},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := NewRunner(Options{}).runPipeline(ctx, stages, env)
+		done <- err
+	}()
+	deadline := time.After(5 * time.Second)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-deadline:
+			t.Fatal("downstream stage did not start")
+		case <-ticker.C:
+			if _, err := os.Stat(ready); err != nil {
+				continue
+			}
+		}
+		break
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("pipeline did not return after cancellation")
+	}
+}
+
+func TestPipelineCancellationProducer(t *testing.T) {
+	if ready := os.Getenv("AEGISOPS_TEST_PIPELINE_READY"); ready != "" {
+		if err := os.WriteFile(ready+".producer", nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = os.Stdout.Write(make([]byte, 10<<20))
+		os.Exit(0)
+	}
+}
+
+func TestPipelineCancellationConsumer(t *testing.T) {
+	if ready := os.Getenv("AEGISOPS_TEST_PIPELINE_READY"); ready != "" {
+		var firstByte [1]byte
+		if _, err := io.ReadFull(os.Stdin, firstByte[:]); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(ready, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(0)
+	}
 }
