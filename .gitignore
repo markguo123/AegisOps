@@ -32,3 +32,6 @@ dist-install/
 .plannning/
 
 .kube/
+
+# IDE / agent 工具缓存，不入库
+.qoder/
