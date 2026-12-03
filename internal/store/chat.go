@@ -58,6 +58,7 @@ type ChatCommit struct {
 	Tools        []*sse.ToolCall
 	Interactions []*sse.Interaction
 	Notices      []*sse.Notice
+	Executions   []*ApprovedExecution
 	Deltas       []ChatDelta
 	// Collapse 中的消息已完成：合并后的正文已在消息载荷里，块行可以回收。
 	Collapse []string
@@ -187,6 +188,14 @@ func (s *dbStore) CommitChat(ctx context.Context, c ChatCommit) (ChatCommitResul
 		}
 		// 7. 规范对象（整对象版本化载荷），revision 与携带它的事件 seq 一致。
 		if err := upsertChatObjects(ctx, tx, s.dialect, c, revisionOf, head, now); err != nil {
+			return err
+		}
+		for _, execution := range c.Executions {
+			if err := insertApprovedExecution(ctx, tx, c, execution, now); err != nil {
+				return err
+			}
+		}
+		if err := updateInlineExecutions(ctx, tx, c, now); err != nil {
 			return err
 		}
 		// 8. 登记提交命令 ID。

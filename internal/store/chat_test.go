@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/session"
 	"github.com/k8s-ai/k8s-ai/internal/sse"
@@ -491,5 +492,151 @@ func TestApprovalLinkSurvivesSnapshot(t *testing.T) {
 	if in == nil || call == nil || len(in.ToolCallIDs) != 1 || in.ToolCallIDs[0] != call.ToolCallID ||
 		call.ApprovalID != in.InteractionID {
 		t.Fatalf("approval link lost: %+v / %+v", in, call)
+	}
+}
+
+func TestApprovedExecutionTransaction(t *testing.T) {
+	runApprovedExecutionTransaction(t, chatStoreOf(t).(*dbStore))
+}
+
+func runApprovedExecutionTransaction(t *testing.T, db *dbStore) {
+	t.Helper()
+	ctx := context.Background()
+	sessionID := fmt.Sprintf("exec-test-%d", time.Now().UnixNano())
+	executionID := sessionID + "-execution"
+	in := &sse.Interaction{
+		InteractionID: "approval", TurnID: "turn", ToolCallID: "call",
+		Kind: sse.InteractionApproval, Status: sse.InteractionPending,
+	}
+	commit := func(id string, head uint64, execution *ApprovedExecution) (ChatCommitResult, error) {
+		var executions []*ApprovedExecution
+		if execution != nil {
+			executions = append(executions, execution)
+		}
+		return db.CommitChat(ctx, ChatCommit{
+			SessionID: sessionID, CommandID: id, ExpectedHead: head, Executions: executions,
+			Turn:         &session.Turn{ID: "turn", SessionID: sessionID, Status: session.TurnWaiting},
+			Interactions: []*sse.Interaction{in},
+			Events:       []sse.Event{sse.NewEvent(sessionID, "turn", sse.EventInteractionUpdated, sse.InteractionUpdatedData{Interaction: in})},
+		})
+	}
+	pending, err := commit("pending", 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.db.ExecContext(ctx, `
+		INSERT INTO tool_execution_outbox (execution_id, session_id, tool_call_id, created_at)
+		VALUES (?, ?, ?, ?)`, executionID, sessionID, "reserved", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Status = sse.InteractionApproved
+	execution := &ApprovedExecution{
+		ID: executionID, ToolCallID: "call", ApprovalID: "approval",
+		UserID: "owner", ClusterID: "cluster", ToolName: "example_action", Arguments: []byte(`{}`),
+	}
+	if _, err := commit("approve", pending.Head, execution); err == nil {
+		t.Fatal("approval committed despite outbox conflict")
+	}
+	snap, err := db.ChatSnapshot(ctx, sessionID, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Cursor != pending.Head || len(snap.Items) != 1 || snap.Items[0].Interaction.Status != sse.InteractionPending {
+		t.Fatal("approval decision survived rollback")
+	}
+	if _, err := db.db.ExecContext(ctx, "DELETE FROM tool_execution_outbox WHERE execution_id = ?", executionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := commit("approve", pending.Head, execution); err != nil {
+		t.Fatalf("execution insert was not rolled back or retry failed: %v", err)
+	}
+	if result, err := commit("approve", pending.Head, execution); err != nil || !result.Duplicate {
+		t.Fatalf("approval replay was not idempotent: duplicate=%v err=%v", result.Duplicate, err)
+	}
+	var count int
+	err = db.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM tool_executions e JOIN tool_execution_outbox o ON o.execution_id = e.execution_id
+		WHERE e.execution_id = ? AND e.status = 'approved' AND o.delivered_at IS NULL`, executionID).Scan(&count)
+	if err != nil || count != 1 {
+		t.Fatalf("approved execution and pending event count=%d err=%v", count, err)
+	}
+}
+
+func TestInlineApprovalCannotBeClaimedAndTracksResult(t *testing.T) {
+	db := chatStoreOf(t).(*dbStore)
+	ctx := context.Background()
+	in := &sse.Interaction{InteractionID: "approval", TurnID: "turn", ToolCallID: "call", Kind: sse.InteractionApproval, Status: sse.InteractionApproved}
+	result, err := db.CommitChat(ctx, ChatCommit{
+		SessionID: "inline", CommandID: "approval",
+		Turn:         &session.Turn{ID: "turn", SessionID: "inline", Status: session.TurnRunning},
+		Interactions: []*sse.Interaction{in},
+		Executions:   []*ApprovedExecution{{ID: "execution", ApprovalID: "approval", ToolCallID: "call", UserID: "owner", ClusterID: "cluster", ToolName: "kubectl", Arguments: []byte(`{"command":"kubectl scale deployment/web -n team --replicas=2"}`), Inline: true}},
+		Events:       []sse.Event{sse.NewEvent("inline", "turn", sse.EventInteractionUpdated, sse.InteractionUpdatedData{Interaction: in})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim, err := db.ClaimExecution(ctx, time.Minute); err != nil || claim != nil {
+		t.Fatalf("inline execution was offered to Worker: %+v %v", claim, err)
+	}
+	var delivered *time.Time
+	if err := db.db.QueryRowContext(ctx, "SELECT delivered_at FROM tool_execution_outbox WHERE execution_id='execution'").Scan(&delivered); err != nil || delivered != nil {
+		t.Fatalf("event was delivered before execution: %v %v", delivered, err)
+	}
+	_, err = db.CommitChat(ctx, ChatCommit{
+		SessionID: "inline", CommandID: "result", ExpectedHead: result.Head,
+		Tools: []*sse.ToolCall{{ToolCallID: "call", TurnID: "turn", Name: "kubectl", Status: sse.ToolSucceeded}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := db.db.QueryRowContext(ctx, "SELECT status FROM tool_executions WHERE execution_id='execution'").Scan(&status); err != nil || status != "succeeded" {
+		t.Fatalf("result not persisted: %s %v", status, err)
+	}
+	if err := db.db.QueryRowContext(ctx, "SELECT delivered_at FROM tool_execution_outbox WHERE execution_id='execution'").Scan(&delivered); err != nil || delivered == nil {
+		t.Fatalf("completion not acknowledged: %v %v", delivered, err)
+	}
+}
+
+func TestBatchApprovalExecutionRollback(t *testing.T) {
+	db := chatStoreOf(t).(*dbStore)
+	ctx := context.Background()
+	in := &sse.Interaction{InteractionID: "approval", TurnID: "turn", ToolCallIDs: []string{"one", "two"}, Kind: sse.InteractionApproval, Status: sse.InteractionPending}
+	first, err := db.CommitChat(ctx, ChatCommit{SessionID: "batch", CommandID: "pending",
+		Turn:         &session.Turn{ID: "turn", SessionID: "batch", Status: session.TurnWaiting},
+		Interactions: []*sse.Interaction{in},
+		Events:       []sse.Event{sse.NewEvent("batch", "turn", sse.EventInteractionUpdated, sse.InteractionUpdatedData{Interaction: in})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.db.ExecContext(ctx, "INSERT INTO tool_execution_outbox(execution_id,session_id,tool_call_id,created_at) VALUES ('two','batch','two',?)", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Status = sse.InteractionApproved
+	_, err = db.CommitChat(ctx, ChatCommit{SessionID: "batch", CommandID: "approved", ExpectedHead: first.Head,
+		Interactions: []*sse.Interaction{in},
+		Executions: []*ApprovedExecution{
+			{ID: "one", ToolCallID: "one", ApprovalID: "approval", UserID: "owner", ClusterID: "cluster", ToolName: "tool", Arguments: []byte("{}"), Inline: true},
+			{ID: "two", ToolCallID: "two", ApprovalID: "approval", UserID: "owner", ClusterID: "cluster", ToolName: "tool", Arguments: []byte("{}"), Inline: true},
+		},
+		Events: []sse.Event{sse.NewEvent("batch", "turn", sse.EventInteractionUpdated, sse.InteractionUpdatedData{Interaction: in})},
+	})
+	if err == nil {
+		t.Fatal("batch committed despite second event failure")
+	}
+	var count int
+	if err := db.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM tool_executions WHERE session_id='batch'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("partial batch survived: %d %v", count, err)
+	}
+	if err := db.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM tool_execution_outbox WHERE execution_id='one'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("first event survived: %d %v", count, err)
+	}
+	snap, err := db.ChatSnapshot(ctx, "batch", 30)
+	if err != nil || snap.Cursor != first.Head || snap.Items[0].Interaction.Status != sse.InteractionPending {
+		t.Fatalf("batch approval was not rolled back: %v", err)
 	}
 }

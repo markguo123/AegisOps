@@ -1,5 +1,11 @@
 # AegisOps 文档中心
 
+## V5 开发
+
+- [产品与架构总纲](02-架构与设计/V5/01-v5.0.0产品与架构总纲.md)
+- [开发计划与进度](02-架构与设计/V5/05-v5.0.0开发计划与进度.md)
+- [V5 对外接口契约](02-架构与设计/V5/06-V5对外接口契约.md)与[V5 服务间接口契约](02-架构与设计/V5/07-V5服务间接口契约.md)
+
 ## 了解产品
 
 - [V4 产品总览](product/V4产品总览.md)
@@ -54,6 +60,8 @@ AegisOps 是面向 Kubernetes 的智能巡检、故障诊断与自然语言运�
 - [前端架构](architecture/前端架构.md)
 
 ## 接口与验证
+
+- [产品 API 文档](reference/产品API.md)
 
 - [平台 HTTP API](reference/平台HTTP-API.md)及 [HTTP 路由清单](reference/HTTP路由清单.md)
 - [数据模型与字段来源](reference/数据模型与字段来源.md)

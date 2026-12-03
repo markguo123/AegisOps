@@ -961,6 +961,23 @@ func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approve
 		for _, pw := range pendingWrites {
 			ids = append(ids, pw.call.ID)
 		}
+		if a.Flow != nil && a.turn != nil {
+			for _, pw := range pendingWrites {
+				a.flowTool(ctx, &sse.ToolCall{
+					ToolCallID: pw.call.ID, TurnID: a.turn.ID, Name: pw.call.Name,
+					Params: string(a.safeArguments(pw.call.Arguments)), Status: sse.ToolStarted,
+					ApprovalID: interactionID,
+				})
+			}
+			interaction := &sse.Interaction{
+				InteractionID: interactionID, TurnID: a.turn.ID, ToolCallIDs: ids,
+				Kind: sse.InteractionApproval, Status: sse.InteractionPending, Prompt: sb.String(),
+			}
+			for _, option := range options {
+				interaction.Options = append(interaction.Options, sse.ChoiceOption{Label: option.Label, Value: option.Value})
+			}
+			a.flowInteraction(ctx, interaction)
+		}
 		choice, err = structured.ConfirmStructured(ctx, ApprovalRequest{
 			Prompt: sb.String(), Options: options, ToolCallIDs: ids, InteractionID: interactionID,
 		})

@@ -32,4 +32,7 @@ func TestStoresMySQL(t *testing.T) {
 		}
 	}
 	runAllStoreCRUD(t, s)
+	t.Run("approved execution transaction", func(t *testing.T) {
+		runApprovedExecutionTransaction(t, s.(*dbStore))
+	})
 }

@@ -4,9 +4,11 @@ on:
   pull_request:
     paths:
       - 'deploy/**'
-      - 'internal/cli/**'
-      - 'internal/store/**'
-      - 'tests/arch/**'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'tests/**'
       - 'Dockerfile'
       - '.github/workflows/deployment-smoke.yaml'
 permissions:
