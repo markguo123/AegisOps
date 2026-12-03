@@ -14,7 +14,7 @@ import (
 
 // schemaVersion 是统一的逻辑 schema 版本。SQLite/MySQL 共用该版本号，
 // migrations 按版本逐个应用（P0.3/P1.12/P1.3）。只允许追加，禁止回跳。
-const schemaVersion = 16
+const schemaVersion = 18
 
 // migration 是一条单向升级步骤，通过 dialect 适配两个驱动。
 type migration struct {
@@ -73,6 +73,8 @@ var migrations = []migration{
 	{version: 14, name: "audit center bounded query indexes", up: migrateV14},
 	{version: 15, name: "report retention lifecycle", up: migrateV15},
 	{version: 16, name: "retention policy confirmation and memory indexes", up: migrateV16},
+	{version: 17, name: "durable approved tool executions", up: migrateV17},
+	{version: 18, name: "tool execution outbox", up: migrateV18},
 }
 
 // schemaV14Indexes 是审计中心（P4.7 / 方案 28 §2/§3）的有界查询索引：

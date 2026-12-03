@@ -123,7 +123,7 @@ func TestPlanUpdatedIngestAndSnapshot(t *testing.T) {
 	w.Emit(ctx, sse.NewEvent(sess.ID, "turn", sse.EventTurnStatus, sse.TurnStatusData{TurnID: "turn", Status: sse.TurnRunning}))
 	w.Emit(ctx, sse.NewEvent(sess.ID, "turn", sse.EventPlanUpdated, sse.PlanUpdatedData{Plan: &sse.TurnPlan{
 		TurnID: "turn", Revision: 1,
-		Items:  []sse.PlanItem{{ID: "a", Title: "检查 Pod 状态", Status: sse.PlanItemRunning}, {ID: "b", Title: "核对日志", Status: sse.PlanItemPending}},
+		Items: []sse.PlanItem{{ID: "a", Title: "检查 Pod 状态", Status: sse.PlanItemRunning}, {ID: "b", Title: "核对日志", Status: sse.PlanItemPending}},
 	}}))
 	snap, err := svc.Snapshot(ctx, sess.ID, 30)
 	if err != nil {
@@ -134,7 +134,7 @@ func TestPlanUpdatedIngestAndSnapshot(t *testing.T) {
 	}
 	w.Emit(ctx, sse.NewEvent(sess.ID, "turn", sse.EventPlanUpdated, sse.PlanUpdatedData{Plan: &sse.TurnPlan{
 		TurnID: "turn", Revision: 2,
-		Items:  []sse.PlanItem{{ID: "a", Title: "检查 Pod 状态", Status: sse.PlanItemDone}, {ID: "b", Title: "核对日志", Status: sse.PlanItemRunning}},
+		Items: []sse.PlanItem{{ID: "a", Title: "检查 Pod 状态", Status: sse.PlanItemDone}, {ID: "b", Title: "核对日志", Status: sse.PlanItemRunning}},
 	}}))
 	snap, err = svc.Snapshot(ctx, sess.ID, 30)
 	if err != nil {
@@ -497,5 +497,126 @@ func TestChatFlowSnapshotMatchesEvents(t *testing.T) {
 	}
 	if snap.Items[0].Message.Text() != "全部正常" {
 		t.Fatalf("快照消息正文 = %q", snap.Items[0].Message.Text())
+	}
+}
+
+type approvalTransactionStore struct {
+	store.ChatStore
+	executions []*store.ApprovedExecution
+	fail       bool
+}
+
+func (s *approvalTransactionStore) CommitChat(ctx context.Context, commit store.ChatCommit) (store.ChatCommitResult, error) {
+	if len(commit.Executions) > 0 && s.fail {
+		return store.ChatCommitResult{}, errors.New("injected execution insert failure")
+	}
+	result, err := s.ChatStore.CommitChat(ctx, commit)
+	if err == nil && len(commit.Executions) > 0 {
+		s.executions = append(s.executions, commit.Executions...)
+	}
+	return result, err
+}
+
+func TestWebApprovalCommitsGenericExecutions(t *testing.T) {
+	for _, choice := range []string{"yes", "no"} {
+		t.Run(choice, func(t *testing.T) {
+			svc := testChatServiceWithFlow(t, &scriptedLLM{}, &collector{}).(*chatService)
+			sess, err := svc.NewClusterSession("web-approval", "owner", "cluster", "model", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			w := svc.flow.Open(sess.ID)
+			w.Emit(ctx, sse.NewEvent(sess.ID, "turn", sse.EventTurnStatus, sse.TurnStatusData{TurnID: "turn", Status: sse.TurnWaiting}))
+			for _, tool := range []*sse.ToolCall{
+				{ToolCallID: "scale", TurnID: "turn", Name: "kubectl", Params: `{"command":"kubectl scale deployment/web -n team --replicas=2"}`, Status: sse.ToolRunning},
+				{ToolCallID: "other", TurnID: "turn", Name: "another_tool", Params: `{"name":"resource"}`, Status: sse.ToolRunning},
+			} {
+				w.Emit(ctx, sse.NewEvent(sess.ID, "turn", sse.EventToolUpdated, sse.ToolUpdatedData{Tool: tool}))
+			}
+			w.Emit(ctx, sse.NewEvent(sess.ID, "turn", sse.EventInteractionUpdated, sse.InteractionUpdatedData{Interaction: &sse.Interaction{
+				InteractionID: "approval", TurnID: "turn", ToolCallIDs: []string{"scale", "other"},
+				Kind: sse.InteractionApproval, Status: sse.InteractionPending,
+			}}))
+			recorded := &approvalTransactionStore{ChatStore: svc.flow.store, fail: true}
+			svc.flow.store = recorded
+			if choice == "yes" {
+				if err := svc.CommitApproval(ctx, sess.ID, "approval", choice, 0); err == nil {
+					t.Fatal("execution failure accepted")
+				}
+				snap, err := svc.Snapshot(ctx, sess.ID, 30)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, item := range snap.Items {
+					if item.Interaction != nil && item.Interaction.Status != sse.InteractionPending {
+						t.Fatal("failed transaction changed approval")
+					}
+				}
+			}
+			recorded.fail = false
+			if err := svc.CommitApproval(ctx, sess.ID, "approval", choice, 0); err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if choice == "yes" {
+				want = 2
+			}
+			if len(recorded.executions) != want {
+				t.Fatalf("executions=%d want=%d", len(recorded.executions), want)
+			}
+			for _, execution := range recorded.executions {
+				if execution.UserID != "owner" || execution.ClusterID != "cluster" || !execution.Inline {
+					t.Fatalf("invalid execution identity or dispatch: %+v", execution)
+				}
+			}
+			if err := svc.CommitApproval(ctx, sess.ID, "approval", choice, 0); !errors.Is(err, store.ErrChatHeadConflict) {
+				t.Fatalf("replayed decision accepted: %v", err)
+			}
+		})
+	}
+}
+
+func TestWebApprovalTransactionThroughAgent(t *testing.T) {
+	for _, choice := range []string{"yes", "no"} {
+		t.Run(choice, func(t *testing.T) {
+			fl := &scriptedLLM{responses: []*llm.ChatResponse{
+				{ToolCalls: []llm.ToolCall{
+					{ID: "call1", Name: "kubectl", Arguments: json.RawMessage(`{"command":"kubectl scale deployment/web -n team --replicas=2"}`)},
+					{ID: "call2", Name: "kubectl", Arguments: json.RawMessage(`{"command":"kubectl scale deployment/api -n team --replicas=3"}`)},
+				}},
+				{Content: "完成"},
+			}}
+			svc := testChatServiceWithFlow(t, fl, &collector{}).(*chatService)
+			writer := &fakeWriteRunner{}
+			svc.newWriteRunner = func() (tools.WriteRunner, error) { return writer, nil }
+			sess, err := svc.NewClusterSession("agent-approval", "owner", "cluster", "model", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			reply := make(chan string, 1)
+			events, err := svc.Chat(ctx, ChatRequest{SessionID: sess.ID, UserID: "owner", Query: "扩容两个 Deployment"}, reply)
+			if err != nil {
+				t.Fatal(err)
+			}
+			choices := 0
+			for event := range events {
+				if event.Choice != nil {
+					choices++
+					if err := svc.CommitApproval(ctx, sess.ID, event.Choice.Approval.InteractionID, choice, 0); err != nil {
+						t.Fatal(err)
+					}
+					reply <- choice
+				}
+			}
+			if choices == 0 {
+				t.Fatal("missing approval")
+			}
+			if (writer.lastCommand != "") != (choice == "yes") {
+				t.Fatalf("execution did not follow approval: command=%q choice=%s", writer.lastCommand, choice)
+			}
+		})
 	}
 }

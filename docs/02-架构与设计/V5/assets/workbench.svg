@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 550" role="img" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<title>运维工作台布局建议</title>
+<rect x="0" y="0" width="1180" height="550" rx="10" fill="#edf3f5"/>
+<rect x="0" y="0" width="200" height="550" rx="0" fill="#153745"/>
+<text x="22" y="48" font-size="26" fill="white" font-weight="700">AegisOps</text>
+<rect x="12" y="61" width="175" height="38" rx="10" fill="#235c69"/>
+<text x="28" y="85" font-size="17" fill="white" font-weight="400">工作台</text>
+<text x="28" y="136" font-size="17" fill="#c3d9dc" font-weight="400">运维任务</text>
+<text x="28" y="187" font-size="17" fill="#c3d9dc" font-weight="400">集群与主机</text>
+<text x="28" y="238" font-size="17" fill="#c3d9dc" font-weight="400">巡检与报告</text>
+<text x="28" y="289" font-size="17" fill="#c3d9dc" font-weight="400">脚本库</text>
+<text x="28" y="340" font-size="17" fill="#c3d9dc" font-weight="400">Agent 对话</text>
+<text x="28" y="391" font-size="17" fill="#c3d9dc" font-weight="400">审计中心</text>
+<text x="232" y="56" font-size="32" fill="#203646" font-weight="700">运维工作台</text>
+<text x="233" y="96" font-size="20" fill="#203646" font-weight="600">待我处理</text>
+<rect x="232" y="115" width="918" height="155" rx="10" fill="#ffffff"/>
+<text x="254" y="149" font-size="16" fill="#28675c" font-weight="400">等待批准 · 1</text>
+<text x="254" y="190" font-size="25" fill="#203646" font-weight="600">node-a 例行维护</text>
+<text x="254" y="233" font-size="16" fill="#203646" font-weight="400">主机状态已检查，重启服务需要你的确认。</text>
+<rect x="985" y="146" width="142" height="43" rx="10" fill="#15685f"/>
+<text x="1001" y="174" font-size="16" fill="white" font-weight="600">查看任务</text>
+<rect x="232" y="292" width="566" height="225" rx="10" fill="white"/>
+<text x="254" y="332" font-size="21" fill="#203646" font-weight="600">进行中的任务</text>
+<rect x="815" y="292" width="335" height="225" rx="10" fill="white"/>
+<text x="837" y="332" font-size="21" fill="#203646" font-weight="600">巡检发现</text>
+<text x="254" y="380" font-size="17" fill="#203646" font-weight="400">node-a 例行维护　｜　等待批准</text>
+<text x="254" y="428" font-size="17" fill="#203646" font-weight="400">订单服务异常排查　｜　正在收集证据</text>
+<text x="254" y="476" font-size="17" fill="#203646" font-weight="400">支付服务扩容　｜　待验证</text>
+<text x="837" y="384" font-size="17" fill="#203646" font-weight="400">订单服务重启次数异常</text>
+<text x="837" y="434" font-size="17" fill="#203646" font-weight="400">查看报告并发起处置</text>
+</svg>
