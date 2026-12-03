@@ -2,7 +2,7 @@
 
 > 云原生智能工作台 · 运维伴侣
 
-> 当前版本：**v4.0.0-dev**（四期企业平台；版本约定见 [docs/VERSIONING.md](docs/VERSIONING.md)，变更见 [docs/CHANGELOG.md](docs/CHANGELOG.md)）
+> 当前版本：**v4.0.0-dev**（四期企业平台；版本约定见 [docs/VERSIONING.md](docs/project/%E7%89%88%E6%9C%AC%E8%AE%A1%E5%88%92%E4%B8%8E%E5%8F%91%E5%B8%83%E8%A7%84%E5%88%99.md)，变更见 [docs/CHANGELOG.md](docs/project/%E5%8F%98%E6%9B%B4%E8%AE%B0%E5%BD%95-Changelog.md)）
 
 企业级 Kubernetes AI 巡检、诊断、对话与受控运维平台。平台统一提供用户身份、会话隔离、
 namespace 授权、Agent Runtime、Skill、审批、审计、配置与 Web 工作台。
@@ -66,13 +66,13 @@ cd web && npm run dev
 - **审计**：用户输入 / LLM / 工具调用 / 审批 / 执行全部留痕 `~/.aegisops/audit/<session>.jsonl`（脱敏）
 - **MCP 预留**：Client 接口 + 注册表适配器（当前版本不连接外部服务器）
 
-> 写权限示例见 [deploy/rbac-write.example.yaml](deploy/rbac-write.example.yaml)（默认 clusterrole 保持只读）；安装部署见 [docs/INSTALLATION.md](docs/03-运维与部署/01-部署与安装.md)。
+> 写权限示例见 [deploy/rbac-write.example.yaml](deploy/rbac-write.example.yaml)（默认 clusterrole 保持只读）；安装部署见 [docs/INSTALLATION.md](docs/operations/安装与部署.md)。
 
 ## 资源创建与受控执行
 
 - **统一创建 Tool**：`create_resource(manifest, mode, verify, timeout_seconds)`，不按资源类型堆工具；写入路径仍是 `internal/executor`（dynamic + Server-Side Apply）
 - **两阶段协议**：强制先 `dry_run` 产出创建提案（manifest、风险、Skill findings）→ 人工确认 → `apply` → `verify`
-- **安全门禁**：黑名单/白名单/cluster 授权闸门、命名空间存在性、未 dry-run 拒绝、未知 Kind/危险字段升档；详情见 [docs/RESOURCE_CREATE_DESIGN.md](docs/RESOURCE_CREATE_DESIGN.md)
+- **安全门禁**：黑名单/白名单/cluster 授权闸门、命名空间存在性、未 dry-run 拒绝、未知 Kind/危险字段升档；详情见 [docs/RESOURCE_CREATE_DESIGN.md](docs/archive/12-%E6%96%B9%E6%A1%88-%E8%B5%84%E6%BA%90%E5%88%9B%E5%BB%BA%E8%83%BD%E5%8A%9B.md)
 - **Secret 创建与按需诊断**：`agent.secret.access` 支持 `off / create_only / read_on_demand`；
   创建值只允许 `$GENERATE` 或 `$ASK`。元数据用 `get_secret_info`（普通读取权限，只返回
   名称/类型/键名）；`read_on_demand` 只允许逐 key 读取，审批由
@@ -82,7 +82,7 @@ cd web && npm run dev
 
 ## 安装
 
-> 完整安装/部署/使用手册见 [docs/INSTALLATION.md](docs/03-运维与部署/01-部署与安装.md)（本地、镜像、集群 CronJob 分步 + 故障排查）。
+> 完整安装/部署/使用手册见 [docs/INSTALLATION.md](docs/operations/安装与部署.md)（本地、镜像、集群 CronJob 分步 + 故障排查）。
 
 ### 本地构建
 
