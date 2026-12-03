@@ -1,0 +1,171 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+type ExecutionSpec struct {
+	ExecutionID, TaskID, RunID, ToolCallID, SessionID         string
+	ApprovalID, ActorID, ExecutorType, ToolName, ToolVersion  string
+	Arguments, Target, IdentityRef, OutputPolicy, ContentRefs string
+	CredentialVersion, SpecDigest                             string
+}
+
+type ExecutionFence struct {
+	ExecutionID, WorkerID string
+	Generation            int64
+}
+
+type CanonicalExecutionClaim struct {
+	ExecutionSpec
+	Fence      ExecutionFence
+	LeaseUntil time.Time
+	Revision   int64
+}
+
+type CanonicalExecutionStore interface {
+	CreateCanonicalExecution(context.Context, ExecutionSpec, string) error
+	ClaimCanonicalExecution(context.Context, string, string, time.Duration) (*CanonicalExecutionClaim, error)
+	RenewCanonicalExecution(context.Context, ExecutionFence, time.Duration) (time.Time, error)
+	IssueExecutionPermit(context.Context, ExecutionFence, string, string, string) (*ExecutionPermit, error)
+	ConsumeExecutionPermit(context.Context, ExecutionFence, string, string) (*ExecutionPermit, error)
+	GetExecutionPermit(context.Context, string, string) (*ExecutionPermit, error)
+	StartCanonicalExecution(context.Context, ExecutionFence, string, string, string, string) error
+	SubmitExecutionResult(context.Context, ExecutionFence, ExecutionResult) (*ExecutionResult, error)
+	AppendExecutionEvent(context.Context, ExecutionFence, ExecutionEvent) (*ExecutionEvent, error)
+}
+
+var _ CanonicalExecutionStore = (*dbStore)(nil)
+
+func executionNow() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }
+
+func optionalExecutionText(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
+// CreateCanonicalExecution accepts only API-validated, normalized and redacted fields or safe references.
+func (s *dbStore) CreateCanonicalExecution(ctx context.Context, spec ExecutionSpec, status string) error {
+	if spec.ExecutionID == "" || (status != "pending_approval" && status != "approved") ||
+		(spec.ExecutorType != "cluster_tool" && spec.ExecutorType != "sandbox" && spec.ExecutorType != "host") ||
+		(spec.TaskID != "" && spec.RunID == "") || (spec.TaskID == "" && spec.SessionID == "") {
+		return fmt.Errorf("invalid canonical execution")
+	}
+	now := executionNow()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO executions (execution_id,task_id,run_id,tool_call_id,session_id,
+ approval_id,actor_id,executor_type,tool_name,tool_version,arguments,target,identity_ref,output_policy,content_refs,
+ credential_version,spec_digest,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		spec.ExecutionID, optionalExecutionText(spec.TaskID), optionalExecutionText(spec.RunID), optionalExecutionText(spec.ToolCallID), optionalExecutionText(spec.SessionID),
+		spec.ApprovalID, spec.ActorID, spec.ExecutorType, spec.ToolName, spec.ToolVersion, spec.Arguments, spec.Target, spec.IdentityRef, spec.OutputPolicy,
+		spec.ContentRefs, spec.CredentialVersion, spec.SpecDigest, status, now, now)
+	return mapErr(err, "create canonical execution")
+}
+
+const canonicalClaimPredicate = `executor_type=? AND (status='approved' OR
+ (status='claimed' AND lease_until<=? AND NOT EXISTS (SELECT 1 FROM execution_permits
+ WHERE execution_permits.execution_id=executions.execution_id AND consumed_at IS NOT NULL)))`
+
+func (s *dbStore) ClaimCanonicalExecution(ctx context.Context, executorType, workerID string, lease time.Duration) (*CanonicalExecutionClaim, error) {
+	if workerID == "" || executorType == "" || lease < time.Millisecond {
+		return nil, fmt.Errorf("invalid execution claim")
+	}
+	var claim *CanonicalExecutionClaim
+	err := s.withChatTx(ctx, func(tx *sql.Tx) error {
+		now := executionNow()
+		query := `SELECT execution_id, COALESCE(task_id,''), COALESCE(run_id,''), COALESCE(tool_call_id,''), COALESCE(session_id,''),
+ approval_id,actor_id,executor_type,tool_name,tool_version,arguments,target,identity_ref,output_policy,content_refs,
+ credential_version,spec_digest,claim_generation,revision FROM executions WHERE ` + canonicalClaimPredicate + ` ORDER BY created_at, execution_id LIMIT 1`
+		if s.dialect.name() == "mysql" {
+			query += " FOR UPDATE SKIP LOCKED"
+		}
+		candidate := &CanonicalExecutionClaim{LeaseUntil: now.Add(lease).Truncate(time.Millisecond)}
+		spec := &candidate.ExecutionSpec
+		err := tx.QueryRowContext(ctx, query, executorType, now).Scan(&spec.ExecutionID, &spec.TaskID, &spec.RunID, &spec.ToolCallID, &spec.SessionID,
+			&spec.ApprovalID, &spec.ActorID, &spec.ExecutorType, &spec.ToolName, &spec.ToolVersion, &spec.Arguments, &spec.Target, &spec.IdentityRef, &spec.OutputPolicy, &spec.ContentRefs,
+			&spec.CredentialVersion, &spec.SpecDigest, &candidate.Fence.Generation, &candidate.Revision)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := executionAffected(ErrExecutionClaimConflict, tx.ExecContext, ctx, `UPDATE executions SET status='claimed', claimed_by=?, lease_until=?,
+ claim_generation=claim_generation+1, revision=revision+1, updated_at=? WHERE execution_id=? AND claim_generation=? AND `+canonicalClaimPredicate,
+			workerID, candidate.LeaseUntil, now, spec.ExecutionID, candidate.Fence.Generation, executorType, now); err != nil {
+			return err
+		}
+		candidate.Fence = ExecutionFence{spec.ExecutionID, workerID, candidate.Fence.Generation + 1}
+		candidate.Revision++
+		claim = candidate
+		return nil
+	})
+	if err != nil {
+		var sqliteErr interface{ Code() int }
+		if s.dialect.name() == "sqlite" && errors.As(err, &sqliteErr) {
+			switch sqliteErr.Code() & 0xff {
+			case 5, 6:
+				return nil, ErrExecutionClaimConflict
+			}
+		}
+		return nil, err
+	}
+	return claim, nil
+}
+
+func executionAffected(conflict error, exec func(context.Context, string, ...any) (sql.Result, error), ctx context.Context, query string, args ...any) error {
+	result, err := exec(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return conflict
+	}
+	return nil
+}
+
+func (s *dbStore) lockCanonicalExecution(ctx context.Context, tx *sql.Tx, fence ExecutionFence) (string, string, sql.NullTime, error) {
+	query := `SELECT status,spec_digest,lease_until FROM executions WHERE execution_id=? AND claim_generation=? AND claimed_by=?`
+	if s.dialect.name() == "mysql" {
+		query += " FOR UPDATE"
+	}
+	var status, digest string
+	var until sql.NullTime
+	err := tx.QueryRowContext(ctx, query, fence.ExecutionID, fence.Generation, fence.WorkerID).Scan(&status, &digest, &until)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrExecutionClaimConflict
+	}
+	return status, digest, until, err
+}
+
+func (s *dbStore) RenewCanonicalExecution(ctx context.Context, fence ExecutionFence, lease time.Duration) (time.Time, error) {
+	if lease < time.Millisecond {
+		return time.Time{}, fmt.Errorf("invalid execution lease")
+	}
+	var renewed time.Time
+	err := s.withChatTx(ctx, func(tx *sql.Tx) error {
+		status, _, until, err := s.lockCanonicalExecution(ctx, tx, fence)
+		if err != nil {
+			return err
+		}
+		now := executionNow()
+		if !until.Valid || !until.Time.After(now) || (status != "claimed" && status != "running" && status != "canceling") {
+			return ErrExecutionClaimConflict
+		}
+		renewed = now.Add(lease).Truncate(time.Millisecond)
+		return executionAffected(ErrExecutionClaimConflict, tx.ExecContext, ctx, `UPDATE executions SET lease_until=?,updated_at=?,revision=revision+1 WHERE execution_id=?`, renewed, now, fence.ExecutionID)
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	return renewed, nil
+}
