@@ -32,6 +32,8 @@
 
 ## 受管主机与执行端
 
+**V5 纳管范围** 主机运维目标必须是已显式纳管的 Linux Kubernetes 节点。节点经 systemd+Receptor 主动出站 mTLS 连接平台，执行与授权复核通道不依赖 kubelet 或目标集群 API Server——这正是 kubelet 故障时仍可运维该节点的前提。非 k8s 纳管的独立 Linux 主机：数据模型（hosts 表）已预留登记能力，在满足主机→平台出站 mTLS 连通的前提下属后续按需扩展，V5 暂不提供。
+
 v5 采用上游 Receptor 可执行程序作为远程作业后端，固定交付版本并保留上游许可。平台侧和节点侧使用同一程序的不同配置；交付依赖为 Receptor、平台适配器和节点执行程序。IssuePilot 的设备身份、执行快照和回执设计作为业务语义参考。[Receptor 上游项目](https://github.com/ansible/receptor)
 
 | 环节 | 实施契约 |
