@@ -34,6 +34,16 @@ type Dispatcher interface {
 	Dispatch(context.Context, DispatchRequest) (Outcome, error)
 }
 
+type Observer interface {
+	Observe(context.Context, store.CanonicalExecutionClaim) (Reconciliation, error)
+}
+
+type Reconciliation struct {
+	Observations []store.ExecutionObservation
+	EvidenceRefs []string
+	Conclusion   store.ReconciliationConclusion
+}
+
 type DispatchRequest struct {
 	Claim  store.CanonicalExecutionClaim
 	Permit store.ExecutionPermit
@@ -105,6 +115,9 @@ func (w *Worker) Run(ctx context.Context) error {
 	idle := w.config.IdleInitial
 	for ctx.Err() == nil {
 		claim, err := w.store.ClaimCanonicalExecution(ctx, w.config.ExecutorType, w.config.WorkerID, w.config.Lease)
+		if err == nil && claim == nil && ctx.Err() == nil {
+			claim, err = w.store.ClaimExecutionRecovery(ctx, w.config.ExecutorType, w.config.WorkerID, w.config.Lease)
+		}
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -142,7 +155,12 @@ func (w *Worker) execute(parent context.Context, claim store.CanonicalExecutionC
 			until = next
 		}
 	}()
-	err := w.executeClaim(ctx, claim)
+	var err error
+	if claim.Recovery {
+		err = w.reconcile(ctx, claim)
+	} else {
+		err = w.executeClaim(ctx, claim)
+	}
 	cause := context.Cause(ctx)
 	cancel(nil)
 	<-done
@@ -212,6 +230,22 @@ func (w *Worker) executeClaim(ctx context.Context, claim store.CanonicalExecutio
 		}
 	}
 	return safeError(err, "submit execution result")
+}
+
+func (w *Worker) reconcile(ctx context.Context, claim store.CanonicalExecutionClaim) error {
+	if claim.DispatchID == "" {
+		return nil
+	}
+	result := Reconciliation{Conclusion: store.CannotDetermine, Observations: []store.ExecutionObservation{{ObservedAt: time.Now().UTC(), Source: "execution_ledger"}}}
+	if observer, ok := w.dispatcher.(Observer); ok {
+		if observed, err := observer.Observe(ctx, claim); err == nil {
+			result = observed
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return safeError(w.store.SubmitExecutionReconciliation(ctx, claim.Fence, claim.DispatchID, result.Observations, result.EvidenceRefs, result.Conclusion), "submit reconciliation")
 }
 
 func newID() string {

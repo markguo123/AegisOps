@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -12,10 +13,24 @@ import (
 
 // ScaleDeployment 通过 client-go 更新副本数（结构化写路径）。
 func (r *Runner) ScaleDeployment(ctx context.Context, namespace, name string, replicas int32) (Result, error) {
+	return r.scaleDeployment(ctx, namespace, name, replicas, "", "")
+}
+
+func (r *Runner) ScaleBoundDeployment(ctx context.Context, namespace, name string, replicas int32, uid, resourceVersion string) (Result, error) {
+	if namespace == "" || name == "" || uid == "" || resourceVersion == "" || replicas < 0 {
+		return Result{}, errors.New("invalid bound deployment scale")
+	}
+	return r.scaleDeployment(ctx, namespace, name, replicas, uid, resourceVersion)
+}
+
+func (r *Runner) scaleDeployment(ctx context.Context, namespace, name string, replicas int32, uid, resourceVersion string) (Result, error) {
 	ns := r.nsOr(namespace)
 	dep, err := r.cs.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return Result{}, fmt.Errorf("get deployment %s/%s: %w", ns, name, err)
+	}
+	if uid != "" && (string(dep.UID) != uid || dep.ResourceVersion != resourceVersion) {
+		return Result{}, errors.New("deployment precondition failed")
 	}
 	// 直接更新 spec.replicas 与 /scale 语义等价（fake 客户端对 /scale 子资源支持有限）。
 	dep.Spec.Replicas = &replicas
