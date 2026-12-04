@@ -152,7 +152,7 @@ func (s *Service) EffectiveScope(ctx context.Context, user *store.User, role *st
 			return nil, fmt.Errorf("authz: list grants for %s: %w", user.Username, err)
 		}
 		for _, raw := range grants {
-			if raw.ExpiresAt != nil && !raw.ExpiresAt.After(now) {
+			if raw.TargetType == store.GrantTargetHost || (raw.ExpiresAt != nil && !raw.ExpiresAt.After(now)) {
 				continue
 			}
 			if raw.ClusterID != "" && clusterID != "" && raw.ClusterID != clusterID {
@@ -229,7 +229,7 @@ func (s *Service) AuthorizedClusterIDs(ctx context.Context, user *store.User, ro
 			return false, nil, fmt.Errorf("authz: list grants for %s: %w", user.Username, err)
 		}
 		for _, raw := range grants {
-			if raw.ExpiresAt != nil && !raw.ExpiresAt.After(now) {
+			if raw.TargetType == store.GrantTargetHost || (raw.ExpiresAt != nil && !raw.ExpiresAt.After(now)) {
 				continue
 			}
 			clusterID := strings.TrimSpace(raw.ClusterID)
@@ -256,6 +256,9 @@ func (s *Service) ListGrants(ctx context.Context) ([]*Grant, error) {
 	}
 	out := make([]*Grant, 0, len(raw))
 	for _, g := range raw {
+		if g.TargetType == store.GrantTargetHost {
+			continue
+		}
 		v, err := toGrantView(g)
 		if err != nil {
 			return nil, fmt.Errorf("authz: decode grant %s: %w", g.ID, err)
@@ -267,7 +270,7 @@ func (s *Service) ListGrants(ctx context.Context) ([]*Grant, error) {
 
 // GetGrant 返回单条授权委派。
 func (s *Service) GetGrant(ctx context.Context, id string) (*Grant, error) {
-	g, err := s.st.AuthzGrants().Get(ctx, id)
+	g, err := s.getResourceGrant(ctx, id)
 	if err != nil {
 		return nil, mapGetErr(err, ErrGrantNotFound, "grant")
 	}
@@ -310,7 +313,7 @@ func (s *Service) CreateGrant(ctx context.Context, req CreateGrantRequest, creat
 // UpdateGrant 部分更新授权委派（不可变更 principalType/principalId）。
 func (s *Service) UpdateGrant(ctx context.Context, id string, req UpdateGrantRequest) (*Grant, error) {
 	defer InvalidateAuthorization()
-	g, err := s.st.AuthzGrants().Get(ctx, id)
+	g, err := s.getResourceGrant(ctx, id)
 	if err != nil {
 		return nil, mapGetErr(err, ErrGrantNotFound, "grant")
 	}
@@ -359,11 +362,25 @@ func (s *Service) UpdateGrant(ctx context.Context, id string, req UpdateGrantReq
 
 // DeleteGrant 撤销一条授权委派（立即生效，集群侧 RBAC 回收属 P4.6）。
 func (s *Service) DeleteGrant(ctx context.Context, id string) error {
+	if _, err := s.getResourceGrant(ctx, id); err != nil {
+		return mapGetErr(err, ErrGrantNotFound, "grant")
+	}
 	if err := s.st.AuthzGrants().Delete(ctx, id); err != nil {
 		return mapGetErr(err, ErrGrantNotFound, "grant")
 	}
 	InvalidateAuthorization()
 	return nil
+}
+
+func (s *Service) getResourceGrant(ctx context.Context, id string) (*store.AuthzGrant, error) {
+	g, err := s.st.AuthzGrants().Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if g.TargetType == store.GrantTargetHost {
+		return nil, store.ErrNotFound
+	}
+	return g, nil
 }
 
 // ---- ApiToken ----

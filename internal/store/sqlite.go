@@ -894,6 +894,9 @@ func (st *retentionStore) Delete(ctx context.Context, name string) error {
 type authzGrantStore struct{ s *dbStore }
 
 func (st *authzGrantStore) Create(ctx context.Context, g *AuthzGrant) error {
+	if g.TargetType == "" {
+		g.TargetType = GrantTargetCluster
+	}
 	now := time.Now()
 	if g.CreatedAt.IsZero() {
 		g.CreatedAt = now
@@ -903,9 +906,9 @@ func (st *authzGrantStore) Create(ctx context.Context, g *AuthzGrant) error {
 	}
 	_, err := st.s.db.ExecContext(ctx, `
 		INSERT INTO authz_grants
-			(id, principal_type, principal_id, cluster_id, scope_type, resource_profile, namespaces, permissions, expires_at, created_by, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		g.ID, g.PrincipalType, g.PrincipalID, g.ClusterID, g.ScopeType, g.ResourceProfile, g.Namespaces, g.Permissions,
+			(id, principal_type, principal_id, cluster_id, target_type, host_id, scope_type, resource_profile, namespaces, permissions, expires_at, created_by, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		g.ID, g.PrincipalType, g.PrincipalID, g.ClusterID, g.TargetType, g.HostID, g.ScopeType, g.ResourceProfile, g.Namespaces, g.Permissions,
 		nilTime(g.ExpiresAt), g.CreatedBy, g.CreatedAt, g.UpdatedAt)
 	return mapErr(err, "create authz grant")
 }
@@ -913,19 +916,22 @@ func (st *authzGrantStore) Create(ctx context.Context, g *AuthzGrant) error {
 func scanAuthzGrant(scanner interface{ Scan(...any) error }) (*AuthzGrant, error) {
 	g := &AuthzGrant{}
 	var expires sql.NullTime
-	if err := scanner.Scan(&g.ID, &g.PrincipalType, &g.PrincipalID, &g.ClusterID, &g.ScopeType, &g.ResourceProfile,
+	if err := scanner.Scan(&g.ID, &g.PrincipalType, &g.PrincipalID, &g.ClusterID, &g.TargetType, &g.HostID, &g.ScopeType, &g.ResourceProfile,
 		&g.Namespaces, &g.Permissions, &expires, &g.CreatedBy, &g.CreatedAt, &g.UpdatedAt); err != nil {
 		return nil, err
 	}
 	if expires.Valid {
 		g.ExpiresAt = &expires.Time
 	}
+	if g.TargetType == "" {
+		g.TargetType = GrantTargetCluster
+	}
 	return g, nil
 }
 
 func (st *authzGrantStore) Get(ctx context.Context, id string) (*AuthzGrant, error) {
 	row := st.s.db.QueryRowContext(ctx, `
-		SELECT id, principal_type, principal_id, cluster_id, scope_type, resource_profile, namespaces, permissions, expires_at, created_by, created_at, updated_at
+		SELECT id, principal_type, principal_id, cluster_id, target_type, host_id, scope_type, resource_profile, namespaces, permissions, expires_at, created_by, created_at, updated_at
 		FROM authz_grants WHERE id = ?`, id)
 	g, err := scanAuthzGrant(row)
 	if err != nil {
@@ -935,11 +941,14 @@ func (st *authzGrantStore) Get(ctx context.Context, id string) (*AuthzGrant, err
 }
 
 func (st *authzGrantStore) Update(ctx context.Context, g *AuthzGrant) error {
+	if g.TargetType == "" {
+		g.TargetType = GrantTargetCluster
+	}
 	g.UpdatedAt = time.Now()
 	res, err := st.s.db.ExecContext(ctx, `
-		UPDATE authz_grants SET principal_type=?, principal_id=?, cluster_id=?, scope_type=?, resource_profile=?, namespaces=?, permissions=?, expires_at=?, created_by=?, updated_at=?
+		UPDATE authz_grants SET principal_type=?, principal_id=?, cluster_id=?, target_type=?, host_id=?, scope_type=?, resource_profile=?, namespaces=?, permissions=?, expires_at=?, created_by=?, updated_at=?
 		WHERE id=?`,
-		g.PrincipalType, g.PrincipalID, g.ClusterID, g.ScopeType, g.ResourceProfile, g.Namespaces, g.Permissions,
+		g.PrincipalType, g.PrincipalID, g.ClusterID, g.TargetType, g.HostID, g.ScopeType, g.ResourceProfile, g.Namespaces, g.Permissions,
 		nilTime(g.ExpiresAt), g.CreatedBy, g.UpdatedAt, g.ID)
 	if err != nil {
 		return fmt.Errorf("update authz grant: %w", err)
@@ -949,7 +958,7 @@ func (st *authzGrantStore) Update(ctx context.Context, g *AuthzGrant) error {
 
 func (st *authzGrantStore) List(ctx context.Context) ([]*AuthzGrant, error) {
 	rows, err := st.s.db.QueryContext(ctx, `
-		SELECT id, principal_type, principal_id, cluster_id, scope_type, resource_profile, namespaces, permissions, expires_at, created_by, created_at, updated_at
+		SELECT id, principal_type, principal_id, cluster_id, target_type, host_id, scope_type, resource_profile, namespaces, permissions, expires_at, created_by, created_at, updated_at
 		FROM authz_grants ORDER BY created_at`)
 	if err != nil {
 		return nil, fmt.Errorf("list authz grants: %w", err)
@@ -968,7 +977,7 @@ func (st *authzGrantStore) List(ctx context.Context) ([]*AuthzGrant, error) {
 
 func (st *authzGrantStore) ListByPrincipal(ctx context.Context, principalType, principalID string) ([]*AuthzGrant, error) {
 	rows, err := st.s.db.QueryContext(ctx, `
-		SELECT id, principal_type, principal_id, cluster_id, scope_type, resource_profile, namespaces, permissions, expires_at, created_by, created_at, updated_at
+		SELECT id, principal_type, principal_id, cluster_id, target_type, host_id, scope_type, resource_profile, namespaces, permissions, expires_at, created_by, created_at, updated_at
 		FROM authz_grants WHERE principal_type=? AND principal_id=? ORDER BY created_at`, principalType, principalID)
 	if err != nil {
 		return nil, fmt.Errorf("list authz grants by principal: %w", err)

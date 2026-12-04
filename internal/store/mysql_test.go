@@ -72,6 +72,12 @@ func TestStoresMySQL(t *testing.T) {
 	t.Run("v21 ledger", func(t *testing.T) {
 		runV21Ledger(t, db)
 	})
+	t.Run("v22 assets", func(t *testing.T) {
+		runV22Assets(t, db)
+	})
+	t.Run("v23 authz", func(t *testing.T) {
+		runV23Authz(t, db)
+	})
 	t.Run("execution start state", func(t *testing.T) {
 		runExecutionStartState(t, db)
 	})

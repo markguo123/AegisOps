@@ -174,7 +174,7 @@ func (s *Service) EffectiveAccess(ctx context.Context, userID, clusterID string)
 	}
 	a := &EffectiveAccess{ClusterID: clusterID, Rules: []AccessRule{}}
 	for _, g := range grants {
-		if g.ClusterID != clusterID || (g.ExpiresAt != nil && !g.ExpiresAt.After(time.Now())) {
+		if g.TargetType == store.GrantTargetHost || g.ClusterID != clusterID || (g.ExpiresAt != nil && !g.ExpiresAt.After(time.Now())) {
 			continue
 		}
 		var ns, actions []string
@@ -295,7 +295,7 @@ func (s *Service) CreateResourceGrant(ctx context.Context, req ResourceGrantRequ
 
 // ReplaceResourceGrant replaces an entire policy atomically; the owner and cluster never change.
 func (s *Service) ReplaceResourceGrant(ctx context.Context, id string, req ResourceGrantRequest) (*Grant, error) {
-	g, err := s.st.AuthzGrants().Get(ctx, id)
+	g, err := s.getResourceGrant(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("%w: grant unavailable", ErrGrantNotFound)
 	}

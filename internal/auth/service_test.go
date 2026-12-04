@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -126,10 +127,9 @@ func TestBootstrapCanonicalizesRoles(t *testing.T) {
 	for _, role := range roles {
 		switch role.Name {
 		case RoleUser:
-			// 手工塞进去的 chat.write/cluster.manage 必须被抹掉，只留发起体检权。
-			if len(role.Permissions) != 2 || role.Permissions[0] != permission.ScanExecute || role.Permissions[1] != permission.SkillRead {
-				t.Fatalf("%s permissions = %v, want [%s]",
-					role.Name, role.Permissions, permission.ScanExecute)
+			want := []string{permission.ScanExecute, permission.SkillRead, permission.TaskRead, permission.TaskWrite, permission.ScriptRead}
+			if !slices.Equal(role.Permissions, want) {
+				t.Fatalf("%s permissions = %v, want %v", role.Name, role.Permissions, want)
 			}
 		}
 	}
@@ -283,5 +283,44 @@ func TestChangePassword(t *testing.T) {
 	}
 	if sess.User == nil || sess.User.ID != uid {
 		t.Fatalf("登录用户不符: %+v", sess.User)
+	}
+}
+
+func TestBootstrapRepairsV22UserPermissions(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	if err := New(st.Users(), st.Roles()).Bootstrap(ctx, "admin-pw"); err != nil {
+		t.Fatal(err)
+	}
+	roles, err := st.Roles().List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy *store.Role
+	for _, role := range roles {
+		if role.Name == RoleUser {
+			legacy = role
+			break
+		}
+	}
+	if legacy == nil {
+		t.Fatal("missing user role")
+	}
+	legacy.Permissions = []string{permission.ScanExecute, permission.SkillRead}
+	if err := st.Roles().Update(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := New(st.Users(), st.Roles()).Bootstrap(ctx, "admin-pw"); err != nil {
+			t.Fatal(err)
+		}
+		role, err := st.Roles().Get(ctx, legacy.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{permission.ScanExecute, permission.SkillRead, permission.TaskRead, permission.TaskWrite, permission.ScriptRead}
+		if !slices.Equal(role.Permissions, want) {
+			t.Fatalf("bootstrap %d: permissions = %v, want %v", i, role.Permissions, want)
+		}
 	}
 }

@@ -82,8 +82,14 @@ func TestUserAndRoleCapability(t *testing.T) {
 	if len(byName["admin"]) != 1 || byName["admin"][0] != "*" {
 		t.Errorf("admin 角色权限应为 [*]，实得 %+v", byName["admin"])
 	}
-	if len(byName["user"]) != 2 || byName["user"][0] != "scan.execute" || byName["user"][1] != "skill.read" {
+	wantUser := []string{"scan.execute", "skill.read", "task.read", "task.write", "script.read"}
+	if len(byName["user"]) != len(wantUser) {
 		t.Fatalf("unexpected user permissions %v", byName["user"])
+	}
+	for i, p := range wantUser {
+		if byName["user"][i] != p {
+			t.Fatalf("unexpected user permissions %v, want %v", byName["user"], wantUser)
+		}
 	}
 
 	userID := h.createUser(admin, "alice", "alice-password-123", "user")

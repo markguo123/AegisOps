@@ -37,6 +37,20 @@ const (
 	UserManage      = "user.manage"
 )
 
+// TaskReadAll, TaskApprove, TaskReview, host permissions and ScriptManage
+// are granted explicitly through roles. Callers declare the permission required.
+const (
+	TaskRead     = "task.read"
+	TaskWrite    = "task.write"
+	TaskReadAll  = "task.read.all"
+	TaskApprove  = "task.approve"
+	TaskReview   = "task.review"
+	HostManage   = "host.manage"
+	HostExecute  = "host.execute"
+	ScriptRead   = "script.read"
+	ScriptManage = "script.manage"
+)
+
 // Access 描述某条 API 路由的访问要求。
 type Access int
 

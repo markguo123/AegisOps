@@ -345,7 +345,7 @@ type roleDef struct {
 func defaultRoles() []roleDef {
 	return []roleDef{
 		{name: RoleAdmin, description: "管理员：全部平台权限", permissions: []string{"*"}},
-		{name: RoleUser, description: "普通用户：在授权范围内诊断及体检", permissions: []string{permission.ScanExecute, permission.SkillRead}},
+		{name: RoleUser, description: "普通用户：在授权范围内诊断及体检", permissions: []string{permission.ScanExecute, permission.SkillRead, permission.TaskRead, permission.TaskWrite, permission.ScriptRead}},
 	}
 }
 

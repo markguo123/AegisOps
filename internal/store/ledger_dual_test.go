@@ -16,6 +16,7 @@ import (
 func cleanLedgerTables(t *testing.T, db *dbStore) {
 	t.Helper()
 	for _, table := range []string{
+		"artifacts", "hosts", "script_versions", "scripts", "authz_grants",
 		"platform_outbox_acks", "platform_outbox", "task_events", "api_idempotency",
 		"execution_events", "execution_results", "execution_permits", "target_access_leases", "executions",
 		"run_checkpoints", "task_runs", "task_targets", "task_comments", "task_reviews", "task_shares", "task_approvals", "tasks",
@@ -379,10 +380,7 @@ func runLedgerSchemaCheckMySQL(t *testing.T, db *dbStore) {
 	t.Helper()
 	ctx := context.Background()
 	tables := []string{"executions", "execution_permits", "execution_results", "execution_events", "target_access_leases"}
-	for _, table := range schemaV20 {
-		tables = append(tables, table.name)
-	}
-	for _, table := range schemaV21 {
+	for _, table := range slices.Concat(schemaV20, schemaV21, schemaV22) {
 		tables = append(tables, table.name)
 	}
 	for _, name := range tables {
@@ -391,7 +389,7 @@ func runLedgerSchemaCheckMySQL(t *testing.T, db *dbStore) {
 			t.Fatalf("table %s missing: %d %v", name, found, err)
 		}
 	}
-	for _, idx := range slices.Concat(schemaV20Indexes, schemaV21Indexes) {
+	for _, idx := range slices.Concat(schemaV20Indexes, schemaV21Indexes, schemaV22Indexes) {
 		var found int
 		if err := db.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?", idx.table, idx.name).Scan(&found); err != nil || found != strings.Count(idx.cols, ",")+1 {
 			t.Fatalf("index %s on %s missing: %d %v", idx.name, idx.table, found, err)

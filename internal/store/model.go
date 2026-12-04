@@ -175,10 +175,17 @@ type Credential struct {
 	UpdatedAt        time.Time `json:"updatedAt"`
 }
 
+const (
+	GrantTargetCluster = "cluster"
+	GrantTargetHost    = "host"
+)
+
 // AuthzGrant 是角色/用户在某集群 namespace 上的授权委派（P3.11）。
 // namespace 是唯一授权边界；Permissions 是被委派的动作集合（["*"] 表示该
 // namespace 全量，["destroy"] 表示销毁类写操作）。JSON 数组字段以字符串落库。
 type AuthzGrant struct {
+	TargetType      string     `json:"targetType"`
+	HostID          string     `json:"hostId,omitempty"`
 	ID              string     `json:"id"`
 	PrincipalType   string     `json:"principalType"` // user | group
 	PrincipalID     string     `json:"principalId"`
