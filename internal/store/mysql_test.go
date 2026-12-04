@@ -66,4 +66,10 @@ func TestStoresMySQL(t *testing.T) {
 	t.Run("v20 approval lifecycle", func(t *testing.T) {
 		runV20ApprovalLifecycle(t, db)
 	})
+	t.Run("v20 collaboration", func(t *testing.T) {
+		runV20Collaboration(t, db)
+	})
+	t.Run("execution start state", func(t *testing.T) {
+		runExecutionStartState(t, db)
+	})
 }
