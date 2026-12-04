@@ -80,6 +80,34 @@ func runV20ApprovalLifecycle(t *testing.T, db *dbStore) {
 		for _, id := range spec.ExecutionIDs {
 			assertExecution(t, id, "approved", 2)
 		}
+
+		events, err := db.ListTaskEvents(ctx, spec.TaskID, 0, 10)
+		mustV20(t, err)
+		wantPayloads := []string{
+			`{"approvalId":"approve","revision":1,"status":"pending"}`,
+			`{"approvalId":"approve","revision":2,"status":"approved"}`,
+			`{"executionId":"approve-z","revision":2,"status":"approved"}`,
+			`{"executionId":"approve-a","revision":2,"status":"approved"}`,
+		}
+		if len(events) != len(wantPayloads) {
+			t.Fatalf("unexpected approval events: %+v", events)
+		}
+		for i, event := range events {
+			outbox, err := db.GetOutboxEvent(ctx, event.EventID)
+			mustV20(t, err)
+			aggregateType, aggregateID, revision := "approval", spec.ApprovalID, int64(2)
+			switch i {
+			case 0:
+				revision = 1
+			case 2, 3:
+				aggregateType, aggregateID = "execution", spec.ExecutionIDs[i-2]
+			}
+			if event.Type != aggregateType+".updated" || event.Payload != wantPayloads[i] ||
+				outbox.Type != event.Type || outbox.Payload != event.Payload || outbox.AggregateType != aggregateType ||
+				outbox.AggregateID != aggregateID || outbox.Revision != revision {
+				t.Fatalf("unexpected event/outbox: %+v %+v", event, outbox)
+			}
+		}
 		requireV19Error(t, db.CreateApproval(ctx, spec), ErrExists)
 		requireV19Error(t, db.DecideApproval(ctx, spec.ApprovalID, 2, "reject", "owner"), ErrApprovalConflict)
 	})
@@ -114,7 +142,9 @@ func runV20ApprovalLifecycle(t *testing.T, db *dbStore) {
 
 		next.ExecutionIDs = []string{"new-exec"}
 		createExecution(t, next, "new-exec", "pending_approval")
+		events, outbox := v21Counts(t, db)
 		mustV20(t, db.CreateApproval(ctx, next))
+		assertV21Counts(t, db, events+2, outbox+2)
 		assertApproval(t, old.ApprovalID, "superseded", 2)
 		approval := assertApproval(t, next.ApprovalID, "pending", 1)
 		if !reflect.DeepEqual(approval.ApprovalSpec, next) {
@@ -130,12 +160,14 @@ func runV20ApprovalLifecycle(t *testing.T, db *dbStore) {
 			createExecution(t, spec, id, "pending_approval")
 		}
 		mustV20(t, db.CreateApproval(ctx, spec))
+		events, outbox := v21Counts(t, db)
 		execV19TestSQL(t, db, "UPDATE executions SET status='claimed',revision=revision+1 WHERE execution_id=?", "rollback-second")
 		requireV19Error(t, db.DecideApproval(ctx, spec.ApprovalID, 1, "approve", "owner"), ErrApprovalConflict)
 		approval := assertApproval(t, spec.ApprovalID, "pending", 1)
 		if approval.DecidedAt.Valid || approval.DecidedBy != "" || !approval.UpdatedAt.Equal(approval.CreatedAt) {
 			t.Fatalf("decision metadata survived rollback: %+v", approval)
 		}
+		assertV21Counts(t, db, events, outbox)
 		assertExecution(t, "rollback-first", "pending_approval", 1)
 		assertExecution(t, "rollback-second", "claimed", 2)
 	})
@@ -152,7 +184,9 @@ func runV20ApprovalLifecycle(t *testing.T, db *dbStore) {
 		execV19TestSQL(t, db, "UPDATE executions SET status='approved',revision=revision+1 WHERE execution_id=?", "expire-advanced")
 		execV19TestSQL(t, db, "UPDATE task_approvals SET expires_at=? WHERE approval_id=?", executionNow().Add(-time.Hour), spec.ApprovalID)
 
+		events, outbox := v21Counts(t, db)
 		mustV20(t, db.ExpireApproval(ctx, spec.ApprovalID))
+		assertV21Counts(t, db, events+2, outbox+2)
 		assertApproval(t, spec.ApprovalID, "expired", 2)
 		assertExecution(t, "expire-pending", "expired", 2)
 		assertExecution(t, "expire-advanced", "approved", 2)

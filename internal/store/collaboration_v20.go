@@ -75,8 +75,20 @@ func (s *dbStore) CreateComment(ctx context.Context, spec CommentSpec) error {
 		return err
 	}
 	executionID := optionalExecutionText(spec.ExecutionID)
-	return mapErr(executionAffected(ErrNotFound, s.db.ExecContext, ctx, "INSERT INTO task_comments (comment_id,task_id,author_id,body,execution_id,evidence_refs,created_at) SELECT ?,task_id,?,?,?,?,? FROM tasks WHERE task_id=? AND (? IS NULL OR EXISTS (SELECT 1 FROM executions WHERE execution_id=?))",
-		spec.CommentID, spec.AuthorID, spec.Body, executionID, evidence, executionNow(), spec.TaskID, executionID, executionID), "create comment")
+	return s.withChatTx(ctx, func(tx *sql.Tx) error {
+		revision, err := s.lockEventTask(ctx, tx, spec.TaskID)
+		if err != nil {
+			return err
+		}
+		now := executionNow()
+		err = executionAffected(ErrNotFound, tx.ExecContext, ctx, "INSERT INTO task_comments (comment_id,task_id,author_id,body,execution_id,evidence_refs,created_at) SELECT ?,task_id,?,?,?,?,? FROM tasks WHERE task_id=? AND (? IS NULL OR EXISTS (SELECT 1 FROM executions WHERE execution_id=?))",
+			spec.CommentID, spec.AuthorID, spec.Body, executionID, evidence, now, spec.TaskID, executionID, executionID)
+		if err != nil {
+			return mapErr(err, "create comment")
+		}
+		return appendBusinessEvent(ctx, tx, spec.TaskID, "task", spec.TaskID, "comment.created", revision,
+			map[string]any{"commentId": spec.CommentID}, now)
+	})
 }
 
 func (s *dbStore) CreateReview(ctx context.Context, spec ReviewSpec) error {
@@ -98,7 +110,15 @@ func (s *dbStore) CreateReview(ctx context.Context, spec ReviewSpec) error {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, "INSERT INTO task_reviews (review_id,task_id,reviewer_id,conclusion,reason,evidence_refs,created_at) VALUES (?,?,?,?,?,?,?)", spec.ReviewID, spec.TaskID, spec.ReviewerID, spec.Conclusion, spec.Reason, evidence, now)
-		return mapErr(err, "create review")
+		if err != nil {
+			return mapErr(err, "create review")
+		}
+		var revision int64
+		if err := tx.QueryRowContext(ctx, "SELECT revision FROM tasks WHERE task_id=?", spec.TaskID).Scan(&revision); err != nil {
+			return err
+		}
+		return appendBusinessEvent(ctx, tx, spec.TaskID, "task", spec.TaskID, "task.updated", revision,
+			map[string]any{"taskId": spec.TaskID, "latestReviewId": spec.ReviewID}, now)
 	})
 }
 
@@ -111,25 +131,27 @@ func (s *dbStore) UpsertShare(ctx context.Context, spec ShareSpec) error {
 	}
 	return s.withChatTx(ctx, func(tx *sql.Tx) error {
 		// Serialize inserts for the same task, including shares whose row does not yet exist.
-		taskQuery := "SELECT task_id FROM tasks WHERE task_id=?"
 		shareQuery := "SELECT user_id FROM task_shares WHERE task_id=? AND user_id=?"
 		if s.dialect.name() == "mysql" {
-			taskQuery += " FOR UPDATE"
 			shareQuery += " FOR UPDATE"
 		}
-		var taskID string
-		if err := tx.QueryRowContext(ctx, taskQuery, spec.TaskID).Scan(&taskID); err != nil {
-			return mapErr(err, "get share task")
+		revision, err := s.lockEventTask(ctx, tx, spec.TaskID)
+		if err != nil {
+			return err
 		}
+		now := executionNow()
 		var userID string
-		err := tx.QueryRowContext(ctx, shareQuery, spec.TaskID, spec.UserID).Scan(&userID)
+		err = tx.QueryRowContext(ctx, shareQuery, spec.TaskID, spec.UserID).Scan(&userID)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			_, err = tx.ExecContext(ctx, "INSERT INTO task_shares (task_id,user_id,granted_by,"+quoteIdent("rights")+",created_at) VALUES (?,?,?,?,?)", spec.TaskID, spec.UserID, spec.GrantedBy, spec.Rights, executionNow())
+			_, err = tx.ExecContext(ctx, "INSERT INTO task_shares (task_id,user_id,granted_by,"+quoteIdent("rights")+",created_at) VALUES (?,?,?,?,?)", spec.TaskID, spec.UserID, spec.GrantedBy, spec.Rights, now)
 		case err == nil:
 			_, err = tx.ExecContext(ctx, "UPDATE task_shares SET granted_by=?,"+quoteIdent("rights")+"=? WHERE task_id=? AND user_id=?", spec.GrantedBy, spec.Rights, spec.TaskID, spec.UserID)
 		}
-		return mapErr(err, "upsert share")
+		if err != nil {
+			return mapErr(err, "upsert share")
+		}
+		return recordShareChange(ctx, tx, spec.TaskID, revision, now)
 	})
 }
 
@@ -138,7 +160,24 @@ func (s *dbStore) DeleteComment(ctx context.Context, id string) error {
 }
 
 func (s *dbStore) DeleteShare(ctx context.Context, taskID, userID string) error {
-	return executionAffected(ErrNotFound, s.db.ExecContext, ctx, "DELETE FROM task_shares WHERE task_id=? AND user_id=?", taskID, userID)
+	return s.withChatTx(ctx, func(tx *sql.Tx) error {
+		revision, err := s.lockEventTask(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		if err := executionAffected(ErrNotFound, tx.ExecContext, ctx, "DELETE FROM task_shares WHERE task_id=? AND user_id=?", taskID, userID); err != nil {
+			return err
+		}
+		return recordShareChange(ctx, tx, taskID, revision, executionNow())
+	})
+}
+
+func recordShareChange(ctx context.Context, tx *sql.Tx, taskID string, revision int64, now time.Time) error {
+	if _, err := tx.ExecContext(ctx, "UPDATE tasks SET revision=revision+1,updated_at=? WHERE task_id=?", now, taskID); err != nil {
+		return err
+	}
+	return appendBusinessEvent(ctx, tx, taskID, "task", taskID, "task.updated", revision+1,
+		map[string]any{"taskId": taskID}, now)
 }
 
 func listCollaboration[T any](ctx context.Context, db *sql.DB, query, id string, scan func(scanner) (T, error)) ([]T, error) {
