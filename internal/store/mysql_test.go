@@ -32,7 +32,35 @@ func TestStoresMySQL(t *testing.T) {
 		}
 	}
 	runAllStoreCRUD(t, s)
+	db := s.(*dbStore)
 	t.Run("approved execution transaction", func(t *testing.T) {
-		runApprovedExecutionTransaction(t, s.(*dbStore))
+		runApprovedExecutionTransaction(t, db)
+	})
+	t.Run("ledger schema", func(t *testing.T) {
+		runLedgerSchemaCheckMySQL(t, db)
+	})
+	t.Run("canonical execution claim", func(t *testing.T) {
+		runCanonicalExecutionClaim(t, db)
+	})
+	t.Run("canonical execution permit", func(t *testing.T) {
+		runCanonicalExecutionPermit(t, db)
+	})
+	t.Run("canonical execution progress", func(t *testing.T) {
+		runCanonicalExecutionProgress(t, db)
+	})
+	t.Run("execution recovery", func(t *testing.T) {
+		runExecutionRecovery(t, db)
+	})
+	t.Run("v20 active run cas", func(t *testing.T) {
+		runV20ActiveRunCAS(t, db)
+	})
+	t.Run("v20 run claim and finish", func(t *testing.T) {
+		runV20RunClaimAndFinish(t, db)
+	})
+	t.Run("v20 checkpoint retention", func(t *testing.T) {
+		runV20CheckpointRetention(t, db)
+	})
+	t.Run("v20 invalid statuses", func(t *testing.T) {
+		runV20InvalidStatuses(t, db)
 	})
 }

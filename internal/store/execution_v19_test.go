@@ -43,179 +43,15 @@ func requireV19Error(t *testing.T, err, want error) {
 }
 
 func TestCanonicalExecutionClaim(t *testing.T) {
-	db := chatStoreOf(t).(*dbStore)
-	ctx := context.Background()
-	createV19Execution(t, db, "host", "host")
-	if claim := claimV19Execution(t, db, "sandbox", "worker"); claim != nil {
-		t.Fatal(claim)
-	}
-	createV19Execution(t, db, "sandbox", "sandbox")
-	type outcome struct {
-		claim *CanonicalExecutionClaim
-		err   error
-	}
-	outcomes := make(chan outcome, 2)
-	for _, worker := range []string{"worker-one", "worker-two"} {
-		go func() {
-			claim, err := db.ClaimCanonicalExecution(ctx, "sandbox", worker, time.Minute)
-			outcomes <- outcome{claim, err}
-		}()
-	}
-	var first *CanonicalExecutionClaim
-	for range 2 {
-		result := <-outcomes
-		if result.err != nil {
-			t.Fatal(result.err)
-		}
-		if result.claim != nil {
-			if first != nil {
-				t.Fatal("duplicate claim")
-			}
-			first = result.claim
-		}
-	}
-	if first == nil || first.ExecutionID != "sandbox" || first.Fence.Generation != 1 {
-		t.Fatal(first)
-	}
-	if host := claimV19Execution(t, db, "host", "worker"); host == nil || host.ExecutionID != "host" {
-		t.Fatal(host)
-	}
-	if _, err := db.RenewCanonicalExecution(ctx, first.Fence, 2*time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	execV19TestSQL(t, db, "UPDATE executions SET lease_until=? WHERE execution_id='sandbox'", executionNow().Add(-time.Second))
-	_, err := db.RenewCanonicalExecution(ctx, first.Fence, time.Minute)
-	requireV19Error(t, err, ErrExecutionClaimConflict)
-	next := claimV19Execution(t, db, "sandbox", "replacement")
-	if next == nil || next.Fence.Generation != 2 {
-		t.Fatal(next)
-	}
-	_, err = db.RenewCanonicalExecution(ctx, first.Fence, time.Minute)
-	requireV19Error(t, err, ErrExecutionClaimConflict)
-	requireV19Error(t, db.StartCanonicalExecution(ctx, first.Fence, "permit", "dispatch", "", ""), ErrExecutionClaimConflict)
-	_, err = db.SubmitExecutionResult(ctx, first.Fence, ExecutionResult{ResultID: "result"})
-	requireV19Error(t, err, ErrExecutionClaimConflict)
+	runCanonicalExecutionClaim(t, chatStoreOf(t).(*dbStore))
 }
 
 func TestCanonicalExecutionPermit(t *testing.T) {
-	db := chatStoreOf(t).(*dbStore)
-	ctx := context.Background()
-	createV19Execution(t, db, "first", "host")
-	fence := claimV19Execution(t, db, "host", "worker").Fence
-	permit, err := db.IssueExecutionPermit(ctx, fence, "expired", "digest", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if permit.ExpiresAt.Sub(permit.CreatedAt) != 120*time.Second {
-		t.Fatal(permit)
-	}
-	execV19TestSQL(t, db, "UPDATE execution_permits SET expires_at=? WHERE permit_id='expired'", executionNow().Add(-time.Second))
-	_, err = db.ConsumeExecutionPermit(ctx, fence, "expired", "expired-dispatch")
-	requireV19Error(t, err, ErrExecutionPermitConflict)
-	if _, err = db.IssueExecutionPermit(ctx, fence, "live", "digest", ""); err != nil {
-		t.Fatal(err)
-	}
-	type outcome struct {
-		permit *ExecutionPermit
-		err    error
-	}
-	outcomes := make(chan outcome, 2)
-	for _, dispatch := range []string{"dispatch-one", "dispatch-two"} {
-		go func() {
-			value, err := db.ConsumeExecutionPermit(ctx, fence, "live", dispatch)
-			outcomes <- outcome{value, err}
-		}()
-	}
-	var consumed *ExecutionPermit
-	for range 2 {
-		result := <-outcomes
-		if result.err != nil {
-			requireV19Error(t, result.err, ErrExecutionPermitConflict)
-			continue
-		}
-		if consumed != nil {
-			t.Fatal("two dispatches consumed one permit")
-		}
-		consumed = result.permit
-	}
-	if consumed == nil || !consumed.ConsumedAt.Valid {
-		t.Fatal(consumed)
-	}
-	for _, ids := range [][2]string{{"live", ""}, {"", consumed.DispatchID}} {
-		readback, err := db.GetExecutionPermit(ctx, ids[0], ids[1])
-		if err != nil || *readback != *consumed {
-			t.Fatal(readback, err)
-		}
-	}
-	again, err := db.ConsumeExecutionPermit(ctx, fence, "live", consumed.DispatchID)
-	if err != nil || *again != *consumed {
-		t.Fatal(again, err)
-	}
-	execV19TestSQL(t, db, "UPDATE executions SET lease_until=? WHERE execution_id='first'", executionNow().Add(-time.Second))
-	if claim := claimV19Execution(t, db, "host", "replacement"); claim != nil {
-		t.Fatal(claim)
-	}
-	createV19Execution(t, db, "second", "host")
-	other := claimV19Execution(t, db, "host", "worker").Fence
-	if _, err = db.IssueExecutionPermit(ctx, other, "other", "digest", ""); err != nil {
-		t.Fatal(err)
-	}
-	_, err = db.ConsumeExecutionPermit(ctx, other, "other", consumed.DispatchID)
-	requireV19Error(t, err, ErrExecutionPermitConflict)
+	runCanonicalExecutionPermit(t, chatStoreOf(t).(*dbStore))
 }
 
 func TestCanonicalExecutionProgress(t *testing.T) {
-	db := chatStoreOf(t).(*dbStore)
-	ctx := context.Background()
-	createV19Execution(t, db, "first", "cluster_tool")
-	fence := claimV19Execution(t, db, "cluster_tool", "worker").Fence
-	if _, err := db.IssueExecutionPermit(ctx, fence, "permit", "digest", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ConsumeExecutionPermit(ctx, fence, "permit", "dispatch"); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.StartCanonicalExecution(ctx, fence, "permit", "dispatch", "", ""); err != nil {
-		t.Fatal(err)
-	}
-	event := ExecutionEvent{EventID: "event", Type: "progress", Data: "{}"}
-	first, err := db.AppendExecutionEvent(ctx, fence, event)
-	if err != nil {
-		t.Fatal(err)
-	}
-	again, err := db.AppendExecutionEvent(ctx, fence, event)
-	if err != nil || !again.CreatedAt.Equal(first.CreatedAt) {
-		t.Fatal(again, err)
-	}
-	event.Data = "[]"
-	_, err = db.AppendExecutionEvent(ctx, fence, event)
-	requireV19Error(t, err, ErrExecutionEventOrderConflict)
-	event.EventID = "next"
-	_, err = db.AppendExecutionEvent(ctx, fence, event)
-	requireV19Error(t, err, ErrExecutionEventOrderConflict)
-	event.Index = 2
-	_, err = db.AppendExecutionEvent(ctx, fence, event)
-	requireV19Error(t, err, ErrExecutionEventOrderConflict)
-	event.Index = 1
-	if _, err = db.AppendExecutionEvent(ctx, fence, event); err != nil {
-		t.Fatal(err)
-	}
-	result := ExecutionResult{ResultID: "result", Status: "succeeded", Summary: "{}", EvidenceRefs: "[]"}
-	saved, err := db.SubmitExecutionResult(ctx, fence, result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	retry, err := db.SubmitExecutionResult(ctx, fence, result)
-	if err != nil || !retry.CreatedAt.Equal(saved.CreatedAt) {
-		t.Fatal(retry, err)
-	}
-	result.Summary = "[]"
-	_, err = db.SubmitExecutionResult(ctx, fence, result)
-	requireV19Error(t, err, ErrExecutionResultConflict)
-	var state string
-	if err := db.db.QueryRow("SELECT status FROM executions WHERE execution_id='first'").Scan(&state); err != nil || state != "succeeded" {
-		t.Fatal(state, err)
-	}
+	runCanonicalExecutionProgress(t, chatStoreOf(t).(*dbStore))
 }
 
 func TestMigrationV19PreservesLegacyExecutions(t *testing.T) {
@@ -242,7 +78,7 @@ func TestMigrationV19PreservesLegacyExecutions(t *testing.T) {
 		t.Fatal(err)
 	}
 	applied, expected, err := db.MigrationStatus(ctx)
-	if err != nil || applied != 19 || expected != 19 {
+	if err != nil || applied != schemaVersion || expected != schemaVersion {
 		t.Fatal(applied, expected, err)
 	}
 	legacy, err := db.ClaimExecution(ctx, time.Minute)
