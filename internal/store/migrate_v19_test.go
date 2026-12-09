@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +41,44 @@ func TestTurnsJSONColumnsFitMySQLCapacity(t *testing.T) {
 	}
 }
 
+// 无库门禁：MySQL 严格模式下，NOT NULL 且没有 DEFAULT 的列只要不出现在 INSERT
+// 列表里就 Error 1364。V19 把两个 JSON 列改成 MEDIUMTEXT（长文本不能带 DEFAULT）
+// 之后，交付 INSERT 省略它们会让每一次 CommitChat 失败、平台聊天整体不可用。
+// SQLite 不强制这条规则，所以这里直接按 MySQL 渲染结果核对，无需真机。
+func TestTurnUpsertCoversMySQLRequiredColumns(t *testing.T) {
+	var base []column
+	for _, tb := range schemaV2 {
+		if tb.name == "turns" {
+			base = tb.cols
+		}
+	}
+	if base == nil {
+		t.Fatal("未找到 turns 建表定义")
+	}
+	final := map[string]column{}
+	for _, c := range base {
+		final[c.name] = c
+	}
+	for _, list := range [][]column{turnColumnsV17, turnColumnsV18, turnWidenedColumnsV19} {
+		for _, c := range list {
+			final[c.name] = c
+		}
+	}
+	inInsert := map[string]bool{}
+	for _, n := range turnUpsertColumns {
+		inInsert[n] = true
+	}
+	for name, c := range final {
+		ddl := renderMySQLColumn(c)
+		if !strings.Contains(ddl, "NOT NULL") || strings.Contains(ddl, "DEFAULT") {
+			continue
+		}
+		if !inInsert[name] {
+			t.Errorf("turns.%s 在 MySQL 上 NOT NULL 且无 DEFAULT，却不在交付 INSERT 列里：%s", name, ddl)
+		}
+	}
+}
+
 func mysqlTextCapacity(ddl string) (int, error) {
 	if strings.Contains(ddl, "MEDIUMTEXT") {
 		return 16 << 20, nil
@@ -58,15 +95,7 @@ func mysqlTextCapacity(ddl string) (int, error) {
 
 // 真机门禁：MySQL 上用真实量级的观测载荷落一次 Turn，V19 之前会 Error 1406。
 func TestTurnsObservabilityPayloadMySQL(t *testing.T) {
-	dsn := os.Getenv("AEGISOPS_TEST_MYSQL_DSN")
-	if dsn == "" {
-		t.Skip("AEGISOPS_TEST_MYSQL_DSN not set; skipping MySQL integration test")
-	}
-	s, err := OpenMySQL(dsn)
-	if err != nil {
-		t.Fatalf("open mysql: %v", err)
-	}
-	defer s.Close()
+	s := openMySQLIsolated(t)
 	ctx := context.Background()
 	if err := s.Migrate(ctx); err != nil {
 		t.Fatalf("migrate mysql: %v", err)

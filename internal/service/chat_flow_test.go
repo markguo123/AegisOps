@@ -220,9 +220,6 @@ func (c *collector) contains(t sse.EventType) bool {
 // testChatServiceWithFlow 装配带 SQLite 事实源与单一输出管道的 Chat 服务。
 func testChatServiceWithFlow(t *testing.T, fl llm.LLMClient, col *collector) ChatService {
 	t.Helper()
-	cfg := loadChatTestConfig(t)
-	cfg.Agent.SessionDir = t.TempDir()
-	cfg.Agent.AuditDir = t.TempDir()
 	st, err := store.OpenSQLite("file:" + t.Name() + "?mode=memory&cache=shared")
 	if err != nil {
 		t.Fatal(err)
@@ -231,6 +228,16 @@ func testChatServiceWithFlow(t *testing.T, fl llm.LLMClient, col *collector) Cha
 	if err := st.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	return testChatServiceWithFlowStore(t, fl, col, st)
+}
+
+// testChatServiceWithFlowStore 用调用方给定的事实源装配同一条平台输出管道，
+// 让真机 MySQL 用例走与平台完全相同的 flush → CommitChat → 终态交付路径。
+func testChatServiceWithFlowStore(t *testing.T, fl llm.LLMClient, col *collector, st store.Store) ChatService {
+	t.Helper()
+	cfg := loadChatTestConfig(t)
+	cfg.Agent.SessionDir = t.TempDir()
+	cfg.Agent.AuditDir = t.TempDir()
 	reader := kubernetes.NewClientWithClientset(fake.NewSimpleClientset())
 	wr := &fakeWriteRunner{}
 	return NewChatWithStoreAndSink(cfg,
