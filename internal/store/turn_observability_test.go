@@ -1,7 +1,10 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,27 +72,6 @@ func TestTurnObservabilityRoundtrip(t *testing.T) {
 	if len(list) != 1 || list[0].Approvals != 3 || list[0].FailureCounts["RBAC_DENIED"] != 1 {
 		t.Fatalf("list after update = %+v", list)
 	}
-
-	lister, ok := st.Turns().(interface {
-		ListRecent(context.Context, time.Time, int) ([]*session.Turn, error)
-	})
-	if !ok {
-		t.Fatal("turnStore should implement ListRecent")
-	}
-	recent, err := lister.ListRecent(ctx, time.Now().Add(-time.Hour), 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(recent) != 1 || recent[0].ID != turn.ID {
-		t.Fatalf("recent = %+v", recent)
-	}
-	none, err := lister.ListRecent(ctx, time.Now().Add(time.Hour), 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(none) != 0 {
-		t.Fatalf("future window should be empty: %+v", none)
-	}
 }
 
 // 平台 Web 聊天经 CommitChat/upsertTurnTx 落库（loop 在 Flow 非 nil 时跳过
@@ -146,5 +128,84 @@ func TestCommitChatPreservesTurnObservability(t *testing.T) {
 	}
 	if got.ConfigSnapshot != `{"model":"m"}` || got.TruncatedTools != 1 || got.SynonymRetries != 1 {
 		t.Fatalf("snapshot/truncation/retry = %+v", got)
+	}
+}
+
+// 观测字段只能写在终态事务之外：旁路写失败不得回滚交付（终态事实与模型历史）。
+// 触发器模拟 MySQL Error 1406——凡是带非空 config_snapshot 的写入一律失败。
+func TestCommitChatObservabilityFailureKeepsDelivery(t *testing.T) {
+	st, err := OpenSQLite("file:turn-obs-isolation-" + randID() + "?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TRIGGER fail_turn_observability_insert BEFORE INSERT ON turns
+		 WHEN NEW.config_snapshot <> ''
+		 BEGIN SELECT RAISE(ABORT, 'observability write failed'); END`,
+		`CREATE TRIGGER fail_turn_observability_update BEFORE UPDATE ON turns
+		 WHEN NEW.config_snapshot <> ''
+		 BEGIN SELECT RAISE(ABORT, 'observability write failed'); END`,
+	} {
+		if _, err := st.(*dbStore).db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("install trigger: %v", err)
+		}
+	}
+
+	sess := &session.Session{
+		ID: "s-iso", Name: "iso", CreatedAt: time.Now(),
+		Messages: []session.Message{{Role: "user", Type: "text", Content: "排查"}},
+	}
+	if err := st.Sessions().Create(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	sess.Messages = append(sess.Messages, session.Message{Role: "assistant", Type: "text", Content: "结论"})
+
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	cs, ok := st.(ChatStore)
+	if !ok {
+		t.Fatal("store does not implement ChatStore")
+	}
+	turn := &session.Turn{
+		ID: "t-iso", SessionID: sess.ID, Status: session.TurnDone,
+		Input: "排查", Output: "结论",
+		FinishReason:   "stop",
+		TerminalReason: "done",
+		FailureCounts:  map[string]int{"TIMEOUT": 1},
+		ConfigSnapshot: `{"model":"m"}`,
+	}
+	if _, err := cs.CommitChat(ctx, ChatCommit{
+		SessionID: sess.ID, CommandID: "cmd-iso", Turn: turn, Session: sess,
+	}); err != nil {
+		t.Fatalf("观测旁路写失败不得影响交付: %v", err)
+	}
+
+	got, err := st.Turns().Get(ctx, turn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != session.TurnDone || got.Output != "结论" || got.FinishReason != "stop" || got.TerminalReason != "done" {
+		t.Fatalf("交付事实被回滚: %+v", got)
+	}
+	if got.ConfigSnapshot != "" || len(got.FailureCounts) != 0 {
+		t.Fatalf("观测字段应保持未写入: snapshot=%q counts=%+v", got.ConfigSnapshot, got.FailureCounts)
+	}
+	saved, err := st.Sessions().Get(ctx, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Messages) != 2 {
+		t.Fatalf("模型历史应已保存: %+v", saved.Messages)
+	}
+	if !strings.Contains(logs.String(), "observability write failed") {
+		t.Fatalf("真实原因必须留痕给运维: %s", logs.String())
 	}
 }

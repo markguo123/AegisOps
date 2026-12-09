@@ -14,7 +14,7 @@ import (
 
 // schemaVersion 是统一的逻辑 schema 版本。SQLite/MySQL 共用该版本号，
 // migrations 按版本逐个应用（P0.3/P1.12/P1.3）。只允许追加，禁止回跳。
-const schemaVersion = 18
+const schemaVersion = 19
 
 // migration 是一条单向升级步骤，通过 dialect 适配两个驱动。
 type migration struct {
@@ -75,21 +75,49 @@ var migrations = []migration{
 	{version: 16, name: "retention policy confirmation and memory indexes", up: migrateV16},
 	{version: 17, name: "turn delivery contract and budget observability", up: migrateV17},
 	{version: 18, name: "turn token details, failure counts, approval wait and config snapshot", up: migrateV18},
+	{version: 19, name: "widen turn observability json columns to long text", up: migrateV19},
+}
+
+// turnWidenedColumnsV19 是 V19 把 turns 上承载 JSON 文本的两列放宽到长文本的目标定义。
+// colText 在 MySQL 上只有 VARCHAR(191)：config_snapshot 的真实快照约 350 字符，
+// failure_counts 随稳定错误码增长，超限会 Error 1406。终态与模型历史同事务提交，
+// 写失败会让整轮回滚并被记为 PROCESS_INTERRUPTED，历史一并丢失。
+var turnWidenedColumnsV19 = []column{
+	{name: "config_snapshot", kind: colLong},
+	{name: "failure_counts", kind: colLong},
+}
+
+// migrateV19 放宽 V18 误用 colText 的两个 JSON 列。SQLite 的 TEXT 无长度上限，
+// modifyColumn 返回空串，本迁移在 SQLite 上是空操作；MySQL 侧重复 MODIFY 同类型列
+// 只是重建，可安全重跑。
+func migrateV19(ctx context.Context, tx *sql.Tx, d dialect) error {
+	for _, c := range turnWidenedColumnsV19 {
+		q := d.modifyColumn("turns", c)
+		if q == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("widen column turns.%s: %w", c.name, err)
+		}
+	}
+	return nil
+}
+
+var turnColumnsV18 = []column{
+	{name: "cached_tokens", kind: colInt, def: "0"},
+	{name: "reasoning_tokens", kind: colInt, def: "0"},
+	{name: "failure_counts", kind: colText, def: "''"},
+	{name: "approvals", kind: colInt, def: "0"},
+	{name: "approval_wait_ms", kind: colInt, def: "0"},
+	{name: "config_snapshot", kind: colText, def: "''"},
+	{name: "truncated_tools", kind: colInt, def: "0"},
+	{name: "synonym_retries", kind: colInt, def: "0"},
 }
 
 // migrateV18 给 turns 补 token 分项与生产指标观测列（V4 P3 D8）。
 // 旧行留零值/空串：历史回合没有这些事实，不回填猜测值。
 func migrateV18(ctx context.Context, tx *sql.Tx, d dialect) error {
-	for _, c := range []column{
-		{name: "cached_tokens", kind: colInt, def: "0"},
-		{name: "reasoning_tokens", kind: colInt, def: "0"},
-		{name: "failure_counts", kind: colText, def: "''"},
-		{name: "approvals", kind: colInt, def: "0"},
-		{name: "approval_wait_ms", kind: colInt, def: "0"},
-		{name: "config_snapshot", kind: colText, def: "''"},
-		{name: "truncated_tools", kind: colInt, def: "0"},
-		{name: "synonym_retries", kind: colInt, def: "0"},
-	} {
+	for _, c := range turnColumnsV18 {
 		if _, err := tx.ExecContext(ctx, d.addColumn("turns", c)); err != nil && !d.isDuplicateColumnErr(err) {
 			return err
 		}
@@ -97,19 +125,21 @@ func migrateV18(ctx context.Context, tx *sql.Tx, d dialect) error {
 	return nil
 }
 
+var turnColumnsV17 = []column{
+	{name: "finish_reason", kind: colText, def: "''"},
+	{name: "terminal_reason", kind: colText, def: "''"},
+	{name: "tool_calls", kind: colInt, def: "0"},
+	{name: "budget_window", kind: colInt, def: "0"},
+	{name: "budget_output_reserve", kind: colInt, def: "0"},
+	{name: "budget_input_estimate", kind: colInt, def: "0"},
+	{name: "budget_input_actual", kind: colInt, def: "0"},
+	{name: "budget_result_limit", kind: colInt, def: "0"},
+}
+
 // migrateV17 给 turns 补回合交付契约与预算可观测列（V4 P0 / D1、D8）。
 // 旧行留空/零值：历史回合没有 finish_reason 与预算快照，不回填猜测值。
 func migrateV17(ctx context.Context, tx *sql.Tx, d dialect) error {
-	for _, c := range []column{
-		{name: "finish_reason", kind: colText, def: "''"},
-		{name: "terminal_reason", kind: colText, def: "''"},
-		{name: "tool_calls", kind: colInt, def: "0"},
-		{name: "budget_window", kind: colInt, def: "0"},
-		{name: "budget_output_reserve", kind: colInt, def: "0"},
-		{name: "budget_input_estimate", kind: colInt, def: "0"},
-		{name: "budget_input_actual", kind: colInt, def: "0"},
-		{name: "budget_result_limit", kind: colInt, def: "0"},
-	} {
+	for _, c := range turnColumnsV17 {
 		if _, err := tx.ExecContext(ctx, d.addColumn("turns", c)); err != nil && !d.isDuplicateColumnErr(err) {
 			return err
 		}

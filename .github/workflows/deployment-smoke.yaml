@@ -36,10 +36,12 @@ jobs:
           version: v3.17.3
       - run: go test ./...
       - run: go vet ./...
-      - name: MySQL schema and CRUD integration
+      - name: MySQL schema, CRUD and payload capacity integration
         env:
           AEGISOPS_TEST_MYSQL_DSN: root:integration-only@tcp(127.0.0.1:3306)/aegisops_test?parseTime=true&timeout=10s&readTimeout=30s&writeTimeout=30s
-        run: go test ./internal/store -run TestStoresMySQL -count=1 -v
+        # 不再限定 -run TestStoresMySQL：所有 AEGISOPS_TEST_MYSQL_DSN 门控用例
+        # （迁移重放、列容量、真实载荷写入）都必须真跑，否则新增用例会被静默跳过。
+        run: go test ./internal/store -count=1 -v
       - run: |
           bash -n deploy/install.sh deploy/upgrade.sh deploy/lib.sh deploy/package.sh
           helm lint deploy/helm/aegisops -f deploy/helm/aegisops/values-production.yaml --set image.tag=test
