@@ -818,12 +818,16 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 		MaxIterations:  cfg.Agent.MaxIterations,
 		MaxToolCalls:   cfg.Agent.MaxToolCalls,
 		Timeout:        cfg.Agent.Timeout,
+		ClosingWindow:  cfg.Agent.ClosingWindow,
 		ToolCalling:    cfg.Agent.ToolCalling,
 		ResultMaxBytes: cfg.Agent.ResultMaxBytes,
 		TurnMaxBytes:   cfg.Agent.TurnMaxBytes,
 		HistoryTurns:   cfg.Agent.HistoryTurns,
 		ContextWindow:  cfg.Agent.ContextWindow,
-		OutputTokens:   cfg.LLM.MaxTokens,
+		// 输出预留按窗口计算，再按模型 profile 声明的真实最大输出封顶（D1）。
+		// cfg.LLM.MaxTokens 保持原值，扫描/诊断路径与配置校验不受影响。
+		OutputTokens:   agent.OutputBudget(cfg.Agent.ContextWindow, cfg.LLM.MaxTokens),
+		ModelMaxOutput: cfg.LLM.MaxTokens,
 		ModelID:        selected,
 		ResultStore:    s.resultStore,
 		DisabledTools:  cfg.Agent.DisabledTools,
@@ -1021,7 +1025,13 @@ func (s *chatService) runChat(ctx context.Context, ag *agent.Agent, sess *sessio
 	}
 	events <- ChatEvent{Type: ChatEventAnswer, Text: answer, Usage: &usage}
 	if chatErr != nil && !errors.Is(chatErr, context.Canceled) {
-		events <- ChatEvent{Type: ChatEventError, Text: chatErr.Error()}
+		// 面向用户的终态文案用中文（Turn.Error）；网关英文原文只进日志与审计。
+		text := chatErr.Error()
+		if snap := ag.TurnSnapshot(); snap != nil && snap.Error != "" {
+			text = snap.Error
+		}
+		slog.Warn("chat: 本轮未正常完成", "session", sess.ID, "error", chatErr)
+		events <- ChatEvent{Type: ChatEventError, Text: text}
 	}
 	// 容量提示放在答案之后：它不影响本轮回复内容，抢在答案前面会把用户注意力从结果上挪走。
 	if capacityWarn != "" {

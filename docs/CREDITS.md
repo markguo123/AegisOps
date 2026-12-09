@@ -21,6 +21,16 @@
 
 其他历史借鉴声明仍以各源文件现有许可证头及既有文档记录为准。
 
+## HolmesGPT（V4 P0 回合交付契约，2026-12-09）
+
+- 来源：HolmesGPT，Apache-2.0；本地基线提交 `0e55d511c`（本地 checkout，不宣称随上游更新）。
+- 已研究：`holmes/core/llm.py:391-400`（输出预算）、`holmes/core/tool_calling_llm.py:246-256`（最后一轮去工具强制文本、空响应处理）、`holmes/core/tools_utils/tool_context_window_limiter.py:69,97-139`（工具结果 token 限额与超限落盘）。
+- `internal/agent/budget.go`（新增，文件头保留 Apache-2.0 出处）：移植输出预算 `max(64000, 窗口×12%)` 与结果限额 `min(窗口×15%, 25000 tokens)` 的计算思路；终态原因码、中文固定文案与模型真实上限封顶为本项目新增。
+- `internal/agent/delivery.go`（新增）：借鉴「所有退出路径共用一条交付通道 + 独立 context 收口轮」的设计；中文终态文案、reason code、Turn 终态字段与审计为本项目实现。
+- `internal/agent/results.go`、`internal/agent/context.go`：在 P10 既有移植基础上追加结果 token 限额、超限中文提示与 95% 压缩阈值；分页读取仍走本项目不透明 result_id，不引入上游 shell 文件读取。
+- `internal/agent/feedback.go` UNSUPPORTED 措辞与 `internal/tools/boundary.go` 数据销毁边界话术为本项目新增，不宣称来自上游。
+- 完整 Apache-2.0 许可证见 `internal/agent/prompts/HOLMESGPT-LICENSE`。
+
 ## DeepSeek Harness 用户决策交互
 
 - 来源：https://github.com/deepseek-ai/deepseek-harness ，MIT，Copyright (c) 2026 DeepSeek。

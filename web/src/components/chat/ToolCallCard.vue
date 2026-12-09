@@ -36,7 +36,8 @@ export interface ToolUiData {
   shortName: string
   command: string
   risk: string
-  status: 'running' | 'done' | 'error' | 'unknown'
+  /** D6 四态：boundary=平台边界（中性）、transient=临时失败（琥珀）、error=真实错误（红）。 */
+  status: 'running' | 'done' | 'boundary' | 'transient' | 'error' | 'unknown'
   denied?: boolean
   ok: boolean
   params: unknown
@@ -88,7 +89,12 @@ watch(
   () => props.tool.status,
   (status) => {
     if (status !== 'running' && !manual.value) {
-      expanded.value = status === 'error' || status === 'unknown' || (props.autoOpen && !props.reportDone)
+      expanded.value =
+        status === 'error' ||
+        status === 'unknown' ||
+        status === 'boundary' ||
+        status === 'transient' ||
+        (props.autoOpen && !props.reportDone)
     }
   },
   { immediate: true },
@@ -168,6 +174,9 @@ const errorText = computed(() => {
   }
   return props.tool.error || '工具执行失败'
 })
+
+/** 边界/临时失败优先展示后端真实话术（标准拒绝文案），不用通用映射覆盖。 */
+const noticeText = computed(() => props.tool.error || errorText.value)
 
 /** 尝试识别结果是否为结构化数据：K8s 列表 / 事件 / 单对象键值。 */
 interface ResultView {
@@ -332,6 +341,8 @@ function toggle(): void {
     <button type="button" class="toolcard-head" @click="toggle">
       <span class="toolcard-dot" :class="tool.status"></span>
       <span v-if="partialResult" class="toolcard-partial">部分结果</span>
+      <span v-if="tool.status === 'boundary'" class="toolcard-boundary-tag">平台边界</span>
+      <span v-if="tool.status === 'transient'" class="toolcard-transient-tag">临时失败</span>
       <span class="toolcard-title" :title="tool.name">{{ displayName }}</span>
       <!-- P7.4：头部概览优先展示后端摘要（如 "成功 · 12 pods · 320ms"），命令降级为 tooltip -->
       <span v-if="tool.summary" class="toolcard-cmd toolcard-summary" :title="tool.command || tool.summary">
@@ -376,15 +387,22 @@ function toggle(): void {
       <YamlBlock :text="tool.createResource.manifest" label="manifest" :max-height="280" />
     </div>
 
-    <!-- 工具错误信息 -->
+    <!-- 工具错误信息（只有真实错误报红） -->
     <div v-if="expanded && tool.status === 'error'" class="toolcard-error">
       <el-icon><WarningFilled /></el-icon>
       <span class="toolcard-error-text">{{ errorText }}</span>
     </div>
+    <!-- D6：平台边界=中性说明，临时失败=琥珀提示，均不按错误报红 -->
+    <div v-if="expanded && tool.status === 'boundary'" class="toolcard-boundary">
+      <span class="toolcard-error-text">{{ noticeText }}</span>
+    </div>
+    <div v-if="expanded && tool.status === 'transient'" class="toolcard-transient">
+      <span class="toolcard-error-text">{{ noticeText }}</span>
+    </div>
 
     <!-- 结构化结果 -->
     <div
-      v-if="expanded && (tool.status !== 'error' || view.type === 'terminal')"
+      v-if="expanded && (!['error', 'boundary', 'transient'].includes(tool.status) || view.type === 'terminal')"
       class="toolcard-result"
     >
       <template v-if="tool.status === 'running'">
@@ -444,6 +462,14 @@ function toggle(): void {
   border-left-color: var(--app-danger);
 }
 
+.toolcard.boundary {
+  border-left-color: var(--app-muted);
+}
+
+.toolcard.transient {
+  border-left-color: var(--el-color-warning);
+}
+
 .toolcard.running {
   border-left-color: var(--app-accent);
 }
@@ -486,6 +512,26 @@ function toggle(): void {
 
 .toolcard-dot.error {
   background: var(--app-danger);
+}
+
+.toolcard-dot.boundary {
+  background: var(--app-muted);
+}
+
+.toolcard-dot.transient {
+  background: var(--el-color-warning);
+}
+
+.toolcard-boundary-tag {
+  flex: none;
+  color: var(--app-muted);
+  font-size: 11px;
+}
+
+.toolcard-transient-tag {
+  flex: none;
+  color: var(--el-color-warning);
+  font-size: 11px;
 }
 
 .toolcard-short {
@@ -588,6 +634,24 @@ function toggle(): void {
 .toolcard-error-text {
   min-width: 0;
   word-break: break-word;
+}
+
+.toolcard-boundary {
+  margin: 0 12px 10px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--app-surface-2);
+  color: var(--app-muted);
+  font-size: 12px;
+}
+
+.toolcard-transient {
+  margin: 0 12px 10px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--el-color-warning-light-9);
+  color: var(--el-color-warning);
+  font-size: 12px;
 }
 
 .toolcard-running {

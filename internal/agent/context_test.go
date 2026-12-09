@@ -157,7 +157,7 @@ func TestCompactionFailureBelowHardLimitContinues(t *testing.T) {
 	messages := []llm.Message{{Role: "system", Content: "scope"}, {Role: "user", Content: strings.Repeat("historical observation ", 3600)}, {Role: "user", Content: "current"}}
 	meter := contextMeter{}
 	input := meter.estimate(messages, nil)
-	a := New(Options{LLM: fl, ContextWindow: input*10/9 + 1024, OutputTokens: 1024})
+	a := New(Options{LLM: fl, ContextWindow: input + 1024, OutputTokens: 1024})
 	remaining := 8
 	got, _, err := a.prepareContext(context.Background(), messages, nil, "current", &remaining, meter)
 	if err != nil || len(fl.captured) != 1 || got[1].Content != messages[1].Content {

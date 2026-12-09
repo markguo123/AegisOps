@@ -577,6 +577,7 @@ func readSnapshotTurns(ctx context.Context, tx *sql.Tx, sessionID string, limit 
 	query := `
 		SELECT id, session_id, status, input, output, error,
 			prompt_tokens, completion_tokens, total_tokens, started_at, finished_at, updated_at,
+			finish_reason, terminal_reason, tool_calls,
 			(SELECT e.payload FROM chat_events e WHERE e.session_id = turns.session_id
 				AND e.turn_id = turns.id AND e.event_type = 'turn.status' ORDER BY e.seq DESC LIMIT 1),
 			(SELECT e.payload FROM chat_events e WHERE e.session_id = turns.session_id
@@ -600,7 +601,8 @@ func readSnapshotTurns(ctx context.Context, tx *sql.Tx, sessionID string, limit 
 		var statusPayload, planPayload []byte
 		if err := rows.Scan(&t.ID, &t.SessionID, &t.Status, &t.Input, &t.Output, &t.Error,
 			&t.Token.PromptTokens, &t.Token.CompletionTokens, &t.Token.TotalTokens,
-			&started, &finished, &t.UpdatedAt, &statusPayload, &planPayload); err != nil {
+			&started, &finished, &t.UpdatedAt,
+			&t.FinishReason, &t.TerminalReason, &t.ToolCalls, &statusPayload, &planPayload); err != nil {
 			return nil, nil, fmt.Errorf("scan snapshot turn: %w", err)
 		}
 		if started.Valid {
@@ -610,6 +612,7 @@ func readSnapshotTurns(ctx context.Context, tx *sql.Tx, sessionID string, limit 
 		view := sse.TurnView{
 			TurnID: t.ID, SessionID: t.SessionID, Input: t.Input, Status: sse.TurnStatus(t.Status),
 			Error: t.Error, StartedAt: nilOrTime(t.StartedAt), FinishedAt: nilOrTimePtr(finished),
+			FinishReason: t.FinishReason, TerminalReason: t.TerminalReason, ToolCalls: t.ToolCalls,
 			Usage: sse.TokenUsage{
 				PromptTokens: t.Token.PromptTokens, CompletionTokens: t.Token.CompletionTokens, TotalTokens: t.Token.TotalTokens,
 			},

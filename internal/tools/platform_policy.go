@@ -364,7 +364,11 @@ func (s AccessScope) argvPolicy(a []string) error {
 	if len(pos) == 2 {
 		name = pos[1]
 	}
-	return s.Policy.Check(authz.Target{ClusterID: s.Policy.ClusterID, Namespace: ns, ClusterScoped: cluster, Actions: []string{act}, Resource: g + "/" + res, Name: name})
+	target := authz.Target{ClusterID: s.Policy.ClusterID, Namespace: ns, ClusterScoped: cluster, Actions: []string{act}, Resource: g + "/" + res, Name: name}
+	if act == authz.ActionDestroy && destroyBoundaryResources[res] {
+		return s.destroyBoundaryCheck(target, kind, ns, name)
+	}
+	return s.Policy.Check(target)
 }
 
 func (s AccessScope) checkObjects(objs []manifestx.Object) error {

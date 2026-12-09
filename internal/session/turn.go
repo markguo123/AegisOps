@@ -71,6 +71,15 @@ func (u TokenUsage) IsZero() bool {
 	return u.PromptTokens == 0 && u.CompletionTokens == 0 && u.TotalTokens == 0
 }
 
+// TurnBudget 是本轮生效的上下文预算快照（D8 导出用，非权限事实）。
+type TurnBudget struct {
+	Window        int `json:"window,omitempty"`
+	OutputReserve int `json:"outputReserve,omitempty"`
+	InputEstimate int `json:"inputEstimate,omitempty"`
+	InputActual   int `json:"inputActual,omitempty"`
+	ResultLimit   int `json:"resultLimit,omitempty"`
+}
+
 // Turn 是一条用户消息触发的完整 Agent 运行轨迹（P1.7）。
 // Input/Output/Error 在落库前统一脱敏（AGENTS.md：会话文件零敏感值）。
 type Turn struct {
@@ -82,6 +91,12 @@ type Turn struct {
 	Output    string     `json:"output,omitempty"`
 	Error     string     `json:"error,omitempty"`
 	Token     TokenUsage `json:"token,omitempty"`
+	// FinishReason 是最后一次模型调用的结束原因（stop/length/tool_calls/content_filter…）。
+	FinishReason string `json:"finishReason,omitempty"`
+	// TerminalReason 是稳定终态原因码（EMPTY_RESPONSE/MAX_TOOL_CALLS/TURN_TIMEOUT…）。
+	TerminalReason string     `json:"terminalReason,omitempty"`
+	ToolCalls      int        `json:"toolCalls,omitempty"`
+	Budget         TurnBudget `json:"budget,omitempty"`
 
 	StartedAt  time.Time  `json:"startedAt,omitempty"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`

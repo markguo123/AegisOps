@@ -14,7 +14,7 @@ import (
 
 // schemaVersion 是统一的逻辑 schema 版本。SQLite/MySQL 共用该版本号，
 // migrations 按版本逐个应用（P0.3/P1.12/P1.3）。只允许追加，禁止回跳。
-const schemaVersion = 16
+const schemaVersion = 17
 
 // migration 是一条单向升级步骤，通过 dialect 适配两个驱动。
 type migration struct {
@@ -73,6 +73,27 @@ var migrations = []migration{
 	{version: 14, name: "audit center bounded query indexes", up: migrateV14},
 	{version: 15, name: "report retention lifecycle", up: migrateV15},
 	{version: 16, name: "retention policy confirmation and memory indexes", up: migrateV16},
+	{version: 17, name: "turn delivery contract and budget observability", up: migrateV17},
+}
+
+// migrateV17 给 turns 补回合交付契约与预算可观测列（V4 P0 / D1、D8）。
+// 旧行留空/零值：历史回合没有 finish_reason 与预算快照，不回填猜测值。
+func migrateV17(ctx context.Context, tx *sql.Tx, d dialect) error {
+	for _, c := range []column{
+		{name: "finish_reason", kind: colText, def: "''"},
+		{name: "terminal_reason", kind: colText, def: "''"},
+		{name: "tool_calls", kind: colInt, def: "0"},
+		{name: "budget_window", kind: colInt, def: "0"},
+		{name: "budget_output_reserve", kind: colInt, def: "0"},
+		{name: "budget_input_estimate", kind: colInt, def: "0"},
+		{name: "budget_input_actual", kind: colInt, def: "0"},
+		{name: "budget_result_limit", kind: colInt, def: "0"},
+	} {
+		if _, err := tx.ExecContext(ctx, d.addColumn("turns", c)); err != nil && !d.isDuplicateColumnErr(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // schemaV14Indexes 是审计中心（P4.7 / 方案 28 §2/§3）的有界查询索引：

@@ -171,9 +171,11 @@ type RulesConfig struct {
 
 // AgentConfig 控制二期 Agent（需求规格 §24）。
 type AgentConfig struct {
-	MaxIterations   int           `mapstructure:"max_iterations"`
-	MaxToolCalls    int           `mapstructure:"max_tool_calls"`
-	Timeout         time.Duration `mapstructure:"timeout"`
+	MaxIterations int           `mapstructure:"max_iterations"`
+	MaxToolCalls  int           `mapstructure:"max_tool_calls"`
+	Timeout       time.Duration `mapstructure:"timeout"`
+	// ClosingWindow 是软预算到期后的收口窗口：用独立 context 强制模型给出部分结论。
+	ClosingWindow   time.Duration `mapstructure:"closing_window"`
 	ToolCalling     string        `mapstructure:"tool_calling"`  // native | shim | auto
 	ApprovalMode    string        `mapstructure:"approval_mode"` // strict | smart（Phase C 才启用 smart）
 	RequireApproval bool          `mapstructure:"require_approval"`
@@ -496,9 +498,10 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("report.directory", "./reports")
 	v.SetDefault("report.format", "markdown")
 
-	v.SetDefault("agent.max_iterations", 15)
-	v.SetDefault("agent.max_tool_calls", 20)
+	v.SetDefault("agent.max_iterations", 100)
+	v.SetDefault("agent.max_tool_calls", 30)
 	v.SetDefault("agent.timeout", 5*time.Minute)
+	v.SetDefault("agent.closing_window", time.Minute)
 	v.SetDefault("agent.tool_calling", "native")
 	v.SetDefault("agent.approval_mode", "strict")
 	v.SetDefault("agent.require_approval", true)
@@ -717,6 +720,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Agent.Timeout <= 0 {
 		return fmt.Errorf("agent.timeout must be > 0")
+	}
+	if c.Agent.ClosingWindow < 0 {
+		return fmt.Errorf("agent.closing_window must not be negative")
 	}
 	switch c.Agent.ToolCalling {
 	case "native", "shim", "auto":

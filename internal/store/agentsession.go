@@ -31,12 +31,16 @@ func (st *turnStore) Create(ctx context.Context, t *session.Turn) error {
 	}
 	_, err := st.s.db.ExecContext(ctx, `
 		INSERT INTO turns (id, session_id, user_id, status, input, output, error,
-			prompt_tokens, completion_tokens, total_tokens, started_at, finished_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			prompt_tokens, completion_tokens, total_tokens, started_at, finished_at, created_at, updated_at,
+			finish_reason, terminal_reason, tool_calls,
+			budget_window, budget_output_reserve, budget_input_estimate, budget_input_actual, budget_result_limit)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.SessionID, t.UserID, string(t.Status),
 		redactJSONPayload(t.Input), redactJSONPayload(t.Output), redactJSONPayload(t.Error),
 		t.Token.PromptTokens, t.Token.CompletionTokens, t.Token.TotalTokens,
-		optionalTime(t.StartedAt), nilTime(t.FinishedAt), t.CreatedAt, t.UpdatedAt)
+		optionalTime(t.StartedAt), nilTime(t.FinishedAt), t.CreatedAt, t.UpdatedAt,
+		t.FinishReason, t.TerminalReason, t.ToolCalls,
+		t.Budget.Window, t.Budget.OutputReserve, t.Budget.InputEstimate, t.Budget.InputActual, t.Budget.ResultLimit)
 	return mapErr(err, "create turn")
 }
 
@@ -45,7 +49,9 @@ func scanTurn(scanner interface{ Scan(...any) error }) (*session.Turn, error) {
 	var started, finished sql.NullTime
 	if err := scanner.Scan(&t.ID, &t.SessionID, &t.UserID, &t.Status, &t.Input, &t.Output, &t.Error,
 		&t.Token.PromptTokens, &t.Token.CompletionTokens, &t.Token.TotalTokens,
-		&started, &finished, &t.CreatedAt, &t.UpdatedAt); err != nil {
+		&started, &finished, &t.CreatedAt, &t.UpdatedAt,
+		&t.FinishReason, &t.TerminalReason, &t.ToolCalls,
+		&t.Budget.Window, &t.Budget.OutputReserve, &t.Budget.InputEstimate, &t.Budget.InputActual, &t.Budget.ResultLimit); err != nil {
 		return nil, err
 	}
 	t.StartedAt = started.Time
@@ -59,7 +65,9 @@ func scanTurn(scanner interface{ Scan(...any) error }) (*session.Turn, error) {
 func (st *turnStore) Get(ctx context.Context, id string) (*session.Turn, error) {
 	row := st.s.db.QueryRowContext(ctx, `
 		SELECT id, session_id, user_id, status, input, output, error,
-			prompt_tokens, completion_tokens, total_tokens, started_at, finished_at, created_at, updated_at
+			prompt_tokens, completion_tokens, total_tokens, started_at, finished_at, created_at, updated_at,
+			finish_reason, terminal_reason, tool_calls,
+			budget_window, budget_output_reserve, budget_input_estimate, budget_input_actual, budget_result_limit
 		FROM turns WHERE id = ?`, id)
 	t, err := scanTurn(row)
 	if err != nil {
@@ -72,12 +80,16 @@ func (st *turnStore) Update(ctx context.Context, t *session.Turn) error {
 	t.UpdatedAt = time.Now()
 	res, err := st.s.db.ExecContext(ctx, `
 		UPDATE turns SET session_id=?, user_id=?, status=?, input=?, output=?, error=?,
-			prompt_tokens=?, completion_tokens=?, total_tokens=?, started_at=?, finished_at=?, updated_at=?
+			prompt_tokens=?, completion_tokens=?, total_tokens=?, started_at=?, finished_at=?, updated_at=?,
+			finish_reason=?, terminal_reason=?, tool_calls=?,
+			budget_window=?, budget_output_reserve=?, budget_input_estimate=?, budget_input_actual=?, budget_result_limit=?
 		WHERE id=?`,
 		t.SessionID, t.UserID, string(t.Status),
 		redactJSONPayload(t.Input), redactJSONPayload(t.Output), redactJSONPayload(t.Error),
 		t.Token.PromptTokens, t.Token.CompletionTokens, t.Token.TotalTokens,
-		optionalTime(t.StartedAt), nilTime(t.FinishedAt), t.UpdatedAt, t.ID)
+		optionalTime(t.StartedAt), nilTime(t.FinishedAt), t.UpdatedAt,
+		t.FinishReason, t.TerminalReason, t.ToolCalls,
+		t.Budget.Window, t.Budget.OutputReserve, t.Budget.InputEstimate, t.Budget.InputActual, t.Budget.ResultLimit, t.ID)
 	if err != nil {
 		return fmt.Errorf("update turn: %w", err)
 	}
@@ -87,7 +99,9 @@ func (st *turnStore) Update(ctx context.Context, t *session.Turn) error {
 func (st *turnStore) ListBySession(ctx context.Context, sessionID string) ([]*session.Turn, error) {
 	rows, err := st.s.db.QueryContext(ctx, `
 		SELECT id, session_id, user_id, status, input, output, error,
-			prompt_tokens, completion_tokens, total_tokens, started_at, finished_at, created_at, updated_at
+			prompt_tokens, completion_tokens, total_tokens, started_at, finished_at, created_at, updated_at,
+			finish_reason, terminal_reason, tool_calls,
+			budget_window, budget_output_reserve, budget_input_estimate, budget_input_actual, budget_result_limit
 		FROM turns WHERE session_id = ? ORDER BY created_at, id`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("list turns: %w", err)

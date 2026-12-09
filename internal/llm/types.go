@@ -99,10 +99,13 @@ type ChatRequest struct {
 }
 
 // ChatResponse 一次 Chat 补全响应。
+// Content 为空且无 ToolCalls 不是传输错误：FinishReason 说明模型为何结束，
+// 由调用方（Agent 回合交付契约）决定面向用户的终态文案。
 type ChatResponse struct {
-	Content   string
-	ToolCalls []ToolCall // 非空 = LLM 请求执行工具（多轮 Tool Calling）
-	Usage     TokenUsage
+	Content      string
+	ToolCalls    []ToolCall // 非空 = LLM 请求执行工具（多轮 Tool Calling）
+	Usage        TokenUsage
+	FinishReason string // stop | length | tool_calls | content_filter | refusal（网关缺失时为空）
 }
 
 // TokenUsage token 用量统计。

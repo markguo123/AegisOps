@@ -236,6 +236,50 @@ describe('MessageTimeline（规范对象渲染）', () => {
     expect(wrapper.text()).toContain('已完成')
   })
 
+  it('D6 四态：权限/能力/隔离拒绝渲染 boundary，不报红；临时失败渲染 transient', () => {
+    const cases: Array<{ patch: Partial<ChatToolCall>; expected: string }> = [
+      { patch: { status: 'denied', ok: false, error_code: 'SCOPE_DENIED', result_class: 'boundary' }, expected: 'boundary' },
+      { patch: { status: 'denied', ok: false, error_code: 'UNSUPPORTED', result_class: 'boundary' }, expected: 'boundary' },
+      { patch: { status: 'failed', ok: false, error_code: 'POLICY_DENIED', result_class: 'boundary' }, expected: 'boundary' },
+      { patch: { status: 'failed', ok: false, error_code: 'TIMEOUT', result_class: 'transient' }, expected: 'transient' },
+      { patch: { status: 'failed', ok: false, error_code: 'EXECUTION_FAILED', result_class: 'error' }, expected: 'error' },
+      // 旧数据没有 result_class：denied 兜底 boundary，failed 兜底 error。
+      { patch: { status: 'denied', ok: false }, expected: 'boundary' },
+      { patch: { status: 'failed', ok: false }, expected: 'error' },
+    ]
+    for (const { patch, expected } of cases) {
+      const wrapper = mountTimeline({
+        turns: [turn({ status: 'done' })],
+        items: items({ type: 'tool', item_order: 1, tool: tool(patch) }),
+      })
+      const data = wrapper.findComponent({ name: 'ToolCallCard' }).props('tool') as { status: string }
+      expect(data.status).toBe(expected)
+      wrapper.unmount()
+    }
+  })
+
+  it('D6：boundary 工具卡显示「平台边界」标签与真实拒绝话术，不使用红色错误样式', () => {
+    const wrapper = mountTimeline({
+      turns: [turn({ status: 'done' })],
+      items: items({
+        type: 'tool',
+        item_order: 1,
+        tool: tool({
+          status: 'denied',
+          ok: false,
+          error_code: 'POLICY_DENIED',
+          result_class: 'boundary',
+          error: '平台边界——删除 persistentvolumeclaims 需要显式 destroy 授权。命令未被执行，也未提交或排队审批。',
+        }),
+      }),
+    })
+    expect(wrapper.text()).toContain('平台边界')
+    expect(wrapper.text()).toContain('命令未被执行，也未提交或排队审批')
+    expect(wrapper.find('.toolcard').classes()).toContain('boundary')
+    expect(wrapper.find('.toolcard').classes()).not.toContain('error')
+    expect(wrapper.find('.toolcard-error').exists()).toBe(false)
+  })
+
   it('审批交互渲染审批卡；已决策后按钮消失', async () => {
     const wrapper = mountTimeline({ items: items({ type: 'interaction', item_order: 1, interaction: approval() }) })
     expect(wrapper.text()).toContain('审批请求')

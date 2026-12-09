@@ -307,7 +307,8 @@ func parseChatResponse(resp *http.Response) (*ChatResponse, error) {
 	}
 	var out struct {
 		Choices []struct {
-			Message struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
 				Content          string `json:"content"`
 				ReasoningContent string `json:"reasoning_content"`
 				Reasoning        string `json:"reasoning"`
@@ -334,16 +335,12 @@ func parseChatResponse(resp *http.Response) (*ChatResponse, error) {
 		return nil, fmt.Errorf("llm response has no choices")
 	}
 	toolCalls := parseToolCalls(out.Choices[0].Message.ToolCalls)
-	// 思考型模型（如 Qwen3）可能只返回 reasoning_content，content 为空。
-	if strings.TrimSpace(out.Choices[0].Message.Content) == "" && len(toolCalls) == 0 {
-		if out.Choices[0].Message.ReasoningContent != "" || out.Choices[0].Message.Reasoning != "" {
-			return nil, fmt.Errorf("llm response content is empty (reasoning only; max_tokens may be too small)")
-		}
-		return nil, fmt.Errorf("llm response content is empty")
-	}
+	// 空内容（含思考型模型只返回 reasoning_content）不是请求失败：
+	// 保留 finish_reason 交给回合交付契约生成面向用户的终态文案。
 	return &ChatResponse{
-		Content:   out.Choices[0].Message.Content,
-		ToolCalls: toolCalls,
+		Content:      out.Choices[0].Message.Content,
+		ToolCalls:    toolCalls,
+		FinishReason: out.Choices[0].FinishReason,
 		Usage: TokenUsage{
 			PromptTokens:     out.Usage.PromptTokens,
 			CompletionTokens: out.Usage.CompletionTokens,

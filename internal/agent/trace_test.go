@@ -126,7 +126,7 @@ func TestTracerRecordsApprovalWaitAndResume(t *testing.T) {
 }
 
 func TestTracerFailsTurnOnLLMError(t *testing.T) {
-	fl := &fakeLLM{errors: []error{context.DeadlineExceeded}}
+	fl := &fakeLLM{errors: []error{&llm.APIError{StatusCode: 500, Body: "upstream exploded"}}}
 	a, _ := testAgent(t, fl, nil, nil)
 	rec := &recordingTracer{}
 	a.Tracer = rec
@@ -139,5 +139,23 @@ func TestTracerFailsTurnOnLLMError(t *testing.T) {
 	}
 	if last := rec.events[len(rec.events)-1]; last != "turn_update:failed" {
 		t.Fatalf("last event = %s", last)
+	}
+}
+
+func TestSoftTimeoutDeliversClosingConclusion(t *testing.T) {
+	fl := &fakeLLM{errors: []error{context.DeadlineExceeded}, responses: []*llm.ChatResponse{{Content: "已收集到的部分结论"}}}
+	a, _ := testAgent(t, fl, nil, nil)
+	rec := &recordingTracer{}
+	a.Tracer = rec
+
+	answer, _, err := a.Chat(context.Background(), "检查集群")
+	if err != nil {
+		t.Fatalf("软预算到期应交付部分结论: %v", err)
+	}
+	if answer != "已收集到的部分结论" {
+		t.Fatalf("answer = %q", answer)
+	}
+	if rec.turn == nil || rec.turn.Status != session.TurnDone || rec.turn.TerminalReason != TerminalReasonTimeout {
+		t.Fatalf("turn = %+v", rec.turn)
 	}
 }

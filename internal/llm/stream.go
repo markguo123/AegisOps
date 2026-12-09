@@ -41,10 +41,11 @@ type streamChunk struct {
 
 // streamAccumulator 把流式 chunk 累积成与非流式同构的 ChatResponse。
 type streamAccumulator struct {
-	content strings.Builder
-	order   []int // tool call 出现顺序（index 序）
-	calls   map[int]*ToolCall
-	usage   TokenUsage
+	content      strings.Builder
+	order        []int // tool call 出现顺序（index 序）
+	calls        map[int]*ToolCall
+	usage        TokenUsage
+	finishReason string
 }
 
 func newStreamAccumulator() *streamAccumulator {
@@ -75,7 +76,7 @@ func (a *streamAccumulator) addToolCall(tc streamToolCallDelta) {
 
 // response 返回当前累积结果（部分累积也有效，用于流中断时返回部分内容）。
 func (a *streamAccumulator) response() *ChatResponse {
-	out := &ChatResponse{Content: a.content.String(), Usage: a.usage}
+	out := &ChatResponse{Content: a.content.String(), Usage: a.usage, FinishReason: a.finishReason}
 	for _, idx := range a.order {
 		call := *a.calls[idx]
 		call.Arguments = normalizeToolArguments(call.Arguments)
@@ -157,6 +158,9 @@ func parseChatStream(resp *http.Response, onEvent func(StreamEvent), reasoningFi
 			continue // include_usage 的最终 chunk：choices 为空、只带 usage
 		}
 		ch := chunk.Choices[0]
+		if ch.FinishReason != "" {
+			acc.finishReason = ch.FinishReason
+		}
 		if ch.Delta.Content != "" {
 			acc.content.WriteString(ch.Delta.Content)
 			if onEvent != nil {
@@ -175,10 +179,7 @@ func parseChatStream(resp *http.Response, onEvent func(StreamEvent), reasoningFi
 		return acc.response(), fmt.Errorf("read llm stream: %w", err)
 	}
 	out := acc.response()
-	// 空响应校验与非流式一致（reasoning-only 视为内容为空）。
-	if strings.TrimSpace(out.Content) == "" && len(out.ToolCalls) == 0 {
-		return out, fmt.Errorf("llm response content is empty")
-	}
+	// 空内容与非流式一致：不是传输错误，finish_reason 交给回合交付契约处理。
 	return out, nil
 }
 

@@ -15,7 +15,7 @@ import (
 
 func TestInPodCLIExamplesCarryConfig(t *testing.T) {
 	for _, rel := range []string{
-		"docs/03-运维与部署/01-部署与安装.md",
+		"docs/operations/安装与部署.md",
 		"deploy/README.md",
 		"deploy/example/object-storage-s3.yaml",
 		"deploy/install.env.example",
@@ -43,7 +43,7 @@ func TestInPodCLIExamplesCarryConfig(t *testing.T) {
 // TestManualExplainsTheEmptySchemaFalseAlarm 手册要把这个假象讲透：光在示例里加个参数，
 // 下次换个命令还会踩。
 func TestManualExplainsTheEmptySchemaFalseAlarm(t *testing.T) {
-	manual := readPodCLIRepoFile(t, "docs/03-运维与部署/01-部署与安装.md")
+	manual := readPodCLIRepoFile(t, "docs/operations/安装与部署.md")
 	if !strings.Contains(manual, "platform schema is at version 0") {
 		t.Error("部署手册必须点名 platform schema is at version 0 这个假象并给 --config 写法")
 	}

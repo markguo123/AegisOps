@@ -81,6 +81,9 @@ func (a *Agent) flowTurnStatus(ctx context.Context, status sse.TurnStatus, reaso
 		Input: a.turn.Input, Error: a.turn.Error,
 		StartedAt: nilIfZero(a.turn.StartedAt), FinishedAt: a.turn.FinishedAt,
 		FinalMessageID: finalMessageID,
+		FinishReason:   a.turn.FinishReason,
+		TerminalReason: a.turn.TerminalReason,
+		ToolCalls:      a.turn.ToolCalls,
 		Usage: sse.TokenUsage{
 			PromptTokens:     a.turn.Token.PromptTokens,
 			CompletionTokens: a.turn.Token.CompletionTokens,

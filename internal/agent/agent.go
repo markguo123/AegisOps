@@ -88,6 +88,8 @@ type Options struct {
 	MaxIterations  int
 	MaxToolCalls   int
 	Timeout        time.Duration
+	// ClosingWindow 是软预算到期后的收口窗口：用独立 context 强制模型给出部分结论。
+	ClosingWindow  time.Duration
 	ToolCalling    string // native | shim | auto
 	ResultMaxBytes int
 	TurnMaxBytes   int
@@ -95,8 +97,10 @@ type Options struct {
 	// ContextWindow is the model's configured input+output token capacity.
 	ContextWindow int
 	OutputTokens  int
-	ResultStore   ResultStore
-	DisabledTools []string
+	// ModelMaxOutput 是模型真实最大输出 token（profile 声明值），用于给输出预算封顶。
+	ModelMaxOutput int
+	ResultStore    ResultStore
+	DisabledTools  []string
 }
 
 // Agent 是 Agent 实例：消息总线 + 状态机 + Agentic Loop（P2）。
@@ -131,12 +135,14 @@ type Agent struct {
 	MaxIterations  int
 	MaxToolCalls   int
 	Timeout        time.Duration
+	ClosingWindow  time.Duration
 	ToolCalling    string
 	ResultMaxBytes int
 	TurnMaxBytes   int
 	HistoryTurns   int
 	ContextWindow  int
 	OutputTokens   int
+	ModelMaxOutput int
 	ResultStore    ResultStore
 	resultCache    *resultCache
 	unknownWrite   bool
@@ -180,24 +186,29 @@ func New(opts Options) *Agent {
 		MaxIterations:   opts.MaxIterations,
 		MaxToolCalls:    opts.MaxToolCalls,
 		Timeout:         opts.Timeout,
+		ClosingWindow:   opts.ClosingWindow,
 		ToolCalling:     opts.ToolCalling,
 		ResultMaxBytes:  opts.ResultMaxBytes,
 		TurnMaxBytes:    opts.TurnMaxBytes,
 		HistoryTurns:    opts.HistoryTurns,
 		ContextWindow:   opts.ContextWindow,
 		OutputTokens:    opts.OutputTokens,
+		ModelMaxOutput:  opts.ModelMaxOutput,
 		modelID:         opts.ModelID,
 		ResultStore:     opts.ResultStore,
 		sensitiveValues: map[string]struct{}{},
 	}
 	if a.MaxIterations <= 0 {
-		a.MaxIterations = 10
+		a.MaxIterations = 100
 	}
 	if a.MaxToolCalls <= 0 {
-		a.MaxToolCalls = 20
+		a.MaxToolCalls = 30
 	}
 	if a.Timeout <= 0 {
 		a.Timeout = 5 * time.Minute
+	}
+	if a.ClosingWindow <= 0 {
+		a.ClosingWindow = min(60*time.Second, max(10*time.Second, a.Timeout/5))
 	}
 	if a.ToolCalling == "" {
 		a.ToolCalling = "native"
@@ -215,7 +226,7 @@ func New(opts Options) *Agent {
 		a.ContextWindow = 65536
 	}
 	if a.OutputTokens <= 0 {
-		a.OutputTokens = 4096
+		a.OutputTokens = OutputBudget(a.ContextWindow, a.ModelMaxOutput)
 	}
 	// Each run owns its reader and references; never modify a shared registry.
 	if opts.Tools != nil {

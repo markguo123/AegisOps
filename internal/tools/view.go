@@ -255,6 +255,36 @@ func isObject(value any) bool {
 	}
 }
 
+// 四态结果分类（D6）：只有 error 报红。权限/能力/隔离拒绝是边界，
+// 超时与集群不可用是瞬态，二者都不是平台故障。
+const (
+	ResultClassDone      = "done"
+	ResultClassBoundary  = "boundary"
+	ResultClassTransient = "transient"
+	ResultClassError     = "error"
+)
+
+// ResultClass 按真实结果（而非调用意图）归类终态展示语义。
+func ResultClass(p ToolPresentation) string {
+	if p.Ok {
+		return ResultClassDone
+	}
+	switch p.ErrorCode {
+	case ErrorScopeDenied, ErrorRBACDenied, ErrorUpstreamDenied, ErrorAuthentication,
+		ErrorPolicyDenied, ErrorUnsupported, ErrorTargetIsolation, ErrorConflict:
+		return ResultClassBoundary
+	case ErrorTimeout, ErrorClusterUnavailable, ErrorExecutionBusy:
+		return ResultClassTransient
+	case "":
+		if p.Status == ToolStatusDenied {
+			return ResultClassBoundary
+		}
+		return ResultClassError
+	default:
+		return ResultClassError
+	}
+}
+
 // ToolSummary 返回工具结果头部概览摘要：取人读摘要的首行、截断到 200 字符。
 // 状态（成功/失败）与耗时由前端与 ok/durationMs 组合展示，避免重复拼装。
 func ToolSummary(text string) string {
