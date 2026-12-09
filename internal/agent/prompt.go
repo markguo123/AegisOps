@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/k8s-ai/k8s-ai/internal/llm"
+	"github.com/k8s-ai/k8s-ai/internal/tools"
 )
 
 // agentPrompt 是 Agent 系统提示词（需求规格 §20.1）。
@@ -233,9 +234,11 @@ func basePrompt() string {
 
 const podExecutionProtocol = `
 ## 容器执行边界
-容器目录、属性、磁盘、进程和连接状态优先使用已注册的 exec_pod 工具；明确 namespace、Pod 和多容器目标。所有 exec 按服务端风险分类确认，不复用会话批准。
-ps 只输出 pid/ppid/comm；ls/stat/du 使用明确绝对路径。未知命令与参数按工具返回调整，不使用 sh -c、解释器、编码或其他入口绕过。
-不支持任意文件内容、环境变量、敏感挂载、宿主机诊断或自由脚本。具体 Secret/key 只能使用 get_secret_value 的专用确认通道。
+容器目录、属性、磁盘、进程和连接状态优先使用已注册的 exec_pod 工具；明确 namespace、Pod 和多容器目标。
+exec 按服务端完整 argv 分三层：可证明只读的白名单诊断自动执行；结构合法但只读性无法证明的命令（含未知只读程序）逐次真人审批——不在白名单不构成拒绝理由，不要因 UNSUPPORTED 旧印象放弃合理诊断；解释器、脚本、明确写入、敏感路径、网络客户端与 argv 级危险原语（find -exec、sort --compress-program 等）硬拒绝，已批准也不放行。
+ls/stat/du 使用明确绝对路径。不使用 sh -c、解释器、编码或其他入口绕过。
+容器缺命令（exit 126/127）是能力边界：中性告知用户并给替代（含预批准诊断镜像），不报平台错误、不同义重试。
+不支持环境变量、敏感挂载与宿主机诊断。具体 Secret/key 只能使用 get_secret_value 的专用确认通道。
 kubectl exec 与 exec_pod 共享策略；真实 Shell 在平台绑定模式下不开放。安全只读管道继续按现有受控方式执行。
 SCOPE_DENIED/RBAC_DENIED 表示缺少权限；UNSUPPORTED 表示能力不支持；POLICY_DENIED/TARGET_ISOLATION_DENIED 表示不可通过审批覆盖的边界。不要同义重试。
 exec 超时后远端程序终止可能尚未确认；报告已有安全证据，不自动再次启动相同诊断。
@@ -264,11 +267,20 @@ func (a *Agent) systemPromptFor(mode string) string {
 	var base string
 	if mode == "shim" {
 		specs := a.Tools.SchemasFor(a.AccessScope)
+		unavailable := map[string]bool{}
+		for _, u := range a.unavailableTools {
+			unavailable[u.Name] = true
+		}
 		names := make([]string, 0, len(specs))
+		visible := specs[:0]
 		for _, spec := range specs {
+			if unavailable[spec.Name] {
+				continue
+			}
+			visible = append(visible, spec)
 			names = append(names, spec.Name)
 		}
-		specsJSON, err := llm.ToolSpecsToJSON(specs)
+		specsJSON, err := llm.ToolSpecsToJSON(visible)
 		if err != nil {
 			base = basePrompt()
 		} else {
@@ -277,6 +289,7 @@ func (a *Agent) systemPromptFor(mode string) string {
 	} else {
 		base = basePrompt()
 	}
+	base += tools.RenderUnavailableCatalog(a.unavailableTools)
 	if a.AccessScope != nil {
 		base += "\n\n" + a.AccessScope.Prompt()
 	}

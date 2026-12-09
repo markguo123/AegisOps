@@ -305,6 +305,9 @@ type PlatformExecConfig struct {
 	// exec.Cmd **之前**拒绝并返回可指导文案，argv 直调与 client-go 写通道不受影响，
 	// 也不会再把 "bash: executable file not found" 这类环境错误抛给模型。
 	ShellEnabled bool `mapstructure:"shell_enabled"`
+	// AutoApproveDisabled 按二进制显式停用 Pod exec 自动批准（V4 P1 §3.3）：
+	// 命中的程序即使可证明只读也逐次真人审批。只影响 AUTO 层，不是能力边界。
+	AutoApproveDisabled []string `mapstructure:"auto_approve_disabled"`
 }
 
 // PlatformServerConfig 控制平台 HTTP 服务监听参数。

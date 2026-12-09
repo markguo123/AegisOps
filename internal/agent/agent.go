@@ -131,6 +131,9 @@ type Agent struct {
 	SkillContext       string
 	suggestMemory      bool
 	recallMemory       func(context.Context) (string, []string)
+	// unavailableTools 是本回合求值出的不可用工具目录（V4 P1 §3.2）：
+	// 工具从清单隐藏，但原因/补救/setup URL 仍注入提示词。
+	unavailableTools []tools.UnavailableTool
 
 	MaxIterations  int
 	MaxToolCalls   int

@@ -31,6 +31,15 @@
 - `internal/agent/feedback.go` UNSUPPORTED 措辞与 `internal/tools/boundary.go` 数据销毁边界话术为本项目新增，不宣称来自上游。
 - 完整 Apache-2.0 许可证见 `internal/agent/prompts/HOLMESGPT-LICENSE`。
 
+## HolmesGPT（V4 P1 exec 三层与能力可见性，2026-12-09）
+
+- 来源：HolmesGPT，Apache-2.0；本地基线提交 `0e55d511c`（与 P0 同一本地 checkout）。
+- 已研究：`holmes/core/tools_utils/validation.py:68,174-233,545-550,581-606,645-651`（危险原语硬拒 → 白名单只读证明 → 其余进审批的三层判定顺序）、`holmes/core/tools_utils/default_lists.py:27-81`（按二进制的 argv 只读白名单）、`holmes/core/tools.py:410-416`（coerce-then-validate 参数宽容）、`holmes/core/tools.py:776-793,1057-1123`（prerequisites → ENABLED/DISABLED/FAILED 与可见原因/补救）、`helm/holmes/values.yaml:828-832`（证明失败 fail-closed 配置）。
+- `internal/cmdplan/pod_exec.go`：借鉴三层判定顺序与按二进制白名单思路；危险原语清单、敏感路径门禁、中文 reason token 与 APPROVAL/DENY 边界按 AegisOps 规则独立实现。上游 fail-closed 缺省在本项目细化为「缺 readlink 降级审批 + 卡片明示」，不是直接移植。
+- `internal/tools/availability.go`（新增）、`internal/agent/prompt.go` 不可用工具目录：借鉴 prerequisites 三态与「隐藏工具但披露原因/补救/setup URL」；求值接口、中文目录渲染与 FAILED 必须告知用户为本项目实现。
+- `internal/agent/coerce.go`（新增）：借鉴 coerce-then-validate；只做无损类型收敛、失败保留原值交既有校验，递归对象/数组处理为本项目实现。
+- 未复制上游 Python 源码；Go 实现与测试独立编写。完整 Apache-2.0 许可证见 `internal/agent/prompts/HOLMESGPT-LICENSE`。
+
 ## DeepSeek Harness 用户决策交互
 
 - 来源：https://github.com/deepseek-ai/deepseek-harness ，MIT，Copyright (c) 2026 DeepSeek。

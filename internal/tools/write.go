@@ -50,6 +50,22 @@ func NewWriteTools(runner WriteRunner) []Tool {
 // 禁止：交互式命令（edit/attach/port-forward/proxy/run/cp/debug）、读取 Secret 资源、--raw 参数。
 type kubectlTool struct{ runner WriteRunner }
 
+// Availability 声明 kubectl 二进制前提：缺二进制是 FAILED，
+// 错误原文必须告知用户，而不是让模型把环境故障当命令写错反复重试。
+func (t *kubectlTool) Availability(ctx context.Context) ToolAvailability {
+	if r, ok := t.runner.(interface{ KubectlBinaryStatus() (bool, string) }); ok {
+		if available, reason := r.KubectlBinaryStatus(); !available {
+			return ToolAvailability{
+				State:    AvailabilityFailed,
+				Reason:   "kubectl 二进制不可用：" + reason,
+				Remedy:   "请管理员安装 kubectl 或配置 kubernetes.kubectl_path 后重启服务；期间改用结构化只读工具",
+				SetupURL: "docs/reference/V4配置入口.md",
+			}
+		}
+	}
+	return ToolAvailability{State: AvailabilityEnabled}
+}
+
 // CheckClusterAccess 在审批前探测已知内置资源的写权限。探测失败时不阻断，
 // 因为 SAR 自身不可用不等于业务操作不可用；明确返回 allowed=false 时才阻断。
 func (t *kubectlTool) CheckClusterAccess(ctx context.Context, input json.RawMessage) error {
@@ -225,13 +241,21 @@ func isKubectlMissingError(msg string) bool {
 	}
 	return false
 }
+func (t *kubectlTool) podExecAutoApproved(r cmdplan.PodExecRequest) bool {
+	if runner, ok := t.runner.(interface {
+		PodExecAutoApproved(cmdplan.PodExecRequest) bool
+	}); ok {
+		return runner.PodExecAutoApproved(r)
+	}
+	return cmdplan.PodExecAutoReadOnly(r)
+}
 func (t *kubectlTool) IsReadOnly(input json.RawMessage) bool {
 	args, err := ParseArgs(input, "command")
 	if err != nil {
 		return false
 	}
 	if r, matched, err := cmdplan.ParsePodExec(args["command"]); matched {
-		return err == nil && cmdplan.PodExecAutoReadOnly(r)
+		return err == nil && t.podExecAutoApproved(r)
 	}
 	return approval.IsReadOnlyCommand(args["command"])
 }
@@ -241,7 +265,7 @@ func (t *kubectlTool) Risk(input json.RawMessage) model.RiskLevel {
 		return model.RiskCritical
 	}
 	if r, matched, err := cmdplan.ParsePodExec(args["command"]); matched {
-		if err == nil && cmdplan.PodExecAutoReadOnly(r) {
+		if err == nil && t.podExecAutoApproved(r) {
 			return model.RiskLow
 		}
 		return model.RiskHigh

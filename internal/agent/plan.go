@@ -46,6 +46,25 @@ func (*planTool) InputSchema() any {
 	}
 }
 
+// normalizePlanStatus 宽容收敛常见同义写法到 schema 枚举（V4 P1 §3.5(3)）；
+// schema 与提示词的枚举文本保持一致，这里只做输入侧 coercion。
+func normalizePlanStatus(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "in_progress", "in-progress", "doing":
+		return string(sse.PlanItemRunning)
+	case "completed", "complete", "finished":
+		return string(sse.PlanItemDone)
+	case "todo", "queued":
+		return string(sse.PlanItemPending)
+	case "cancelled", "canceled":
+		return string(sse.PlanItemSkipped)
+	case "error", "failure":
+		return string(sse.PlanItemFailed)
+	}
+	return s
+}
+
 func (t *planTool) Execute(ctx context.Context, input json.RawMessage) (tools.ToolResult, error) {
 	a := t.agent
 	if a.turn == nil {
@@ -77,7 +96,7 @@ func (t *planTool) Execute(ctx context.Context, input json.RawMessage) (tools.To
 			return tools.ResultError("duplicate plan item id: " + id), nil
 		}
 		seen[id] = true
-		status := sse.PlanItemStatus(strings.TrimSpace(raw.Status))
+		status := sse.PlanItemStatus(normalizePlanStatus(raw.Status))
 		switch status {
 		case sse.PlanItemPending, sse.PlanItemRunning, sse.PlanItemDone, sse.PlanItemFailed, sse.PlanItemSkipped:
 		default:

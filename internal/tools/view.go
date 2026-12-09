@@ -271,7 +271,7 @@ func ResultClass(p ToolPresentation) string {
 	}
 	switch p.ErrorCode {
 	case ErrorScopeDenied, ErrorRBACDenied, ErrorUpstreamDenied, ErrorAuthentication,
-		ErrorPolicyDenied, ErrorUnsupported, ErrorTargetIsolation, ErrorConflict:
+		ErrorPolicyDenied, ErrorUnsupported, ErrorTargetIsolation, ErrorConflict, ErrorToolUnavailable:
 		return ResultClassBoundary
 	case ErrorTimeout, ErrorClusterUnavailable, ErrorExecutionBusy:
 		return ResultClassTransient

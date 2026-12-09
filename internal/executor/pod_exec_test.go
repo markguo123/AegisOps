@@ -147,6 +147,16 @@ func TestPodExecPathsAndSensitiveMounts(t *testing.T) {
 				p.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{Privileged: &yes}
 			case "hostnetwork":
 				p.Spec.HostNetwork = true
+			case "no-readlink":
+				// V4 P1：证明先于审批——容器缺 readlink 在准备阶段即降级审批。
+				r.podStream = func(_ context.Context, _ cmdplan.PodExecRequest, argv []string, out, _ io.Writer) error {
+					*count++
+					if argv[0] == "readlink" {
+						return fmt.Errorf("binary missing")
+					}
+					_, _ = io.WriteString(out, "diagnostic-ok")
+					return nil
+				}
 			}
 			_, _ = cs.CoreV1().Pods("team").Update(context.Background(), p, metav1.UpdateOptions{})
 			ctx, e := r.PreparePodExec(context.Background(), req, "u", "s")
@@ -162,6 +172,25 @@ func TestPodExecPathsAndSensitiveMounts(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
+			if kind == "no-readlink" {
+				if !r.PodExecRequiresApproval(ctx) {
+					t.Fatal("missing readlink must downgrade to approval")
+				}
+				if notes := r.PodExecProofNotes(ctx); len(notes) == 0 {
+					t.Fatal("downgrade must be disclosed on the approval card")
+				}
+				if _, e := r.ExecPod(ctx, req); e == nil {
+					t.Fatal("downgraded diagnostic executed without consent")
+				}
+				ctx, e = r.ApprovePodExec(ctx)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if _, e := r.ExecPod(ctx, req); e != nil {
+					t.Fatalf("approved literal-path diagnostic failed: %v", e)
+				}
+				return
+			}
 			ctx, e = r.ApprovePodExec(ctx)
 			if e != nil {
 				t.Fatal(e)
@@ -173,19 +202,14 @@ func TestPodExecPathsAndSensitiveMounts(t *testing.T) {
 					return nil
 				}
 			}
-			if kind == "no-readlink" {
-				r.podStream = func(context.Context, cmdplan.PodExecRequest, []string, io.Writer, io.Writer) error {
-					*count++
-					return fmt.Errorf("binary missing")
-				}
-			}
 			_, e = r.ExecPod(ctx, req)
 			if kind == "allowed" {
-				if e != nil || *count != 2 {
+				// 准备阶段 readlink 探针 + 执行期 readlink 复检 + 主诊断。
+				if e != nil || *count != 3 {
 					t.Fatalf("count=%d err=%v", *count, e)
 				}
 			} else {
-				if e == nil || *count != 1 {
+				if e == nil || *count != 2 {
 					t.Fatalf("unsafe traversal: %d %v", *count, e)
 				}
 			}
@@ -280,8 +304,16 @@ func TestBoundEnvDoesNotInheritCloudCredentials(t *testing.T) {
 }
 
 func TestReviewedPodExecStillRequiresHumanPermit(t *testing.T) {
-	runner, _, req, count := execFixture(t)
+	runner, _, req, _ := execFixture(t)
 	req.Argv = []string{"ls", "-R", "/app"}
+	diagnosticCalls := 0
+	base := runner.podStream
+	runner.podStream = func(ctx context.Context, r cmdplan.PodExecRequest, argv []string, out, errOut io.Writer) error {
+		if argv[0] != "readlink" {
+			diagnosticCalls++
+		}
+		return base(ctx, r, argv, out, errOut)
+	}
 	ctx, err := runner.PreparePodExec(context.Background(), req, "user", "session")
 	if err != nil {
 		t.Fatal(err)
@@ -289,8 +321,9 @@ func TestReviewedPodExecStillRequiresHumanPermit(t *testing.T) {
 	if _, err := runner.ExecPod(ctx, req); err == nil {
 		t.Fatal("reviewed diagnostic executed without consent")
 	}
-	if *count != 0 {
-		t.Fatal("remote execution started before consent")
+	// 批准前只允许服务端受控的 readlink 只读探针，诊断 argv 不得执行。
+	if diagnosticCalls != 0 {
+		t.Fatal("diagnostic execution started before consent")
 	}
 	ctx, err = runner.ApprovePodExec(ctx)
 	if err != nil {
@@ -298,5 +331,118 @@ func TestReviewedPodExecStillRequiresHumanPermit(t *testing.T) {
 	}
 	if _, err := runner.ExecPod(ctx, req); err != nil {
 		t.Fatal(err)
+	}
+	if diagnosticCalls != 1 {
+		t.Fatalf("diagnostic calls=%d", diagnosticCalls)
+	}
+}
+
+type podExitError int
+
+func (e podExitError) Error() string   { return fmt.Sprintf("command terminated with exit code %d", int(e)) }
+func (e podExitError) String() string  { return e.Error() }
+func (e podExitError) Exited() bool    { return true }
+func (e podExitError) ExitStatus() int { return int(e) }
+
+func TestPodExecHostPathGrading(t *testing.T) {
+	for _, tc := range []struct {
+		kind, hostPath string
+		deny           bool
+	}{
+		{"localtime", "/etc/localtime", false},
+		{"etc-root", "/etc", true},
+		{"docker-sock", "/var/run/docker.sock", true},
+		{"kubelet", "/var/lib/kubelet/pods", true},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			r, cs, req, count := execFixture(t)
+			req.Argv = []string{"ls", "/app"}
+			p, _ := cs.CoreV1().Pods("team").Get(context.Background(), "api", metav1.GetOptions{})
+			p.Spec.Volumes = []corev1.Volume{{Name: "hp", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: tc.hostPath}}}}
+			p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "hp", MountPath: "/mnt/host", ReadOnly: true}}
+			_, _ = cs.CoreV1().Pods("team").Update(context.Background(), p, metav1.UpdateOptions{})
+			ctx, e := r.PreparePodExec(context.Background(), req, "u", "s")
+			if tc.deny {
+				if e == nil || !strings.Contains(e.Error(), "hostPath") {
+					t.Fatalf("sensitive hostPath admitted: %v", e)
+				}
+				if *count != 0 {
+					t.Fatal("preapproval remote call")
+				}
+				return
+			}
+			if e != nil {
+				t.Fatal(e)
+			}
+			if !r.PodExecRequiresApproval(ctx) {
+				t.Fatal("non-sensitive hostPath must enter approval with disclosure")
+			}
+			disclosed := false
+			for _, n := range r.PodExecProofNotes(ctx) {
+				if strings.Contains(n, tc.hostPath) {
+					disclosed = true
+				}
+			}
+			if !disclosed {
+				t.Fatalf("hostPath mount not disclosed: %v", r.PodExecProofNotes(ctx))
+			}
+			if _, e := r.ExecPod(ctx, req); e == nil {
+				t.Fatal("hostPath diagnostic executed without consent")
+			}
+			ctx, e = r.ApprovePodExec(ctx)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if _, e := r.ExecPod(ctx, req); e != nil {
+				t.Fatalf("approved hostPath diagnostic failed: %v", e)
+			}
+		})
+	}
+}
+
+func TestPodExecMissingCommandIsNeutralBoundary(t *testing.T) {
+	for _, code := range []int{126, 127} {
+		r, _, req, _ := execFixture(t)
+		req.Argv = []string{"ss", "-lnt"}
+		ctx, e := r.PreparePodExec(context.Background(), req, "u", "s")
+		if e != nil {
+			t.Fatal(e)
+		}
+		r.podStream = func(_ context.Context, _ cmdplan.PodExecRequest, _ []string, _, errOut io.Writer) error {
+			_, _ = io.WriteString(errOut, "executable file not found")
+			return podExitError(code)
+		}
+		res, e := r.ExecPod(ctx, req)
+		if e == nil || !strings.Contains(e.Error(), "EXEC_COMMAND_MISSING") || !strings.HasPrefix(e.Error(), "UNSUPPORTED") {
+			t.Fatalf("exit %d must be a neutral capability boundary: %v", code, e)
+		}
+		if res.ExitCode != code {
+			t.Fatalf("exit code lost: %d", res.ExitCode)
+		}
+	}
+}
+
+func TestPodExecAutoApproveDisabled(t *testing.T) {
+	r, _, req, _ := execFixture(t)
+	r.execPod.AutoApproveDisabled = []string{"id"}
+	if r.PodExecAutoApproved(req) {
+		t.Fatal("auto-approve disable list ignored")
+	}
+	ctx, e := r.PreparePodExec(context.Background(), req, "u", "s")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !r.PodExecRequiresApproval(ctx) {
+		t.Fatal("disabled auto-approve must require human approval")
+	}
+	if _, e := r.ExecPod(ctx, req); e == nil {
+		t.Fatal("auto-disabled program executed without consent")
+	}
+	ctx, e = r.ApprovePodExec(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := r.ExecPod(ctx, req); e != nil {
+		t.Fatal(e)
 	}
 }

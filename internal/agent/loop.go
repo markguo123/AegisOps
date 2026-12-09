@@ -80,6 +80,7 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 	if mode != "shim" {
 		mode = "native" // auto 起始按 native，不支持时降级 shim
 	}
+	a.unavailableTools = a.Tools.Unavailable(ctx)
 	msgs := []llm.Message{{Role: "system", Content: a.systemPromptFor(mode)}}
 	history, podContext := a.podHistory(ctx, a.Session.Messages)
 	history = a.filterSecretComparisonHistory(ctx, history)
@@ -120,7 +121,7 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 		if finalPass {
 			req.JSONMode = false
 		} else if mode == "native" {
-			req.Tools = a.Tools.SchemasFor(a.AccessScope)
+			req.Tools = a.Tools.SchemasForContext(ctx, a.AccessScope)
 		} else {
 			req.JSONMode = true
 		}
@@ -906,13 +907,16 @@ func (a *Agent) matchedGrant(t tools.Tool, args json.RawMessage) *approval.Grant
 // approvalDecisionDetail 先走统一 ApprovalPolicy，再叠加 Phase D 的
 // Authorization Grant 命中判断：仅当策略要求审批且会话中有匹配授权时
 // 才降级为 auto。Shell / HIGH / CRITICAL 永不匹配授权。
-func (a *Agent) approvalDecisionDetail(t tools.Tool, args json.RawMessage) approvalDetail {
+func (a *Agent) approvalDecisionDetail(ctx context.Context, t tools.Tool, args json.RawMessage) approvalDetail {
 	in := approval.Input{ReadOnly: t.IsReadOnly(args), Risk: t.Risk(args)}
 	if a.toolHasShell(t, args) {
 		in.Shell = true
 	}
 	if mandatory, ok := t.(tools.MandatoryHumanApproval); ok {
 		in.RequireHuman = mandatory.RequiresHumanApproval(args)
+	}
+	if prepared, ok := t.(tools.PreparedHumanApproval); ok && prepared.RequiresHumanApprovalPrepared(ctx, args) {
+		in.RequireHuman = true
 	}
 	// 敏感读取的显式配置授权（agent.secret.read_approval=auto）：仍然是敏感读取，
 	// 只是不需要逐次真人审批；它单独走 DecisionSensitiveAuto，不混进普通只读。
@@ -946,8 +950,8 @@ func (a *Agent) approvalDecisionDetail(t tools.Tool, args json.RawMessage) appro
 }
 
 // approvalDecision 保留旧签名供批量审批复用；内部已叠加授权匹配。
-func (a *Agent) approvalDecision(t tools.Tool, args json.RawMessage) approval.Decision {
-	return a.approvalDecisionDetail(t, args).decision
+func (a *Agent) approvalDecision(ctx context.Context, t tools.Tool, args json.RawMessage) approval.Decision {
+	return a.approvalDecisionDetail(ctx, t, args).decision
 }
 
 func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approved, declined map[string]bool, interactionID string) {
@@ -965,7 +969,7 @@ func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approve
 	var pendingWrites []pending
 	for _, call := range calls {
 		t, ok := a.Tools.Lookup(call.Name)
-		if !ok || a.approvalDecision(t, call.Arguments) != approval.DecisionRequireApproval {
+		if !ok || a.approvalDecision(ctx, t, call.Arguments) != approval.DecisionRequireApproval {
 			continue
 		}
 		if checker, ok := t.(tools.ClusterAccessChecker); ok && !t.IsReadOnly(call.Arguments) {
@@ -1088,6 +1092,15 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 	if !ok {
 		return tools.ResultError("unknown tool: " + call.Name)
 	}
+	if provider, ok := t.(tools.AvailabilityProvider); ok {
+		if av := provider.Availability(ctx); av.State != tools.AvailabilityEnabled {
+			return tools.ResultErrorWithCode(tools.ErrorToolUnavailable,
+				fmt.Sprintf("TOOL_UNAVAILABLE: %s 当前不可用（%s）：%s。补救：%s", call.Name, av.State, av.Reason, av.Remedy))
+		}
+	}
+	// 参数宽容 coercion（V4 P1 §3.5）：先按 schema 类型收敛 LLM 参数再校验，
+	// 而不是把 "15" 这类可无损转换的写法直接判 INVALID_ARGUMENT。
+	call.Arguments = coerceToolArguments(t.InputSchema(), call.Arguments)
 	if validator, ok := t.(tools.ArgumentValidator); ok {
 		if err := validator.ValidateArguments(call.Arguments); err != nil {
 			return tools.ResultErrorWithCode(tools.ErrorInvalidArgument, err.Error())
@@ -1151,7 +1164,7 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 		clusterAccessChecked = true
 	}
 
-	detail := a.approvalDecisionDetail(t, call.Arguments)
+	detail := a.approvalDecisionDetail(ctx, t, call.Arguments)
 	decision := detail.decision
 	mode := approval.ModeStrict
 	if a.ApprovalPolicy != nil {
@@ -1192,6 +1205,9 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 		mandatoryHuman := secretRead || a.toolHasShell(t, call.Arguments)
 		if mandatory, ok := t.(tools.MandatoryHumanApproval); ok {
 			mandatoryHuman = mandatoryHuman || mandatory.RequiresHumanApproval(call.Arguments)
+		}
+		if prepared, ok := t.(tools.PreparedHumanApproval); ok && prepared.RequiresHumanApprovalPrepared(ctx, call.Arguments) {
+			mandatoryHuman = true
 		}
 		if a.Approver == nil {
 			return tools.ResultErrorWithCode(tools.ErrorPolicyDenied, "APPROVER_UNAVAILABLE: 此操作需要真人确认，当前没有可用的确认通道")
@@ -1339,7 +1355,14 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 		}
 	}
 	if preparer, ok := t.(tools.ExecutionContextPreparer); ok {
-		if mandatory, ok := t.(tools.MandatoryHumanApproval); ok && mandatory.RequiresHumanApproval(call.Arguments) && !humanConfirmed {
+		requiresHuman := false
+		if mandatory, ok := t.(tools.MandatoryHumanApproval); ok {
+			requiresHuman = mandatory.RequiresHumanApproval(call.Arguments)
+		}
+		if prepared, ok := t.(tools.PreparedHumanApproval); ok && prepared.RequiresHumanApprovalPrepared(execCtx, call.Arguments) {
+			requiresHuman = true
+		}
+		if requiresHuman && !humanConfirmed {
 			return tools.ResultErrorWithCode(tools.ErrorPolicyDenied, "APPROVER_UNAVAILABLE: current call requires explicit human confirmation")
 		}
 		var err error

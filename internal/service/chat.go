@@ -430,7 +430,7 @@ func chatWriteRunner(cfg *config.Config) (tools.WriteRunner, error) {
 		return nil, err
 	}
 	return executor.NewRunner(executor.Options{
-		ExecPod:    &executor.ExecPodOptions{Enabled: cfg.Agent.ExecPod.Enabled, TimeoutSeconds: cfg.Agent.ExecPod.TimeoutSeconds, MaxTimeoutSeconds: cfg.Agent.ExecPod.MaxTimeoutSeconds, MaxOutputBytes: cfg.Agent.ExecPod.MaxOutputBytes, MaxConcurrentPerInstance: cfg.Agent.ExecPod.MaxConcurrentPerInstance, MaxConcurrentPerUser: cfg.Agent.ExecPod.MaxConcurrentPerUser},
+		ExecPod:    &executor.ExecPodOptions{Enabled: cfg.Agent.ExecPod.Enabled, TimeoutSeconds: cfg.Agent.ExecPod.TimeoutSeconds, MaxTimeoutSeconds: cfg.Agent.ExecPod.MaxTimeoutSeconds, MaxOutputBytes: cfg.Agent.ExecPod.MaxOutputBytes, MaxConcurrentPerInstance: cfg.Agent.ExecPod.MaxConcurrentPerInstance, MaxConcurrentPerUser: cfg.Agent.ExecPod.MaxConcurrentPerUser, AutoApproveDisabled: cfg.Platform.Exec.AutoApproveDisabled},
 		KubectlBin: bin,
 		Kubeconfig: cfg.Kubernetes.Kubeconfig,
 		MaxBytes:   cfg.Agent.CmdMaxBytes,

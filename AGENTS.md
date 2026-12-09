@@ -14,8 +14,12 @@
 > shell 通道，与业务 Pod 内执行无关。模型风险说明仅辅助选择与审批。
 > Secret 专用同意规则继续生效。
 > 该段替代 2026-11-27 旧 exec 口径与更早的“所有 exec 每次真人审批”规定。
-> 实施状态（2026-12-09，V4 P0）：①③ 层与危险原语硬拒已生效；② 层「未知只读程序进审批」
-> 随 P1 落地，当前未知程序仍按 UNSUPPORTED 边界返回（命令未被执行，也未提交或排队审批）。
+> 实施状态（2026-12-09，V4 P1）：①②③ 三层均已生效。未知只读程序经服务端结构校验后
+> 进入逐次真人审批（不再按 UNSUPPORTED 拒绝）；证明先于审批（readlink 探针、隔离分级、
+> 路径校验在发起审批前完成），容器缺 readlink 降级审批并在卡片明示；非敏感 hostPath
+> 挂载进入审批并逐项披露，敏感 hostPath 与 hostNetwork/hostPID/hostIPC/privileged 硬拒；
+> 缺命令（exit 126/127）返回中性能力边界；支持 platform.exec.auto_approve_disabled
+> 按二进制停用自动批准。
 
 > **数据销毁类操作口径**
 > PVC/PV/namespace 等数据销毁类操作默认不授予 destroy 权限。命中即在意图识别阶段返回
