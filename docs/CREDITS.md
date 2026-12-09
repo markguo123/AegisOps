@@ -40,6 +40,16 @@
 - `internal/agent/coerce.go`（新增）：借鉴 coerce-then-validate；只做无损类型收敛、失败保留原值交既有校验，递归对象/数组处理为本项目实现。
 - 未复制上游 Python 源码；Go 实现与测试独立编写。完整 Apache-2.0 许可证见 `internal/agent/prompts/HOLMESGPT-LICENSE`。
 
+## HolmesGPT（V4 P3 指标与剩余护栏，2026-12-09）
+
+- 来源：HolmesGPT，Apache-2.0；本地基线提交 `0e55d511c`（与 P0/P1/P2 同一本地 checkout）。
+- 已研究（方案 §8.1 照搬清单 P3 行）：`holmes/core/usage_recorder.py:173-188`（RequestStatus 五态：success/approval_required/error/rate_limited/aborted）、`holmes/core/supabase_dal.py:1256-1274`（per-request prompt/completion/cached/reasoning/total tokens 与 finish_reason 落库）、`holmes/core/otel_tracing.py:141-230`（gen_ai.usage.input/output/total_tokens 属性、gen_ai.client.operation.duration 与 gen_ai.client.token.usage 指标、tool.call.duration/errors 口径）。
+- `internal/llm/types.go`、`internal/llm/client.go`、`internal/llm/stream.go`：照搬 RequestStatus 五态枚举与 token 分项口径（prompt_tokens_details.cached_tokens / completion_tokens_details.reasoning_tokens）；Go 类型、错误分类（429→rate_limited、context 取消→aborted）与流式解析为本项目实现。
+- `internal/agent/tracing.go`（新增）：照搬 OTel GenAI 语义约定属性名与指标名；只用 OTel API（未装配 Provider 时 no-op），span 名即工具名、input/output 脱敏、return_code/error 属性按方案 D8 落地。上游 SDK/导出器/httpx 采样器不移植。
+- `internal/store/migrate.go`（V18）、`internal/store/agentsession.go`、`internal/session/turn.go`：借鉴 per-request 用量落库思路，按本项目 turns 表追加 cached/reasoning tokens、失败分类计数、审批次数与等待、配置快照、截断与同参重试计数；finish_reason 已在 P0 落库。
+- `internal/service/chat_metrics.go`、`internal/server/chat_metrics.go`、`web/src/views/metrics/MetricsView.vue`（均新增）：生产指标看板（零交付率/boundary 占比/平均工具调用数/同义重试率/审批等待/截断率/用户「继续」占比）为本项目按方案 D8 实现，上游无对应页面。
+- `internal/tools/write.go` 销毁类 UID 前后校验：方案 §3.7(6) 自有护栏，复用既有 GetObjectStatus 读取面；非上游移植。
+- 未复制上游 Python 源码；Go/TS 实现与测试独立编写。完整 Apache-2.0 许可证见 `internal/agent/prompts/HOLMESGPT-LICENSE`。
 ## HolmesGPT（V4 P2 扁平提示词、Skill 目录与强制 verify，2026-12-09）
 
 - 来源：HolmesGPT，Apache-2.0；本地基线提交 `0e55d511c`（与 P0/P1 同一本地 checkout）。

@@ -14,7 +14,7 @@ import (
 
 // schemaVersion 是统一的逻辑 schema 版本。SQLite/MySQL 共用该版本号，
 // migrations 按版本逐个应用（P0.3/P1.12/P1.3）。只允许追加，禁止回跳。
-const schemaVersion = 17
+const schemaVersion = 18
 
 // migration 是一条单向升级步骤，通过 dialect 适配两个驱动。
 type migration struct {
@@ -74,6 +74,27 @@ var migrations = []migration{
 	{version: 15, name: "report retention lifecycle", up: migrateV15},
 	{version: 16, name: "retention policy confirmation and memory indexes", up: migrateV16},
 	{version: 17, name: "turn delivery contract and budget observability", up: migrateV17},
+	{version: 18, name: "turn token details, failure counts, approval wait and config snapshot", up: migrateV18},
+}
+
+// migrateV18 给 turns 补 token 分项与生产指标观测列（V4 P3 D8）。
+// 旧行留零值/空串：历史回合没有这些事实，不回填猜测值。
+func migrateV18(ctx context.Context, tx *sql.Tx, d dialect) error {
+	for _, c := range []column{
+		{name: "cached_tokens", kind: colInt, def: "0"},
+		{name: "reasoning_tokens", kind: colInt, def: "0"},
+		{name: "failure_counts", kind: colText, def: "''"},
+		{name: "approvals", kind: colInt, def: "0"},
+		{name: "approval_wait_ms", kind: colInt, def: "0"},
+		{name: "config_snapshot", kind: colText, def: "''"},
+		{name: "truncated_tools", kind: colInt, def: "0"},
+		{name: "synonym_retries", kind: colInt, def: "0"},
+	} {
+		if _, err := tx.ExecContext(ctx, d.addColumn("turns", c)); err != nil && !d.isDuplicateColumnErr(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // migrateV17 给 turns 补回合交付契约与预算可观测列（V4 P0 / D1、D8）。

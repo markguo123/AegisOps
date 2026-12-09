@@ -69,7 +69,23 @@ function turnLines(turns: ChatTurn[]): string[] {
     if (turn.tool_calls !== undefined) lines.push(`- 工具调用数：${turn.tool_calls}`)
     const usage = turn.usage
     if (usage) {
-      lines.push(`- Token：输入 ${usage.prompt_tokens} / 输出 ${usage.completion_tokens} / 合计 ${usage.total_tokens}`)
+      let tokenLine = `- Token：输入 ${usage.prompt_tokens} / 输出 ${usage.completion_tokens} / 合计 ${usage.total_tokens}`
+      if (usage.cached_tokens) tokenLine += ` / 缓存命中 ${usage.cached_tokens}`
+      if (usage.reasoning_tokens) tokenLine += ` / 思考 ${usage.reasoning_tokens}`
+      lines.push(tokenLine)
+    }
+    if (turn.failure_counts && Object.keys(turn.failure_counts).length) {
+      const parts = Object.entries(turn.failure_counts).map(([code, n]) => `${code}×${n}`)
+      lines.push(`- 失败分类计数：${parts.join(' / ')}`)
+    }
+    if (turn.approvals) {
+      const wait = turn.approval_wait_ms !== undefined ? `，累计等待 ${(turn.approval_wait_ms / 1000).toFixed(1)}s` : ''
+      lines.push(`- 真人审批：${turn.approvals} 次${wait}`)
+    }
+    if (turn.truncated_tools) lines.push(`- 被截断的工具结果：${turn.truncated_tools}`)
+    if (turn.synonym_retries) lines.push(`- 被拦截的同参重试：${turn.synonym_retries}`)
+    if (turn.config_snapshot) {
+      lines.push(`- 配置快照：${turn.config_snapshot.replace(/[\r\n]/g, ' ')}`)
     }
     const budget = turn.context_budget
     if (budget && !budget.unavailable) {

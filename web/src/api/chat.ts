@@ -12,6 +12,8 @@ export interface ChatTokenUsage {
   prompt_tokens: number
   completion_tokens: number
   total_tokens: number
+  cached_tokens?: number
+  reasoning_tokens?: number
 }
 
 export interface ChatPart {
@@ -201,6 +203,13 @@ export interface ChatTurn {
   finish_reason?: string
   terminal_reason?: string
   tool_calls?: number
+  /** V4 P3 D8：失败分类计数、审批次数/等待、配置快照与截断/同参重试计数。 */
+  failure_counts?: Record<string, number>
+  approvals?: number
+  approval_wait_ms?: number
+  config_snapshot?: string
+  truncated_tools?: number
+  synonym_retries?: number
   started_at?: string
   finished_at?: string
   revision: number

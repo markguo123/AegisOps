@@ -51,10 +51,13 @@ const (
 )
 
 // TokenUsage 是单轮 token 用量（与 llm.TokenUsage 同构，避免本包反向依赖 llm）。
+// CachedTokens/ReasoningTokens 是网关返回的分项（V4 P3 D8），缺失时为 0。
 type TokenUsage struct {
 	PromptTokens     int `json:"promptTokens"`
 	CompletionTokens int `json:"completionTokens"`
 	TotalTokens      int `json:"totalTokens"`
+	CachedTokens     int `json:"cachedTokens,omitempty"`
+	ReasoningTokens  int `json:"reasoningTokens,omitempty"`
 }
 
 // Add 累加两次 token 用量（会话级统计由各轮累加得到）。
@@ -63,6 +66,8 @@ func (u TokenUsage) Add(o TokenUsage) TokenUsage {
 		PromptTokens:     u.PromptTokens + o.PromptTokens,
 		CompletionTokens: u.CompletionTokens + o.CompletionTokens,
 		TotalTokens:      u.TotalTokens + o.TotalTokens,
+		CachedTokens:     u.CachedTokens + o.CachedTokens,
+		ReasoningTokens:  u.ReasoningTokens + o.ReasoningTokens,
 	}
 }
 
@@ -97,6 +102,16 @@ type Turn struct {
 	TerminalReason string     `json:"terminalReason,omitempty"`
 	ToolCalls      int        `json:"toolCalls,omitempty"`
 	Budget         TurnBudget `json:"budget,omitempty"`
+	// FailureCounts 按稳定错误码统计本轮失败的工具调用（V4 P3 D8 导出）。
+	FailureCounts map[string]int `json:"failureCounts,omitempty"`
+	// Approvals/ApprovalWaitMs 是本轮发起的真人审批次数与累计等待毫秒。
+	Approvals      int   `json:"approvals,omitempty"`
+	ApprovalWaitMs int64 `json:"approvalWaitMs,omitempty"`
+	// ConfigSnapshot 是本轮生效的平台配置快照（JSON，脱敏后落库，D8 导出）。
+	ConfigSnapshot string `json:"configSnapshot,omitempty"`
+	// TruncatedTools/SynonymRetries 是本轮被截断的工具结果数与被拦截的同参重试数（生产指标）。
+	TruncatedTools int `json:"truncatedTools,omitempty"`
+	SynonymRetries int `json:"synonymRetries,omitempty"`
 
 	StartedAt  time.Time  `json:"startedAt,omitempty"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`

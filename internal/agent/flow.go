@@ -88,6 +88,8 @@ func (a *Agent) flowTurnStatus(ctx context.Context, status sse.TurnStatus, reaso
 			PromptTokens:     a.turn.Token.PromptTokens,
 			CompletionTokens: a.turn.Token.CompletionTokens,
 			TotalTokens:      a.turn.Token.TotalTokens,
+			CachedTokens:     a.turn.Token.CachedTokens,
+			ReasoningTokens:  a.turn.Token.ReasoningTokens,
 		},
 	}
 	a.flowEmit(ctx, sse.NewEvent(a.turn.SessionID, a.turn.ID, sse.EventTurnStatus, data))
@@ -285,6 +287,8 @@ func (a *Agent) flowUsage(ctx context.Context) {
 			PromptTokens:     a.turn.Token.PromptTokens,
 			CompletionTokens: a.turn.Token.CompletionTokens,
 			TotalTokens:      a.turn.Token.TotalTokens,
+			CachedTokens:     a.turn.Token.CachedTokens,
+			ReasoningTokens:  a.turn.Token.ReasoningTokens,
 		},
 	}))
 }

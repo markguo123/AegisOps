@@ -111,5 +111,7 @@ func toSessionUsage(u llm.TokenUsage) session.TokenUsage {
 		PromptTokens:     u.PromptTokens,
 		CompletionTokens: u.CompletionTokens,
 		TotalTokens:      u.TotalTokens,
+		CachedTokens:     u.CachedTokens,
+		ReasoningTokens:  u.ReasoningTokens,
 	}
 }

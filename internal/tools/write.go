@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/k8s-ai/k8s-ai/internal/approval"
+	"github.com/k8s-ai/k8s-ai/internal/authz"
 	"github.com/k8s-ai/k8s-ai/internal/cmdplan"
 	"github.com/k8s-ai/k8s-ai/internal/executor"
 	"github.com/k8s-ai/k8s-ai/internal/model"
@@ -196,6 +197,9 @@ func (t *kubectlTool) Execute(ctx context.Context, input json.RawMessage) (ToolR
 	if err != nil {
 		return ResultError(err.Error()), nil
 	}
+	// 数据销毁类最小 UID 校验（V4 P3 §3.7(6)）：delete 前后各读一次目标 UID，
+	// 变化事实必须进入结果与答案，不允许静默省略。
+	uidBefore, uidRef, uidReadable := t.destroyUIDBefore(ctx, args["command"])
 	res, err := t.runner.RunKubectl(ctx, args["command"])
 	if err != nil {
 		msg := err.Error()
@@ -225,10 +229,104 @@ func (t *kubectlTool) Execute(ctx context.Context, input json.RawMessage) (ToolR
 			res.SymptomStatus = "unverified"
 		}
 	}
+	text := extractKubectlSummary(res)
+	if uidReadable {
+		check := t.destroyUIDAfter(ctx, uidRef, uidBefore, res)
+		if res.Verification == nil {
+			res.Verification = map[string]any{}
+		}
+		res.Verification["uid_check"] = check
+		text += "\n" + uidCheckDisclosure(check)
+	}
 	return ToolResult{
-		Text: extractKubectlSummary(res),
+		Text: text,
 		Data: res,
 	}, nil
+}
+
+// destroyUIDBefore 在数据销毁类 delete 执行前读取目标 UID（best-effort）。
+// 返回 before UID、对象引用与是否启用校验；非销毁命令或读取器不可用时不启用。
+func (t *kubectlTool) destroyUIDBefore(ctx context.Context, command string) (string, executor.ObjectRef, bool) {
+	target := approval.ParseCommandTarget(command)
+	if target.Operation != "delete" || target.Name == "" || !isDestroyKind(target.Kind) {
+		return "", executor.ObjectRef{}, false
+	}
+	reader, ok := t.runner.(interface {
+		GetObjectStatus(context.Context, executor.ObjectRef) (executor.ObjectStatus, error)
+	})
+	if !ok {
+		return "", executor.ObjectRef{}, false
+	}
+	group, resource, ok := kubectlResourceForKind(target.Kind)
+	if !ok {
+		return "", executor.ObjectRef{}, false
+	}
+	ref, ok := versionedObjectRef(authz.Target{
+		Resource: group + "/" + resource, Namespace: target.Namespace,
+		Name: target.Name, ClusterScoped: clusterKinds[strings.ToLower(target.Kind)],
+	})
+	if !ok {
+		return "", executor.ObjectRef{}, false
+	}
+	state, err := reader.GetObjectStatus(ctx, ref)
+	if err != nil || !state.Found {
+		return "", ref, true
+	}
+	return state.UID, ref, true
+}
+
+// destroyUIDAfter 执行后回读目标并生成 UID 校验事实。
+func (t *kubectlTool) destroyUIDAfter(ctx context.Context, ref executor.ObjectRef, before string, res executor.Result) map[string]any {
+	check := map[string]any{"uid_before": before, "executed": res.ExitCode == 0 && !res.TimedOut && !res.StreamTimeout}
+	if !check["executed"].(bool) {
+		check["status"] = "not_executed"
+		return check
+	}
+	reader, ok := t.runner.(interface {
+		GetObjectStatus(context.Context, executor.ObjectRef) (executor.ObjectStatus, error)
+	})
+	if !ok {
+		check["status"] = "unreadable"
+		return check
+	}
+	state, err := reader.GetObjectStatus(ctx, ref)
+	if err != nil {
+		check["status"] = "unreadable"
+		return check
+	}
+	check["uid_after"] = state.UID
+	check["found_after"] = state.Found
+	switch {
+	case before == "":
+		check["status"] = "before_missing"
+	case !state.Found:
+		check["status"] = "destroyed"
+	case state.UID != before:
+		check["status"] = "recreated"
+	default:
+		check["status"] = "unchanged"
+	}
+	return check
+}
+
+// uidCheckDisclosure 把 UID 校验事实渲染为必须进入答案的中文披露。
+func uidCheckDisclosure(check map[string]any) string {
+	before, _ := check["uid_before"].(string)
+	after, _ := check["uid_after"].(string)
+	switch check["status"] {
+	case "destroyed":
+		return fmt.Sprintf("UID 校验（必须写入答案）：删除前 UID=%s，删除后对象已不存在，销毁已生效。", before)
+	case "recreated":
+		return fmt.Sprintf("UID 校验（必须写入答案）：删除前 UID=%s，删除后同名对象 UID=%s——对象已被重建（如控制器重建），不是原实例，必须单独披露。", before, after)
+	case "unchanged":
+		return fmt.Sprintf("UID 校验（必须写入答案）：删除前后 UID 均为 %s，对象仍然存在，删除未生效或仍在终止中，必须如实告知用户。", before)
+	case "before_missing":
+		return "UID 校验（必须写入答案）：删除前目标已不存在或不可读，无法证明本次删除销毁了数据，必须标注为未取证。"
+	case "not_executed":
+		return "UID 校验（必须写入答案）：命令未成功执行，未发生销毁。"
+	default:
+		return "UID 校验（必须写入答案）：删除后状态回读失败，销毁是否生效未取证，必须标注为待验证。"
+	}
 }
 
 // isKubectlMissingError 检测 executor 返回的错误是否为"kubectl 二进制不存在"。

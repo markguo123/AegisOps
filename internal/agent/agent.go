@@ -83,6 +83,8 @@ type Options struct {
 	// SkillCatalog 是本轮 Skill 目录（一行摘要，V4 P2），由 service 层从实时
 	// registry 渲染；正文由模型经 fetch_skill 按需取回。
 	SkillCatalog  string
+	// ConfigSnapshot 是本轮生效平台配置的脱敏 JSON 快照（V4 P3 D8），随 Turn 落库。
+	ConfigSnapshot string
 	SuggestMemory bool
 	RecallMemory  func(context.Context) (string, []string)
 	// ApprovalPolicy 是统一的写操作审批决策；nil 时采用 strict + 要求审批（等价 v1）。
@@ -133,6 +135,7 @@ type Agent struct {
 	AccessScope        *tools.AccessScope
 	SkillContext       string
 	SkillCatalog       string
+	ConfigSnapshot     string
 	suggestMemory      bool
 	recallMemory       func(context.Context) (string, []string)
 	// unavailableTools 是本回合求值出的不可用工具目录（V4 P1 §3.2）：
@@ -189,6 +192,7 @@ func New(opts Options) *Agent {
 		AccessScope:     opts.AccessScope,
 		SkillContext:    opts.SkillContext,
 		SkillCatalog:    opts.SkillCatalog,
+		ConfigSnapshot:  opts.ConfigSnapshot,
 		suggestMemory:   opts.SuggestMemory,
 		recallMemory:    opts.RecallMemory,
 		MaxIterations:   opts.MaxIterations,

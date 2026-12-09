@@ -326,6 +326,12 @@ func parseChatResponse(resp *http.Response) (*ChatResponse, error) {
 			PromptTokens     int `json:"prompt_tokens"`
 			CompletionTokens int `json:"completion_tokens"`
 			TotalTokens      int `json:"total_tokens"`
+			PromptTokensDetails struct {
+				CachedTokens int `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
+			CompletionTokensDetails struct {
+				ReasoningTokens int `json:"reasoning_tokens"`
+			} `json:"completion_tokens_details"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -345,6 +351,8 @@ func parseChatResponse(resp *http.Response) (*ChatResponse, error) {
 			PromptTokens:     out.Usage.PromptTokens,
 			CompletionTokens: out.Usage.CompletionTokens,
 			TotalTokens:      out.Usage.TotalTokens,
+			CachedTokens:     out.Usage.PromptTokensDetails.CachedTokens,
+			ReasoningTokens:  out.Usage.CompletionTokensDetails.ReasoningTokens,
 		},
 	}, nil
 }
