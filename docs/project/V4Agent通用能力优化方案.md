@@ -303,7 +303,7 @@ change/create 执行后强制回读目标状态；就绪 ≠ 全程无中断。�
 - 逐请求落库：prompt / completion / cached / reasoning tokens + finish_reason（`stop/length/tool_calls/content_filter`）。
 - OTel：`gen_ai.usage.input/output/total_tokens`、`gen_ai.client.operation.duration`、工具级 `tool.call.duration` 与 `tool.call.errors`；每工具 span 以工具名命名，input=params / output=data / error / return_code。
 - 导出补：回合终态、finish_reason、工具调用数、失败分类计数、预算用量与上限、审批次数与耗时、配置快照。
-- 生产指标：零交付率、boundary 占比、平均工具调用数、同义重试率、审批等待耗时、截断率、用户「继续」占比。
+- 生产指标看板（零交付率、boundary 占比、平均工具调用数、同义重试率、审批等待耗时、截断率、用户「继续」占比）已于 2026-12-09 移除：口径属研发诊断，与 V5 运营事实源冲突；turns 观测列继续落库，运营看板待 V5 单独评估。
 
 ---
 
@@ -356,7 +356,7 @@ change/create 执行后强制回读目标状态；就绪 ≠ 全程无中断。�
 
 ### P3 指标与剩余护栏
 
-OTel 属性对齐、生产指标看板、配置快照、数据销毁类 UID 变化最小校验。
+OTel 属性对齐、配置快照、数据销毁类 UID 变化最小校验（生产指标看板已移除，见 §3.8）。
 
 ---
 

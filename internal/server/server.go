@@ -69,8 +69,6 @@ type Server struct {
 	auditlog auditWriter
 	// auditQuery 是审计只读查询面（P4.7），nil 时审计端点返回 501。
 	auditQuery auditQueryService
-	// chatMetrics 是生产指标聚合面（V4 P3 D8），nil 时端点返回 501。
-	chatMetrics chatMetricsService
 	// clusterSvc 是集群管理应用服务（P3.1-P3.3），nil 时集群端点返回 501。
 	clusterSvc clusterService
 	// skillsSvc 是 Skill 平台应用服务（P3.5），nil 时 Skill 端点返回 501。
@@ -250,7 +248,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/skills/import-procedural", s.handleImportProceduralDocs)
 	mux.HandleFunc("POST /api/v1/skills/import-zip", s.handleImportProceduralZip)
 	mux.HandleFunc("PATCH /api/v1/skills/{name}/enabled", s.handlePatchSkillEnabled)
-	mux.HandleFunc("GET /api/v1/chat/metrics", s.handleChatMetrics)
 	mux.HandleFunc("GET /api/v1/audit/events", s.handleListAuditEvents)
 	mux.HandleFunc("GET /api/v1/audit/events/{id}", s.handleGetAuditEvent)
 	mux.HandleFunc("GET /api/v1/reports", s.handleListReports)

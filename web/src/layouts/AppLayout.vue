@@ -7,7 +7,6 @@ import {
   ArrowDown,
   ChatDotRound,
   Connection,
-  DataAnalysis,
   Document,
   Files,
   MagicStick,
@@ -52,7 +51,6 @@ const allMenuGroups = [
     // 审批决定作为审计事件在本页查询（方案 28 §1）。
     items: [
       { index: '/app/audit', title: '审计中心', icon: Document, permission: PERM.auditRead },
-      { index: '/app/metrics', title: '生产指标', icon: DataAnalysis, permission: '*' },
     ],
   },
   {

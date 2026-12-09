@@ -41,9 +41,8 @@
 > 实施状态（2026-12-09，V4 P3）：token 分项（cached/reasoning）与 RequestStatus 五态已随
 > LLM 审计落库；turns 表新增失败分类计数、审批次数与等待、配置快照、截断与同参重试计数
 > （schema V18），导出含全部 D8 字段。OTel GenAI 属性与 tool span 已接 API（未装配 Provider
-> 时 no-op）。数据销毁类 delete 前后 UID 校验已进工具结果与答案披露。生产指标看板
-> （/app/metrics，仅管理员）聚合零交付率、boundary 占比、平均工具调用数、同义重试率、
-> 审批等待、截断率与用户「继续」占比。
+> 时 no-op）。数据销毁类 delete 前后 UID 校验已进工具结果与答案披露。生产指标看板已移除
+> （口径属研发诊断，与 V5 运营事实源冲突）；turns 观测列继续落库，消费面待 V5 单独评估。
 
 > **场景知识与验证口径**
 > 不设意图树。系统提示词为扁平结构 + 数据驱动的 toolset 指令 + Skill 目录。
