@@ -190,7 +190,7 @@ describe('MessageTimeline（规范对象渲染）', () => {
     const list = items(
       { type: 'message', item_order: 1, message: message({ message_id: 'm0', purpose: 'commentary', parts: [{ part_id: 'pr', type: 'reasoning', text: '正在核对集群数量', last_index: 1 }] }) },
       { type: 'tool', item_order: 2, tool: tool({ tool_call_id: 'tc1', name: 'list_skills', summary: '已启用 Skill 2 个' }) },
-      { type: 'tool', item_order: 3, tool: tool({ tool_call_id: 'tc2', name: 'get_skill', params: '{"name":"集群诊断"}' }) },
+      { type: 'tool', item_order: 3, tool: tool({ tool_call_id: 'tc2', name: 'fetch_skill', params: '{"name":"集群诊断"}' }) },
       { type: 'tool', item_order: 4, tool: tool({ tool_call_id: 'tc3' }) },
       { type: 'message', item_order: 5, message: message({ message_id: 'm2' }) },
     )

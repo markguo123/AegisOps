@@ -44,6 +44,12 @@
 > 匹配，目录只注入一行摘要，正文由 fetch_skill 按需惰性取回，只注入不执行。
 > change/create 执行后必须 verify；验证顺序遵循「先被动观测、主动连通性测试只作
 > 最后手段」。影响面按四桶分类，未取证的实体不得列入受影响。
+> 实施状态（2026-12-09，V4 P2）：已生效。意图树已移除，提示词为扁平结构
+> （internal/agent/prompt.go，借鉴 HolmesGPT generic_ask.jinja2）；toolset 指令
+> 数据驱动（internal/tools/toolsets.go）；内置 6 篇 procedural SKILL.md 随二进制
+> embed，目录一行摘要 + fetch_skill 惰性取回；写成功后未回读时 Agent 循环强制
+> 一轮回读（internal/agent/verify.go，每轮至多一次，收口轮不拦截）。预批准诊断
+> 镜像与 SSRF 汇点防御依赖 V5 Sandbox，本期未实现。
 
 > **证据完整性口径**
 > 模型推断不得表述为已验证事实；未实测结论必须标注「推断 / 待验证」。

@@ -117,14 +117,15 @@ type skillHit struct {
 	mode string // auto（自动意图检索）| explicit（@ 显式指定）
 }
 
-// buildSkillContext 装配本轮 procedural Skill 上下文（P3.8.4）：
+// buildSkillContext 装配本轮 procedural Skill 上下文（P3.8.4 / V4 P2）：
 //   - explicit 非空时逐个精确解析（skills.FindByName），任一名字不存在或未启用
-//     则整批拒绝返回错误，不做静默降级；
-//   - explicit 为空时走 MatchIntent 自动意图检索。
+//     则整批拒绝返回错误，不做静默降级；显式指定的正文直接注入（用户点名预载）。
+//   - explicit 为空时走 MatchIntent 自动意图检索，但只注入一行命中提示：
+//     正文由模型经 fetch_skill 按需惰性取回（V4 P2 §3.5，借鉴 HolmesGPT
+//     skill_loader/skills_fetcher 的目录+惰性取回机制）。
 //
-// 命中条目的 SKILL.md 正文拼接成不可信方法论附录注入 Agent system prompt，
-// 同时记录 hit_count/last_hit 与 SKILL_RUN(retrieve) 审计（hit=auto/explicit）。
-// 未装配 Skill 平台时返回空串：内置 registry 全部是 structured，不会命中。
+// 两种模式都记录 hit_count/last_hit 与 SKILL_RUN(retrieve) 审计（hit=auto/explicit）。
+// 未装配 Skill 平台时返回空串：内置 structured registry 不会命中意图。
 func (s *chatService) buildSkillContext(ctx context.Context, sess *session.Session, scope *runScope, reg skills.Registry, query string, explicit []string) (string, []skillHit, error) {
 	var selected []skills.Skill
 	mode := "auto"
@@ -156,7 +157,11 @@ func (s *chatService) buildSkillContext(ctx context.Context, sess *session.Sessi
 		return "", nil, nil
 	}
 	var sb strings.Builder
-	sb.WriteString(skillContextHeader)
+	if mode == "explicit" {
+		sb.WriteString(skillContextHeader)
+	} else {
+		sb.WriteString("## 本轮可能相关的 Skill（自动匹配）\n以下 Skill 与本轮问题可能相关；明确匹配时用 fetch_skill 取回正文并按其方法论排查：")
+	}
 	sb.WriteString("\n\n")
 	hits := make([]skillHit, 0, len(selected))
 	for _, sk := range selected {
@@ -165,13 +170,21 @@ func (s *chatService) buildSkillContext(ctx context.Context, sess *session.Sessi
 				slog.Warn("chat: Skill 意图命中记录失败", "skill", sk.Name, "error", err)
 			}
 		}
-		sb.WriteString("### ")
-		sb.WriteString(sk.Name)
-		sb.WriteString("\n")
-		sb.WriteString(sk.Description)
-		sb.WriteString("\n\n")
-		sb.WriteString(sk.Body)
-		sb.WriteString("\n\n")
+		if mode == "explicit" {
+			sb.WriteString("### ")
+			sb.WriteString(sk.Name)
+			sb.WriteString("\n")
+			sb.WriteString(sk.Description)
+			sb.WriteString("\n\n")
+			sb.WriteString(sk.Body)
+			sb.WriteString("\n\n")
+		} else {
+			sb.WriteString("* ")
+			sb.WriteString(sk.Name)
+			sb.WriteString(" | description: ")
+			sb.WriteString(sk.Description)
+			sb.WriteString("\n")
+		}
 		s.recordSkillRetrieve(ctx, sess, scope, sk.Name, mode)
 		hits = append(hits, skillHit{name: sk.Name, mode: mode})
 	}

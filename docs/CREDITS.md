@@ -40,6 +40,18 @@
 - `internal/agent/coerce.go`（新增）：借鉴 coerce-then-validate；只做无损类型收敛、失败保留原值交既有校验，递归对象/数组处理为本项目实现。
 - 未复制上游 Python 源码；Go 实现与测试独立编写。完整 Apache-2.0 许可证见 `internal/agent/prompts/HOLMESGPT-LICENSE`。
 
+## HolmesGPT（V4 P2 扁平提示词、Skill 目录与强制 verify，2026-12-09）
+
+- 来源：HolmesGPT，Apache-2.0；本地基线提交 `0e55d511c`（与 P0/P1 同一本地 checkout）。
+- 已研究（方案 §8.1 照搬清单 P2 行）：`holmes/plugins/skills/skill_loader.py:19,86-124,130-165`（`name | description: …` 目录行与来源优先级排序）、`holmes/plugins/toolsets/skills/skills_fetcher.py:65-70`（fetch_skill 名称、目录权威、按需惰性取回、每次调用实时解析）、`holmes/plugins/prompts/generic_ask.jinja2:42,54,56,63,65,69,77,112-119`（Skill Usage、五个为什么、影响面四桶、多集群感知、权限错误、风格指南）、`holmes/plugins/prompts/_toolsets_instructions.jinja2`（按启用 toolset 注入 llm_instructions 的数据驱动结构）、`holmes/plugins/toolsets/cilium.yaml:15-21`（被动观测优先、连通性测试只作最后手段）、`holmes/plugins/toolsets/inspektor_gadget.yaml:23`（快照工具即时、先用快照了解现状）、`holmes/plugins/prompts/_fetch_logs.jinja2` 与 `holmes/plugins/toolsets/kubernetes.yaml`（日志取用披露、current+previous 统一流、top 快照非时序）。
+- `internal/agent/prompt.go`：按 generic_ask.jinja2 的扁平结构重写基础提示词（中文适配 AegisOps 工具与安全口径），移除六层意图树；四桶影响面、reason/emitter 纪律、证据对冲、五个为什么、多集群换标禁令为翻译移植。AegisOps 身份、Secret/exec/创建/修复安全协议与回合交付契约为本项目既有实现，保留不变。
+- `internal/tools/toolsets.go`（新增）：借鉴 _toolsets_instructions.jinja2 的数据驱动渲染；toolset 划分、中文指令与按可见工具裁剪为本项目实现。cilium 六步被动观测顺序落入内置 `k8s-connectivity` Skill 正文（本平台无 Cilium 专用 toolset）。
+- `internal/tools/skills.go`：get_skill 更名 fetch_skill，借鉴 skills_fetcher 的目录权威与惰性取回语义；RenderSkillCatalog 借鉴 skill_loader 的目录行格式与来源优先级（本项目无 remote/personal 源，简化为 custom/third-party 先于 builtin）。
+- `internal/skills/registry.go` 与 `internal/skills/skills/k8s-*.md`（新增 6 篇）：embed 机制复用既有 ParseProceduralDocs；上游 builtin skills 目录为空，六篇内置方法论正文（CrashLoop/ImagePullBackOff/Pending/DNS/连通性/上传下载验证，各含 Verification Steps）按方案 §3.5 为本项目撰写，不宣称来自上游。
+- `internal/agent/verify.go`（新增）与 `internal/agent/loop.go` 强制回读轮：方案 §3.5(4) 的 change/create 后强制 verify 为本项目实现，上游无对应直接移植源。
+- 预批准诊断镜像与 SSRF/request_context 汇点防御（方案 §8.1 中 ssrf.py/connectivity_check.py 行）依赖 V5 Sandbox 执行后端，v4 无对应汇点，本期不实现、不建第二套执行生命周期。
+- 未复制上游 Python/Jinja2 源码；Go 实现与测试独立编写。完整 Apache-2.0 许可证见 `internal/agent/prompts/HOLMESGPT-LICENSE`。
+
 ## DeepSeek Harness 用户决策交互
 
 - 来源：https://github.com/deepseek-ai/deepseek-harness ，MIT，Copyright (c) 2026 DeepSeek。

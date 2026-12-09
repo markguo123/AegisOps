@@ -48,7 +48,7 @@ function skillNameOf(params: unknown): string {
 const icon = computed(() => {
   if (props.item.type !== 'tool') return DataAnalysis
   if (props.item.data.name === 'list_skills') return Search
-  if (props.item.data.name === 'get_skill') return Document
+  if (props.item.data.name === 'fetch_skill') return Document
   return Operation
 })
 
@@ -66,7 +66,7 @@ const summary = computed(() => {
   }
   if (props.item.type !== 'tool') return ''
   const data = props.item.data
-  if (data.name === 'get_skill') {
+  if (data.name === 'fetch_skill') {
     return skillNameOf(data.params) || data.summary || ''
   }
   if (data.summary) return data.summary

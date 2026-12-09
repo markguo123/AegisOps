@@ -80,6 +80,9 @@ type Options struct {
 	// SkillContext 是命中用户自定义 procedural Skill 的方法论附录（P3.8.4），
 	// 由 service 层意图检索后注入 system prompt，正文视为不可信文本只作文本参考。
 	SkillContext  string
+	// SkillCatalog 是本轮 Skill 目录（一行摘要，V4 P2），由 service 层从实时
+	// registry 渲染；正文由模型经 fetch_skill 按需取回。
+	SkillCatalog  string
 	SuggestMemory bool
 	RecallMemory  func(context.Context) (string, []string)
 	// ApprovalPolicy 是统一的写操作审批决策；nil 时采用 strict + 要求审批（等价 v1）。
@@ -129,6 +132,7 @@ type Agent struct {
 	TurnID             string
 	AccessScope        *tools.AccessScope
 	SkillContext       string
+	SkillCatalog       string
 	suggestMemory      bool
 	recallMemory       func(context.Context) (string, []string)
 	// unavailableTools 是本回合求值出的不可用工具目录（V4 P1 §3.2）：
@@ -184,6 +188,7 @@ func New(opts Options) *Agent {
 		TurnID:          opts.TurnID,
 		AccessScope:     opts.AccessScope,
 		SkillContext:    opts.SkillContext,
+		SkillCatalog:    opts.SkillCatalog,
 		suggestMemory:   opts.SuggestMemory,
 		recallMemory:    opts.RecallMemory,
 		MaxIterations:   opts.MaxIterations,

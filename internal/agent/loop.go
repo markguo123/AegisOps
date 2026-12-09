@@ -93,6 +93,10 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 	failedToolCalls := map[string]int{}
 	retryableFailures := map[string]bool{}
 	readonlyDone := map[string]bool{}
+	// V4 P2 §3.5(4)：change/create 后强制 verify。pendingVerify 记录本轮已成功
+	// 写入但尚未回读的目标；最终回答前仍有残留时强制一轮回读（每轮至多一次）。
+	pendingVerify := map[string]executor.VerificationTarget{}
+	verifyForced := false
 	compactionRequests := 8
 	if a.resultCache != nil {
 		a.resultCache.entries = map[string]resultEntry{}
@@ -267,6 +271,25 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 		}
 		// 无 tool_call 即终态：空 content 按 finish_reason 替换为面向用户固定文案并写回历史。
 		if len(step.calls) == 0 {
+			// V4 P2：本轮有成功写入但尚未回读验证时，强制一轮回读后再收口。
+			// 收口轮/最后一轮迭代不拦截（回合交付契约优先），改为在答案中披露待验证项。
+			if len(pendingVerify) > 0 && !verifyForced && !finalPass {
+				verifyForced = true
+				targets := make([]string, 0, len(pendingVerify))
+				for _, t := range pendingVerify {
+					target := t.Kind + " " + t.Name
+					if t.Namespace != "" {
+						target += "（namespace " + t.Namespace + "）"
+					}
+					targets = append(targets, target)
+				}
+				a.audit(ctx, "turn_verify_required", map[string]any{"targets": targets})
+				a.completeStep(ctx, reason, true, "verify_required")
+				a.completeFlowMessage(ctx, sse.PurposeCommentary, strings.TrimSpace(resp.Content), nil)
+				msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Content})
+				msgs = append(msgs, llm.Message{Role: "user", Content: "平台验证要求（change/create 后强制 verify）：以下写操作本轮已成功提交但尚未回读验证：" + strings.Join(targets, "、") + "。请先用只读工具回读这些目标的当前状态，再输出最终结论；就绪不等于全程无中断。缺少验证权限时，列出已知事实与待验证项，不要宣布完成。"})
+				continue
+			}
 			answer, terminalReason := step.answer, ""
 			if answer == "" {
 				switch {
@@ -384,6 +407,9 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			retryableFailures[failureKey] = readonly && (code == tools.ErrorTimeout || code == tools.ErrorClusterUnavailable)
 			durationMs := time.Since(started).Milliseconds()
 			ok := presentation.Ok
+		if ok {
+			trackVerification(call, tr, pendingVerify)
+		}
 			// P7.4：摘要/形态/耗时/风险在本次执行时一次性计算，事件流与落库共用。
 			summary := a.redactSensitive(tools.ToolSummary(tr.Text))
 			displayType := presentation.DisplayType

@@ -669,7 +669,7 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 			}
 		}
 	}
-	// P3.8.4：Skill 只读工具（list_skills/get_skill）装配，注册在 disabled_tools
+	// P3.8.4：Skill 只读工具（list_skills/fetch_skill）装配，注册在 disabled_tools
 	// 之前，配置里同样可摘掉。正文永不执行，仅作文本参考。
 	for _, st := range tools.NewSkillsTools(liveReg) {
 		if err := reg.Register(st); err != nil {
@@ -815,6 +815,7 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 		Recorder:       recorder,
 		Tracer:         tracer,
 		SkillContext:   skillCtx,
+		SkillCatalog:   tools.RenderSkillCatalog(liveReg),
 		MaxIterations:  cfg.Agent.MaxIterations,
 		MaxToolCalls:   cfg.Agent.MaxToolCalls,
 		Timeout:        cfg.Agent.Timeout,

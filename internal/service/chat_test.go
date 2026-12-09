@@ -150,10 +150,12 @@ func (f *fakeScanRunner) Run(_ context.Context, _ model.ScanOptions) (*model.Sca
 type fakeWriteRunner struct {
 	lastReplicas int32
 	lastCommand  string
+	commands     []string
 }
 
 func (f *fakeWriteRunner) RunKubectl(_ context.Context, command string) (executor.Result, error) {
 	f.lastCommand = command
+	f.commands = append(f.commands, command)
 	return executor.Result{Command: command, Stdout: "kubectl ok"}, nil
 }
 func (f *fakeWriteRunner) ScaleDeployment(_ context.Context, _ string, _ string, replicas int32) (executor.Result, error) {
@@ -394,7 +396,10 @@ func TestChatServiceScanClusterTool(t *testing.T) {
 func TestChatServiceWriteApproval(t *testing.T) {
 	fl := &scriptedLLM{responses: []*llm.ChatResponse{
 		{ToolCalls: []llm.ToolCall{{ID: "c1", Name: "kubectl", Arguments: json.RawMessage(`{"command":"kubectl scale deployment/payment-api -n production --replicas=5"}`)}}},
+		// 写成功后直接收口会触发平台强制 verify 回读轮（V4 P2）。
 		{Content: "已扩容到 5 副本"},
+		{ToolCalls: []llm.ToolCall{{ID: "c2", Name: "kubectl", Arguments: json.RawMessage(`{"command":"kubectl get deployment payment-api -n production"}`)}}},
+		{Content: "已扩容到 5 副本，回读确认就绪"},
 	}}
 	svc, _, wr := testChatService(t, fl)
 	if _, err := svc.GetOrCreateSession("s1", "", "m"); err != nil {
@@ -416,11 +421,17 @@ func TestChatServiceWriteApproval(t *testing.T) {
 			gotAnswer = ev.Text
 		}
 	}
-	if !gotChoice || gotAnswer != "已扩容到 5 副本" {
+	if !gotChoice || gotAnswer != "已扩容到 5 副本，回读确认就绪" {
 		t.Fatalf("choice=%v answer=%q", gotChoice, gotAnswer)
 	}
-	if !strings.Contains(wr.lastCommand, "scale") {
-		t.Fatalf("写工具未执行: cmd=%q", wr.lastReplicas)
+	scaled := false
+	for _, cmd := range wr.commands {
+		if strings.Contains(cmd, "scale") {
+			scaled = true
+		}
+	}
+	if !scaled {
+		t.Fatalf("写工具未执行: cmds=%v", wr.commands)
 	}
 }
 
