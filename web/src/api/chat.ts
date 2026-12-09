@@ -12,6 +12,8 @@ export interface ChatTokenUsage {
   prompt_tokens: number
   completion_tokens: number
   total_tokens: number
+  cached_tokens?: number
+  reasoning_tokens?: number
 }
 
 export interface ChatPart {
@@ -45,9 +47,13 @@ export type ChatToolStatus =
   | 'denied'
   | 'unknown'
 
+export type ChatResultClass = 'done' | 'boundary' | 'transient' | 'error'
+
 export interface ChatToolCall {
   contract_version?: string
   result_status?: string
+  /** D6 四态展示语义，由后端按真实结果计算；只有 error 报红。 */
+  result_class?: ChatResultClass
   tool_call_id: string
   turn_id: string
   step_id?: string
@@ -160,6 +166,7 @@ export interface ChatContextBudget {
   output_reserve: number
   input_estimate: number
   input_actual?: number
+  result_limit?: number
   unavailable?: boolean
 }
 
@@ -192,6 +199,17 @@ export interface ChatTurn {
   activity?: 'checking' | 'generating' | 'executing' | 'verifying'
   error?: string
   usage: ChatTokenUsage
+  /** D1/D8 回合交付契约：终态原因码、最后一次模型结束原因与工具调用数。 */
+  finish_reason?: string
+  terminal_reason?: string
+  tool_calls?: number
+  /** V4 P3 D8：失败分类计数、审批次数/等待、配置快照与截断/同参重试计数。 */
+  failure_counts?: Record<string, number>
+  approvals?: number
+  approval_wait_ms?: number
+  config_snapshot?: string
+  truncated_tools?: number
+  synonym_retries?: number
   started_at?: string
   finished_at?: string
   revision: number

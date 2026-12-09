@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -430,7 +431,7 @@ func chatWriteRunner(cfg *config.Config) (tools.WriteRunner, error) {
 		return nil, err
 	}
 	return executor.NewRunner(executor.Options{
-		ExecPod:    &executor.ExecPodOptions{Enabled: cfg.Agent.ExecPod.Enabled, TimeoutSeconds: cfg.Agent.ExecPod.TimeoutSeconds, MaxTimeoutSeconds: cfg.Agent.ExecPod.MaxTimeoutSeconds, MaxOutputBytes: cfg.Agent.ExecPod.MaxOutputBytes, MaxConcurrentPerInstance: cfg.Agent.ExecPod.MaxConcurrentPerInstance, MaxConcurrentPerUser: cfg.Agent.ExecPod.MaxConcurrentPerUser},
+		ExecPod:    &executor.ExecPodOptions{Enabled: cfg.Agent.ExecPod.Enabled, TimeoutSeconds: cfg.Agent.ExecPod.TimeoutSeconds, MaxTimeoutSeconds: cfg.Agent.ExecPod.MaxTimeoutSeconds, MaxOutputBytes: cfg.Agent.ExecPod.MaxOutputBytes, MaxConcurrentPerInstance: cfg.Agent.ExecPod.MaxConcurrentPerInstance, MaxConcurrentPerUser: cfg.Agent.ExecPod.MaxConcurrentPerUser, AutoApproveDisabled: cfg.Platform.Exec.AutoApproveDisabled},
 		KubectlBin: bin,
 		Kubeconfig: cfg.Kubernetes.Kubeconfig,
 		MaxBytes:   cfg.Agent.CmdMaxBytes,
@@ -669,7 +670,7 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 			}
 		}
 	}
-	// P3.8.4：Skill 只读工具（list_skills/get_skill）装配，注册在 disabled_tools
+	// P3.8.4：Skill 只读工具（list_skills/fetch_skill）装配，注册在 disabled_tools
 	// 之前，配置里同样可摘掉。正文永不执行，仅作文本参考。
 	for _, st := range tools.NewSkillsTools(liveReg) {
 		if err := reg.Register(st); err != nil {
@@ -815,15 +816,21 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 		Recorder:       recorder,
 		Tracer:         tracer,
 		SkillContext:   skillCtx,
+		SkillCatalog:   tools.RenderSkillCatalog(liveReg),
+		ConfigSnapshot: chatConfigSnapshot(cfg, selected),
 		MaxIterations:  cfg.Agent.MaxIterations,
 		MaxToolCalls:   cfg.Agent.MaxToolCalls,
 		Timeout:        cfg.Agent.Timeout,
+		ClosingWindow:  cfg.Agent.ClosingWindow,
 		ToolCalling:    cfg.Agent.ToolCalling,
 		ResultMaxBytes: cfg.Agent.ResultMaxBytes,
 		TurnMaxBytes:   cfg.Agent.TurnMaxBytes,
 		HistoryTurns:   cfg.Agent.HistoryTurns,
 		ContextWindow:  cfg.Agent.ContextWindow,
-		OutputTokens:   cfg.LLM.MaxTokens,
+		// 输出预留按窗口计算，再按模型 profile 声明的真实最大输出封顶（D1）。
+		// cfg.LLM.MaxTokens 保持原值，扫描/诊断路径与配置校验不受影响。
+		OutputTokens:   agent.OutputBudget(cfg.Agent.ContextWindow, cfg.LLM.MaxTokens),
+		ModelMaxOutput: cfg.LLM.MaxTokens,
 		ModelID:        selected,
 		ResultStore:    s.resultStore,
 		DisabledTools:  cfg.Agent.DisabledTools,
@@ -1021,7 +1028,13 @@ func (s *chatService) runChat(ctx context.Context, ag *agent.Agent, sess *sessio
 	}
 	events <- ChatEvent{Type: ChatEventAnswer, Text: answer, Usage: &usage}
 	if chatErr != nil && !errors.Is(chatErr, context.Canceled) {
-		events <- ChatEvent{Type: ChatEventError, Text: chatErr.Error()}
+		// 面向用户的终态文案用中文（Turn.Error）；网关英文原文只进日志与审计。
+		text := chatErr.Error()
+		if snap := ag.TurnSnapshot(); snap != nil && snap.Error != "" {
+			text = snap.Error
+		}
+		slog.Warn("chat: 本轮未正常完成", "session", sess.ID, "error", chatErr)
+		events <- ChatEvent{Type: ChatEventError, Text: text}
 	}
 	// 容量提示放在答案之后：它不影响本轮回复内容，抢在答案前面会把用户注意力从结果上挪走。
 	if capacityWarn != "" {
@@ -1434,4 +1447,30 @@ func boolPtr(v any) *bool {
 		return nil
 	}
 	return &b
+}
+
+// chatConfigSnapshot 生成本轮生效配置的脱敏快照（V4 P3 D8）：只含影响
+// Agent 行为的开关与预算，不含 endpoint/api key 等凭据与连接信息。
+func chatConfigSnapshot(cfg *config.Config, modelID string) string {
+	b, err := json.Marshal(map[string]any{
+		"model":                 modelID,
+		"tool_calling":          cfg.Agent.ToolCalling,
+		"max_iterations":        cfg.Agent.MaxIterations,
+		"max_tool_calls":        cfg.Agent.MaxToolCalls,
+		"timeout_seconds":       int(cfg.Agent.Timeout.Seconds()),
+		"context_window":        cfg.Agent.ContextWindow,
+		"output_tokens":         agent.OutputBudget(cfg.Agent.ContextWindow, cfg.LLM.MaxTokens),
+		"result_max_bytes":      cfg.Agent.ResultMaxBytes,
+		"turn_max_bytes":        cfg.Agent.TurnMaxBytes,
+		"approval_mode":         cfg.Agent.ApprovalMode,
+		"require_approval":      cfg.Agent.RequireApproval,
+		"secret_access":         cfg.Agent.Secret.Access,
+		"exec_shell_enabled":    cfg.Platform.Exec.ShellEnabled,
+		"exec_auto_approve_disabled": cfg.Platform.Exec.AutoApproveDisabled,
+		"disabled_tools":        cfg.Agent.DisabledTools,
+	})
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }

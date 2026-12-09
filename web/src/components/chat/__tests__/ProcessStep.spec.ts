@@ -45,7 +45,7 @@ describe('ProcessStep（§12.1 步骤行）', () => {
     expect(search.get('.step-summary').text()).toContain('已启用 Skill 3 个')
 
     const use = mountStep(
-      toolItem({ key: 'c2', name: 'get_skill', params: { name: '集群诊断' }, summary: '已加载' }),
+      toolItem({ key: 'c2', name: 'fetch_skill', params: { name: '集群诊断' }, summary: '已加载' }),
     )
     expect(use.get('.step-label').text()).toBe('使用技能')
     expect(use.get('.step-summary').text()).toContain('集群诊断')

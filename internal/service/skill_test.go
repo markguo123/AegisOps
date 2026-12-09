@@ -36,12 +36,12 @@ func TestSkillPlatformSeedAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(recs) != 5 {
-		t.Fatalf("seeded skills = %d, want 5", len(recs))
+	if len(recs) != 11 {
+		t.Fatalf("seeded skills = %d, want 11", len(recs))
 	}
 	reg := p.Registry()
-	if len(reg.List()) != 5 {
-		t.Fatalf("registry skills = %d, want 5", len(reg.List()))
+	if len(reg.List()) != 11 {
+		t.Fatalf("registry skills = %d, want 11", len(reg.List()))
 	}
 }
 
@@ -57,7 +57,7 @@ func TestSkillPlatformDisableExcludesFromRegistry(t *testing.T) {
 	if err := p.SetEnabled(context.Background(), "create-config", false); err != nil {
 		t.Fatalf("SetEnabled(false): %v", err)
 	}
-	if len(p.Registry().List()) != 4 {
+	if len(p.Registry().List()) != 10 {
 		t.Fatalf("disabled skill 仍留在 registry: %d", len(p.Registry().List()))
 	}
 	// 记录仍持久化，仅运行态被摘除。
@@ -72,8 +72,8 @@ func TestSkillPlatformDisableExcludesFromRegistry(t *testing.T) {
 	if err := p.SetEnabled(context.Background(), "create-config", true); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Registry().List()) != 5 {
-		t.Fatalf("enable 后 registry 应为 5，实际 %d", len(p.Registry().List()))
+	if len(p.Registry().List()) != 11 {
+		t.Fatalf("enable 后 registry 应为 11，实际 %d", len(p.Registry().List()))
 	}
 }
 

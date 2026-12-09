@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/k8s-ai/k8s-ai/internal/cmdplan"
 	"github.com/k8s-ai/k8s-ai/internal/executor"
@@ -19,6 +20,35 @@ type ExecutionContextPreparer interface {
 
 type PreparedApprovalPlanner interface {
 	PreparedApproval(context.Context, json.RawMessage) ApprovalPlan
+}
+
+// PreparedHumanApproval 让执行准备阶段发现的证明降级（如容器缺 readlink）
+// 把原本可自动执行的调用升级为逐次真人审批。
+type PreparedHumanApproval interface {
+	RequiresHumanApprovalPrepared(ctx context.Context, input json.RawMessage) bool
+}
+
+func runnerRequiresPodExecApproval(ctx context.Context, runner any) bool {
+	if r, ok := runner.(interface {
+		PodExecRequiresApproval(context.Context) bool
+	}); ok {
+		return r.PodExecRequiresApproval(ctx)
+	}
+	return false
+}
+
+func (t *podExecTool) RequiresHumanApprovalPrepared(ctx context.Context, _ json.RawMessage) bool {
+	return runnerRequiresPodExecApproval(ctx, t.runner)
+}
+func (t *kubectlTool) RequiresHumanApprovalPrepared(ctx context.Context, input json.RawMessage) bool {
+	args, e := ParseArgs(input, "command")
+	if e != nil {
+		return false
+	}
+	if _, matched, _ := cmdplan.ParsePodExec(args["command"]); !matched {
+		return false
+	}
+	return runnerRequiresPodExecApproval(ctx, t.runner)
 }
 
 func (t *podExecTool) PreparedApproval(ctx context.Context, input json.RawMessage) ApprovalPlan {
@@ -55,6 +85,13 @@ func preparedPodExecApproval(ctx context.Context, runner any, req cmdplan.PodExe
 		status = r.PodExecRBACStatus(ctx)
 	}
 	plan.Checks = []ApprovalCheck{{Name: "集群 RBAC", Status: status, Message: "审批前 pods/exec 预检；实际执行仍由 API Server 校验"}}
+	if r, ok := runner.(interface {
+		PodExecProofNotes(context.Context) []string
+	}); ok {
+		if notes := r.PodExecProofNotes(ctx); len(notes) > 0 {
+			plan.Checks = append(plan.Checks, ApprovalCheck{Name: "目标隔离与路径证明", Status: "warning", Message: strings.Join(notes, "；")})
+		}
+	}
 	return plan
 }
 
@@ -63,17 +100,36 @@ type podExecTool struct{ runner PodExecRunner }
 func NewPodExecTool(r PodExecRunner) Tool { return &podExecTool{r} }
 func (t *podExecTool) Name() string       { return "exec_pod" }
 func (t *podExecTool) Description() string {
-	return "在绑定集群的明确 Pod/普通容器中执行非交互诊断。服务端确认的低风险只读命令自动执行；递归目录、文件 grep 等受限诊断逐次真人审批。支持 ls -lah 等组合参数。明确变更、解释器、脚本、敏感路径及任意网络请求禁止。多容器须指定 container。"
+	return "在绑定集群的明确 Pod/普通容器中执行非交互诊断。服务端按完整 argv 分三层：可证明只读（ps/top -b -n 1/df/ls/netstat/ss/nvidia-smi/dmesg 等白名单参数）自动执行；结构合法但只读性无法证明的命令（含未知只读程序）逐次真人审批；解释器、脚本、明确写入、敏感路径、网络客户端与 argv 级危险原语硬拒绝。容器缺命令时中性告知并给替代。多容器须指定 container。"
 }
 func (t *podExecTool) SchemaMetadata() string {
 	return "[POD DIAGNOSTIC][RISK: DEPENDS ON ARGV][APPROVAL REQUIRED FOR UNPROVEN DIAGNOSTICS]"
+}
+func (t *podExecTool) Availability(ctx context.Context) ToolAvailability {
+	if r, ok := t.runner.(interface{ PodExecEnabled() bool }); ok && !r.PodExecEnabled() {
+		return ToolAvailability{
+			State:    AvailabilityDisabled,
+			Reason:   "platform.exec_pod.enabled=false，本实例未开启 Pod exec 通道",
+			Remedy:   "请管理员在配置中开启 agent.exec_pod.enabled 后重启服务；期间改用 get_logs/get_events/get_resource 等结构化只读工具",
+			SetupURL: "docs/reference/V4配置入口.md",
+		}
+	}
+	return ToolAvailability{State: AvailabilityEnabled}
 }
 func (t *podExecTool) InputSchema() any {
 	return map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"namespace": strProp("明确 namespace"), "pod": strProp("单个 Pod 名称"), "container": strProp("普通容器名称"), "argv": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "maxItems": 64}, "timeout_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 30}}, "required": []string{"namespace", "pod", "argv"}}
 }
 func (t *podExecTool) IsReadOnly(input json.RawMessage) bool {
 	r, err := cmdplan.DecodePodExec(input)
-	return err == nil && cmdplan.PodExecAutoReadOnly(r)
+	if err != nil {
+		return false
+	}
+	if runner, ok := t.runner.(interface {
+		PodExecAutoApproved(cmdplan.PodExecRequest) bool
+	}); ok {
+		return runner.PodExecAutoApproved(r)
+	}
+	return cmdplan.PodExecAutoReadOnly(r)
 }
 func (t *podExecTool) Risk(input json.RawMessage) model.RiskLevel {
 	if t.IsReadOnly(input) {

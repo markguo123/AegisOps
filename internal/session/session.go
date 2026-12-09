@@ -13,6 +13,7 @@ import (
 // Message 是会话中持久化的一条消息（落盘前统一脱敏）。
 type Message struct {
 	ResultStatus    string          `json:"resultStatus,omitempty"`
+	ResultClass     string          `json:"resultClass,omitempty"` // done | boundary | transient | error（D6 四态）
 	ContractVersion string          `json:"contractVersion,omitempty"`
 	PodObservation  *PodObservation `json:"podObservation,omitempty"`
 	Role            string          `json:"role"`                 // user | assistant | tool

@@ -47,6 +47,25 @@ describe('ToolCallCard（P2.8 工具卡）', () => {
     expect(wrapper.find('.toolcard-error').exists()).toBe(true)
   })
 
+  it('D6：boundary 显示「平台边界」与后端话术，transient 显示「临时失败」，均不渲染红色错误块', () => {
+    const boundary = mount(ToolCallCard, {
+      props: { tool: tool({ status: 'boundary', ok: false, errorCode: 'POLICY_DENIED', error: '命令未被执行，也未提交或排队审批。' }) },
+    })
+    expect(boundary.text()).toContain('平台边界')
+    expect(boundary.text()).toContain('命令未被执行，也未提交或排队审批。')
+    expect(boundary.find('.toolcard-error').exists()).toBe(false)
+    expect(boundary.find('.toolcard-boundary').exists()).toBe(true)
+    expect(boundary.find('.toolcard').classes()).toContain('boundary')
+
+    const transient = mount(ToolCallCard, {
+      props: { tool: tool({ status: 'transient', ok: false, errorCode: 'TIMEOUT', error: '执行超时，可重试' }) },
+    })
+    expect(transient.text()).toContain('临时失败')
+    expect(transient.text()).toContain('执行超时，可重试')
+    expect(transient.find('.toolcard-error').exists()).toBe(false)
+    expect(transient.find('.toolcard-transient').exists()).toBe(true)
+  })
+
   it('凭据兜底：Secret 值不进入卡片（含原始 JSON），只在键名处保留结构', async () => {
     const wrapper = mount(ToolCallCard, {
       props: {

@@ -124,6 +124,75 @@ it('exports a partial result with its contract and safe evidence', () => {
   expect(md).not.toContain('never-export')
 })
 
+describe('D8 回合终态导出', () => {
+  it('导出终态原因码、finish_reason、工具调用数、Token 明细与上下文预算', () => {
+    const md = buildSessionMarkdown([], {
+      id: 's1',
+      turns: [{
+        turn_id: 'turn-1',
+        session_id: 's1',
+        status: 'done',
+        usage: { prompt_tokens: 1200, completion_tokens: 300, total_tokens: 1500 },
+        finish_reason: 'stop',
+        terminal_reason: 'MAX_TOOL_CALLS',
+        tool_calls: 30,
+        context_budget: {
+          window: 131072,
+          output_reserve: 64000,
+          input_estimate: 20000,
+          input_actual: 18000,
+          result_limit: 19660,
+        },
+        revision: 9,
+      }],
+    })
+    expect(md).toContain('## 回合终态')
+    expect(md).toContain('终态原因码：MAX_TOOL_CALLS')
+    expect(md).toContain('finish_reason）：stop')
+    expect(md).toContain('工具调用数：30')
+    expect(md).toContain('输入 1200 / 输出 300 / 合计 1500')
+    expect(md).toContain('窗口 131072')
+    expect(md).toContain('单结果上限 19660')
+  })
+
+  it('V4 P3：导出 token 分项、失败分类、审批等待与配置快照', () => {
+    const md = buildSessionMarkdown([], {
+      id: 's1',
+      turns: [{
+        turn_id: 'turn-2',
+        session_id: 's1',
+        status: 'done',
+        usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, cached_tokens: 64, reasoning_tokens: 8 },
+        tool_calls: 4,
+        failure_counts: { SCOPE_DENIED: 1, TIMEOUT: 2 },
+        approvals: 2,
+        approval_wait_ms: 4500,
+        truncated_tools: 1,
+        synonym_retries: 1,
+        config_snapshot: '{"model":"qwen-plus"}',
+        revision: 1,
+      }],
+    })
+    expect(md).toContain('缓存命中 64')
+    expect(md).toContain('思考 8')
+    expect(md).toContain('失败分类计数：SCOPE_DENIED×1 / TIMEOUT×2')
+    expect(md).toContain('真人审批：2 次，累计等待 4.5s')
+    expect(md).toContain('被截断的工具结果：1')
+    expect(md).toContain('被拦截的同参重试：1')
+    expect(md).toContain('配置快照：{"model":"qwen-plus"}')
+  })
+
+  it('boundary 工具导出为「平台边界（命令未被执行）」而非失败', () => {
+    const md = buildSessionMarkdown([{
+      role: 'tool', type: 'tool-call-response', name: 'kubectl', ok: false,
+      resultClass: 'boundary', errorCode: 'POLICY_DENIED',
+      content: '命令未被执行，也未提交或排队审批', timestamp: '2026-12-09T10:00:00Z',
+    }], { id: 's1' })
+    expect(md).toContain('- 状态：平台边界（命令未被执行）')
+    expect(md).not.toContain('- 状态：失败')
+  })
+})
+
 describe('markdownFileName', () => {
   it('生成 aegisops-<会话名>-<时间>.md 并过滤非法字符', () => {
     expect(markdownFileName('default 体检 / prod:01', new Date('2026-10-15T09:05:00'))).toBe(

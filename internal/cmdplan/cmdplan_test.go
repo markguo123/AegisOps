@@ -236,3 +236,46 @@ func TestAnalyzeJqSubset(t *testing.T) {
 		}
 	}
 }
+
+// TestGrepContextFlags 锁定 V4 P1：grep -A/-B/-C 带数值校验进入自动只读集合。
+func TestGrepContextFlags(t *testing.T) {
+	for _, cmd := range []string{
+		"kubectl logs web-0 -n team | grep -B 40 error",
+		"kubectl logs web-0 -n team | grep -A 5 error",
+		"kubectl logs web-0 -n team | grep -C 3 error",
+		"kubectl logs web-0 -n team | grep --before-context=40 error",
+		"kubectl logs web-0 -n team | grep --after-context 5 error",
+		"kubectl logs web-0 -n team | grep --context=2 error",
+	} {
+		if a := Analyze(cmd); !a.ProvablyReadOnly {
+			t.Errorf("%q: 期望可证明只读，reason=%q", cmd, a.Reason)
+		}
+	}
+	for _, cmd := range []string{
+		"kubectl logs web-0 -n team | grep -B abc error",
+		"kubectl logs web-0 -n team | grep -A 1001 error",
+		"kubectl logs web-0 -n team | grep --context=abc error",
+	} {
+		a := Analyze(cmd)
+		if a.ProvablyReadOnly {
+			t.Errorf("%q: 非法上下文参数不应自动执行", cmd)
+		}
+		if !a.FilterIssue {
+			t.Errorf("%q: 过滤器参数错误应标记 FilterIssue（UNSUPPORTED），reason=%q", cmd, a.Reason)
+		}
+	}
+}
+
+// TestFilterIssueScopedToSupportedFilters 未知程序不是过滤器参数错误，
+// 在目标绑定模式下仍归隔离拒绝，不得误标 UNSUPPORTED。
+func TestFilterIssueScopedToSupportedFilters(t *testing.T) {
+	for _, cmd := range []string{
+		"kubectl get pods -n team | awk NF",
+		"kubectl get pods -n team | bash",
+	} {
+		a := Analyze(cmd)
+		if a.ProvablyReadOnly || a.FilterIssue {
+			t.Errorf("%q: 未知程序不得标记 FilterIssue：%+v", cmd, a)
+		}
+	}
+}

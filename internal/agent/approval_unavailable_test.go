@@ -26,7 +26,7 @@ func TestRequiredApprovalWithoutApproverNeverExecutes(t *testing.T) {
 		if count != 0 {
 			t.Fatalf("batch=%v: unapproved tool executed %d times", batch, count)
 		}
-		if result.ErrorCode != tools.ErrorToolUnavailable {
+		if result.ErrorCode != tools.ErrorPolicyDenied {
 			t.Fatalf("batch=%v: result=%+v", batch, result)
 		}
 	}

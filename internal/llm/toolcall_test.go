@@ -90,12 +90,19 @@ func TestChatParsesToolCalls(t *testing.T) {
 func TestChatEmptyContentWithoutToolCalls(t *testing.T) {
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":""}}],"usage":{}}`))
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"content_filter","message":{"content":""}}],"usage":{}}`))
 	})
-	if _, err := c.Chat(context.Background(), ChatRequest{
+	resp, err := c.Chat(context.Background(), ChatRequest{
 		Messages: []Message{{Role: "user", Content: "x"}},
-	}); err == nil {
-		t.Fatal("content 与 tool_calls 均为空时应报错")
+	})
+	if err != nil {
+		t.Fatalf("空内容是模型终态而非传输错误: %v", err)
+	}
+	if resp.Content != "" || len(resp.ToolCalls) != 0 {
+		t.Fatalf("resp = %+v", resp)
+	}
+	if resp.FinishReason != "content_filter" {
+		t.Fatalf("finish_reason = %q, want content_filter", resp.FinishReason)
 	}
 }
 

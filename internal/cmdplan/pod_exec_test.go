@@ -9,10 +9,29 @@ func TestPodExecDiagnosticRules(t *testing.T) {
 			t.Errorf("%q: %v", a, err)
 		}
 	}
-	bad := [][]string{{"cat", "/app/config"}, {"env"}, {"/bin/ls", "/app"}, {"busybox", "ls", "/app"}, {"ps", "aux"}, {"ps", "e"}, {"ps", "-e", "-o", "args"}, {"ls", "/app/../etc"}, {"ls", "/proc"}, {"ls", "/var/run/secrets/kubernetes.io"}, {"stat", "/app/.aws"}, {"ss", "-K"}, {"sh", "-c", "id"}, {"ls", "/app\n"}, {"ls", "$(id)"}, {"rm", "/app"}}
+	bad := [][]string{{"env"}, {"busybox", "ls", "/app"}, {"ls", "/app/../etc"}, {"ls", "/proc"}, {"ls", "/var/run/secrets/kubernetes.io"}, {"stat", "/app/.aws"}, {"ss", "-K"}, {"sh", "-c", "id"}, {"ls", "/app\n"}, {"ls", "$(id)"}, {"rm", "/app"}, {"find", "/app", "-exec", "rm", "{}"}, {"sort", "--compress-program=/bin/sh"}, {"dmesg", "-C"}, {"hostname", "evil"}, {"python3", "-c", "print(1)"}, {"curl", "http://example.com"}}
 	for _, a := range bad {
 		if _, err := NormalizePodExec(PodExecRequest{Namespace: "team", Pod: "api-0", Argv: a}); err == nil {
 			t.Errorf("accepted %q", a)
+		}
+	}
+	// V4 P1 三层：结构合法但只读性无法证明 → 审批层（Normalize 通过，AUTO 证明不通过）。
+	approval := [][]string{{"cat", "/app/config"}, {"/bin/ls", "/app"}, {"ps", "aux"}, {"ps", "e"}, {"ps", "-e", "-o", "args"}, {"mytool", "--flag"}, {"ss", "-k"}}
+	for _, a := range approval {
+		req, err := NormalizePodExec(PodExecRequest{Namespace: "team", Pod: "api-0", Argv: a})
+		if err != nil {
+			t.Errorf("approval-tier %q rejected: %v", a, err)
+			continue
+		}
+		if PodExecAutoReadOnly(req) {
+			t.Errorf("approval-tier %q must not be auto", a)
+		}
+	}
+	// 新增 AUTO 白名单：top 批处理单轮、nvidia-smi 查询、dmesg 无参。
+	for _, a := range [][]string{{"top", "-b", "-n", "1"}, {"nvidia-smi"}, {"nvidia-smi", "-L"}, {"dmesg"}} {
+		req, err := NormalizePodExec(PodExecRequest{Namespace: "team", Pod: "api-0", Argv: a})
+		if err != nil || !PodExecAutoReadOnly(req) {
+			t.Errorf("auto-tier %q: err=%v", a, err)
 		}
 	}
 }
@@ -64,7 +83,7 @@ func TestPodExecRiskClassification(t *testing.T) {
 		{[]string{"grep", "-Fi", "error", "/app/log"}, false, true},
 		{[]string{"du", "/app"}, false, true},
 		{[]string{"rm", "/app"}, false, false},
-		{[]string{"ss", "-k"}, false, false},
+		{[]string{"ss", "-k"}, false, true},
 		{[]string{"sh", "-c", "id"}, false, false},
 		{[]string{"grep", "token", "/var/run/secrets/token"}, false, false},
 	} {

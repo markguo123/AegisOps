@@ -190,7 +190,7 @@ describe('MessageTimeline（规范对象渲染）', () => {
     const list = items(
       { type: 'message', item_order: 1, message: message({ message_id: 'm0', purpose: 'commentary', parts: [{ part_id: 'pr', type: 'reasoning', text: '正在核对集群数量', last_index: 1 }] }) },
       { type: 'tool', item_order: 2, tool: tool({ tool_call_id: 'tc1', name: 'list_skills', summary: '已启用 Skill 2 个' }) },
-      { type: 'tool', item_order: 3, tool: tool({ tool_call_id: 'tc2', name: 'get_skill', params: '{"name":"集群诊断"}' }) },
+      { type: 'tool', item_order: 3, tool: tool({ tool_call_id: 'tc2', name: 'fetch_skill', params: '{"name":"集群诊断"}' }) },
       { type: 'tool', item_order: 4, tool: tool({ tool_call_id: 'tc3' }) },
       { type: 'message', item_order: 5, message: message({ message_id: 'm2' }) },
     )
@@ -234,6 +234,50 @@ describe('MessageTimeline（规范对象渲染）', () => {
     const data = wrapper.findComponent({ name: 'ToolCallCard' }).props('tool') as { status: string }
     expect(data.status).toBe('error')
     expect(wrapper.text()).toContain('已完成')
+  })
+
+  it('D6 四态：权限/能力/隔离拒绝渲染 boundary，不报红；临时失败渲染 transient', () => {
+    const cases: Array<{ patch: Partial<ChatToolCall>; expected: string }> = [
+      { patch: { status: 'denied', ok: false, error_code: 'SCOPE_DENIED', result_class: 'boundary' }, expected: 'boundary' },
+      { patch: { status: 'denied', ok: false, error_code: 'UNSUPPORTED', result_class: 'boundary' }, expected: 'boundary' },
+      { patch: { status: 'failed', ok: false, error_code: 'POLICY_DENIED', result_class: 'boundary' }, expected: 'boundary' },
+      { patch: { status: 'failed', ok: false, error_code: 'TIMEOUT', result_class: 'transient' }, expected: 'transient' },
+      { patch: { status: 'failed', ok: false, error_code: 'EXECUTION_FAILED', result_class: 'error' }, expected: 'error' },
+      // 旧数据没有 result_class：denied 兜底 boundary，failed 兜底 error。
+      { patch: { status: 'denied', ok: false }, expected: 'boundary' },
+      { patch: { status: 'failed', ok: false }, expected: 'error' },
+    ]
+    for (const { patch, expected } of cases) {
+      const wrapper = mountTimeline({
+        turns: [turn({ status: 'done' })],
+        items: items({ type: 'tool', item_order: 1, tool: tool(patch) }),
+      })
+      const data = wrapper.findComponent({ name: 'ToolCallCard' }).props('tool') as { status: string }
+      expect(data.status).toBe(expected)
+      wrapper.unmount()
+    }
+  })
+
+  it('D6：boundary 工具卡显示「平台边界」标签与真实拒绝话术，不使用红色错误样式', () => {
+    const wrapper = mountTimeline({
+      turns: [turn({ status: 'done' })],
+      items: items({
+        type: 'tool',
+        item_order: 1,
+        tool: tool({
+          status: 'denied',
+          ok: false,
+          error_code: 'POLICY_DENIED',
+          result_class: 'boundary',
+          error: '平台边界——删除 persistentvolumeclaims 需要显式 destroy 授权。命令未被执行，也未提交或排队审批。',
+        }),
+      }),
+    })
+    expect(wrapper.text()).toContain('平台边界')
+    expect(wrapper.text()).toContain('命令未被执行，也未提交或排队审批')
+    expect(wrapper.find('.toolcard').classes()).toContain('boundary')
+    expect(wrapper.find('.toolcard').classes()).not.toContain('error')
+    expect(wrapper.find('.toolcard-error').exists()).toBe(false)
   })
 
   it('审批交互渲染审批卡；已决策后按钮消失', async () => {

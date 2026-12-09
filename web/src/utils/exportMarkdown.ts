@@ -1,5 +1,5 @@
 import type { ChatMessage } from '@/api/sessions'
-import type { ChatItem } from '@/api/chat'
+import type { ChatItem, ChatTurn } from '@/api/chat'
 
 /**
  * P7.5「分享 = 导出 Markdown」：把会话按时间顺序整理成可读的 `.md` 文本。
@@ -16,6 +16,8 @@ export interface ExportSessionMeta {
   exportedAt?: Date
   model?: string
   timeline?: ChatItem[]
+  /** D8：回合终态/原因码/Token/预算导出（来自规范快照 turns）。 */
+  turns?: ChatTurn[]
 }
 
 const approvalLabels: Record<string, string> = {
@@ -50,6 +52,58 @@ function approvalLines(items: ChatItem[]): string[] {
   return lines
 }
 
+const turnStatusLabels: Record<string, string> = {
+  pending: '已接收', running: '进行中', waiting: '等待中',
+  done: '完成', failed: '失败', canceled: '已取消',
+}
+
+/** D8：每轮终态、原因码、工具调用数、Token 明细与上下文预算。 */
+function turnLines(turns: ChatTurn[]): string[] {
+  const lines = ['## 回合终态（最近 30 轮）', '']
+  if (!turns.length) return [...lines, '该范围内无可导出的回合记录。', '']
+  for (const turn of turns) {
+    lines.push(`### 轮次 \`${turn.turn_id}\``, '')
+    lines.push(`- 状态：${turnStatusLabels[turn.status] ?? turn.status}`)
+    if (turn.terminal_reason) lines.push(`- 终态原因码：${turn.terminal_reason}`)
+    if (turn.finish_reason) lines.push(`- 模型结束原因（finish_reason）：${turn.finish_reason}`)
+    if (turn.tool_calls !== undefined) lines.push(`- 工具调用数：${turn.tool_calls}`)
+    const usage = turn.usage
+    if (usage) {
+      let tokenLine = `- Token：输入 ${usage.prompt_tokens} / 输出 ${usage.completion_tokens} / 合计 ${usage.total_tokens}`
+      if (usage.cached_tokens) tokenLine += ` / 缓存命中 ${usage.cached_tokens}`
+      if (usage.reasoning_tokens) tokenLine += ` / 思考 ${usage.reasoning_tokens}`
+      lines.push(tokenLine)
+    }
+    if (turn.failure_counts && Object.keys(turn.failure_counts).length) {
+      const parts = Object.entries(turn.failure_counts).map(([code, n]) => `${code}×${n}`)
+      lines.push(`- 失败分类计数：${parts.join(' / ')}`)
+    }
+    if (turn.approvals) {
+      const wait = turn.approval_wait_ms !== undefined ? `，累计等待 ${(turn.approval_wait_ms / 1000).toFixed(1)}s` : ''
+      lines.push(`- 真人审批：${turn.approvals} 次${wait}`)
+    }
+    if (turn.truncated_tools) lines.push(`- 被截断的工具结果：${turn.truncated_tools}`)
+    if (turn.synonym_retries) lines.push(`- 被拦截的同参重试：${turn.synonym_retries}`)
+    if (turn.config_snapshot) {
+      lines.push(`- 配置快照：${turn.config_snapshot.replace(/[\r\n]/g, ' ')}`)
+    }
+    const budget = turn.context_budget
+    if (budget && !budget.unavailable) {
+      const parts = [
+        `窗口 ${budget.window}`,
+        `输出预留 ${budget.output_reserve}`,
+        `输入估算 ${budget.input_estimate}`,
+      ]
+      if (budget.input_actual) parts.push(`实际输入 ${budget.input_actual}`)
+      if (budget.result_limit) parts.push(`单结果上限 ${budget.result_limit}`)
+      lines.push(`- 上下文预算（tokens）：${parts.join(' / ')}`)
+    }
+    if (turn.error) lines.push(`- 错误：${turn.error.replace(/[\r\n]/g, ' ')}`)
+    lines.push('')
+  }
+  return lines
+}
+
 function safeToolTarget(item: Extract<ChatItem, { type: 'tool' }>['tool']): string {
   if (item.target_summary) return item.target_summary.replace(/[\r\n]/g, ' ')
   if (!item.params || !['get_resource', 'list_resources', 'diagnose_resource', 'get_logs'].includes(item.name)) return ''
@@ -68,7 +122,12 @@ function safeToolTarget(item: Extract<ChatItem, { type: 'tool' }>['tool']): stri
 }
 
 function toolLine(message: ChatMessage, tool?: Extract<ChatItem, { type: 'tool' }>['tool']): string[] {
-  const status = message.resultStatus === 'partial' ? '部分结果' : message.ok === false ? '失败' : message.ok === true ? '成功' : '未记录'
+  const resultClass = message.resultClass || tool?.result_class
+  const status =
+    message.resultStatus === 'partial' ? '部分结果'
+      : resultClass === 'boundary' ? '平台边界（命令未被执行）'
+        : resultClass === 'transient' ? '临时失败'
+          : message.ok === false ? '失败' : message.ok === true ? '成功' : '未记录'
   const content = (message.content ?? '').replace(/<\/?untrusted_k8s_data\b[^>]*>/g, '').trim()
   const summary = (message.summary || content).trim().split('\n')[0].slice(0, 500)
   const lines = [`## 工具调用 · ${message.name ?? 'tool'}`, '', `- 状态：${status}`, `- 时间：${message.timestamp}`, summary ? `- 摘要：${summary}` : '']
@@ -128,6 +187,7 @@ export function buildSessionMarkdown(messages: ChatMessage[], meta: ExportSessio
   }
 
   if (meta.timeline) lines.push(...approvalLines(meta.timeline))
+  if (meta.turns) lines.push(...turnLines(meta.turns))
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`
 }
 

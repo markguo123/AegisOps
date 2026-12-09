@@ -160,7 +160,7 @@ func TestMigrateImportsAllSourcesIdempotent(t *testing.T) {
 	if rep1.Audit.Found != 2 || rep1.Audit.Imported != 3 || len(rep1.Audit.Unmigratable) != 1 {
 		t.Fatalf("audit report = %+v", rep1.Audit)
 	}
-	if rep1.Skills.Found != 5 || rep1.Skills.Imported != 5 {
+	if rep1.Skills.Found != 11 || rep1.Skills.Imported != 11 {
 		t.Fatalf("skills report = %+v", rep1.Skills)
 	}
 	if rep1.Reports.Found != 2 || rep1.Reports.Kept != 2 || len(rep1.Reports.Unmigratable) != 2 {
@@ -182,7 +182,7 @@ func TestMigrateImportsAllSourcesIdempotent(t *testing.T) {
 		t.Fatalf("second skills report = %+v", rep2.Skills)
 	}
 
-	// 落库数量：1 会话 / 3 审计 / 5 内置技能。
+	// 落库数量：1 会话 / 3 审计 / 11 内置技能。
 	sessions, err := st.Sessions().List(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -201,8 +201,8 @@ func TestMigrateImportsAllSourcesIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(skills) != 5 {
-		t.Fatalf("stored skills = %d, want 5", len(skills))
+	if len(skills) != 11 {
+		t.Fatalf("stored skills = %d, want 11", len(skills))
 	}
 	// 配置中心应已登记敏感键：密文落库（P3.9），读视图永不回显。
 	storedKey, err := st.Settings().Get(ctx, settings.GroupModel, "api_key")

@@ -5,7 +5,9 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 )
 
 // LLMClient 大模型聊天客户端接口（FR-015）。
@@ -99,17 +101,52 @@ type ChatRequest struct {
 }
 
 // ChatResponse 一次 Chat 补全响应。
+// Content 为空且无 ToolCalls 不是传输错误：FinishReason 说明模型为何结束，
+// 由调用方（Agent 回合交付契约）决定面向用户的终态文案。
 type ChatResponse struct {
-	Content   string
-	ToolCalls []ToolCall // 非空 = LLM 请求执行工具（多轮 Tool Calling）
-	Usage     TokenUsage
+	Content      string
+	ToolCalls    []ToolCall // 非空 = LLM 请求执行工具（多轮 Tool Calling）
+	Usage        TokenUsage
+	FinishReason string // stop | length | tool_calls | content_filter | refusal（网关缺失时为空）
 }
 
-// TokenUsage token 用量统计。
+// TokenUsage token 用量统计。CachedTokens/ReasoningTokens 来自网关的
+// prompt_tokens_details.cached_tokens / completion_tokens_details.reasoning_tokens
+// （借鉴 HolmesGPT usage_recorder.py 的 per-request token 分项，V4 P3 D8）。
 type TokenUsage struct {
 	PromptTokens     int
 	CompletionTokens int
 	TotalTokens      int
+	CachedTokens     int
+	ReasoningTokens  int
+}
+
+// RequestStatus 是单次模型请求的稳定状态分类（V4 P3 D8，
+// 借鉴 HolmesGPT usage_recorder.py RequestStatus）。
+type RequestStatus string
+
+const (
+	RequestSuccess          RequestStatus = "success"
+	RequestApprovalRequired RequestStatus = "approval_required"
+	RequestError            RequestStatus = "error"
+	RequestRateLimited      RequestStatus = "rate_limited"
+	RequestAborted          RequestStatus = "aborted"
+)
+
+// ClassifyRequestStatus 把模型请求错误映射为稳定状态：429 → rate_limited，
+// context 取消/超时 → aborted，其余 → error。nil 错误为 success。
+func ClassifyRequestStatus(err error) RequestStatus {
+	if err == nil {
+		return RequestSuccess
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return RequestAborted
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusTooManyRequests {
+		return RequestRateLimited
+	}
+	return RequestError
 }
 
 // APIError 服务端返回的非成功响应（body 已脱敏，FR-015 api_key 不落错误）。

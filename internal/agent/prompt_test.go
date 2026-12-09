@@ -3,6 +3,8 @@ package agent
 import (
 	"strings"
 	"testing"
+
+	"github.com/k8s-ai/k8s-ai/internal/tools"
 )
 
 func TestBasePromptIncludesR6CreateProtocol(t *testing.T) {
@@ -101,5 +103,57 @@ func TestPromptUsesDecisionToolWithoutForcedAlternatives(t *testing.T) {
 	}
 	if !strings.Contains(p, "选择方案不授权具体写操作") {
 		t.Fatal("approval boundary missing")
+	}
+}
+
+func TestBasePromptIsFlatWithoutIntentTree(t *testing.T) {
+	p := basePrompt()
+	if strings.Contains(p, "工具选择决策树") || strings.Contains(p, "按用户意图分层") {
+		t.Fatal("V4 P2 扁平提示词不应保留意图树")
+	}
+	if strings.Contains(p, "get_skill") {
+		t.Fatal("Skill 正文取回工具应为 fetch_skill")
+	}
+	for _, want := range []string{
+		"## 调查指引",
+		"五个为什么",
+		"## 多集群感知",
+		"绝不把一个集群的数据静默改标",
+		"## 影响面与波及范围",
+		"**受影响**",
+		"**已检查健康**",
+		"**因其他原因变更**",
+		"**未检查**",
+		"推断 / 待验证",
+		"## Kubernetes 调查指引",
+		"## Skill 使用协议",
+		"fetch_skill",
+		"绝不猜测性拉取",
+		"## 权限错误处理",
+		"## 风格指南",
+		"不要说“根据工具输出”",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("basePrompt 缺少扁平结构条款 %q", want)
+		}
+	}
+}
+
+func TestSystemPromptInjectsToolsetInstructionsAndSkillCatalog(t *testing.T) {
+	reg := tools.NewRegistry()
+	executed := 0
+	if err := reg.Register(&stubTool{name: "kubectl", readonly: true, executed: &executed}); err != nil {
+		t.Fatal(err)
+	}
+	ag := New(Options{Tools: reg, SkillCatalog: "\n\n## Skill 目录（本轮可用）\n* k8s-crashloop | description: 重启排查"})
+	p := ag.systemPromptFor("native")
+	if !strings.Contains(p, "### kubernetes/kubectl") {
+		t.Fatal("可见工具的 toolset 指令未注入")
+	}
+	if strings.Contains(p, "### kubernetes/scan") {
+		t.Fatal("不可见工具的 toolset 指令不应注入")
+	}
+	if !strings.Contains(p, "* k8s-crashloop | description: 重启排查") {
+		t.Fatal("Skill 目录未注入")
 	}
 }

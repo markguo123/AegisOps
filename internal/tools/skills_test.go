@@ -97,14 +97,14 @@ func TestListSkillsTool(t *testing.T) {
 
 func TestGetSkillTool(t *testing.T) {
 	regs := NewSkillsTools(newTestProceduralReg(t))
-	var get *getSkillTool
+	var get *fetchSkillTool
 	for _, tl := range regs {
-		if tl.Name() == "get_skill" {
-			get = tl.(*getSkillTool)
+		if tl.Name() == "fetch_skill" {
+			get = tl.(*fetchSkillTool)
 		}
 	}
 	if get == nil {
-		t.Fatal("get_skill 未装配")
+		t.Fatal("fetch_skill 未装配")
 	}
 
 	// 命中并返回正文与不可信资产元数据。
@@ -141,5 +141,33 @@ func TestGetSkillTool(t *testing.T) {
 	}
 	if !strings.Contains(res.Text, "不存在或未启用") {
 		t.Fatalf("未知名称应报错：%s", res.Text)
+	}
+}
+
+func TestRenderSkillCatalogFormatAndPriority(t *testing.T) {
+	reg := newTestProceduralReg(t)
+	if err := reg.Register(skills.Skill{
+		Type: skills.TypeProcedural, Source: skills.SourceBuiltin,
+		Name: "k8s-aaa-builtin", Version: "1.0.0", Description: "内置方法论", Body: "steps",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := RenderSkillCatalog(reg)
+	if !strings.Contains(out, "* k8s-mysql-troubleshoot | description: MySQL 在 Kubernetes 上的故障排查方法论") {
+		t.Fatalf("目录行格式应为 name | description: …：%s", out)
+	}
+	if strings.Contains(out, "create-workload") {
+		t.Fatalf("structured Skill 不应进入聊天目录：%s", out)
+	}
+	if strings.Contains(out, "steps") {
+		t.Fatalf("目录不应预载正文：%s", out)
+	}
+	custom := strings.Index(out, "k8s-mysql-troubleshoot")
+	builtin := strings.Index(out, "k8s-aaa-builtin")
+	if custom == -1 || builtin == -1 || custom > builtin {
+		t.Fatalf("自定义 Skill 应排在内置之前：%s", out)
+	}
+	if RenderSkillCatalog(nil) != "" {
+		t.Fatal("nil registry 目录应为空")
 	}
 }

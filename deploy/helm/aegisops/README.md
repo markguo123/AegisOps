@@ -14,4 +14,4 @@ MySQL 自动迁移使用独立 Job；initContainer 等待 schema，server 使用
 `migration.mode=external` 关闭自动迁移，由部署流水线执行迁移后应用只检查；`database.migrationSecret` 可以使用独立 DDL 账号。
 PVC 与自动生成的凭据 Secret 卸载时保留。备份必须包含数据库、对象存储和 `credentials` 中的加密 key。
 
-完整步骤、配置、原脚本实例迁移、恢复与排障见 [部署与安装手册](../../../docs/03-运维与部署/01-部署与安装.md)。
+完整步骤、配置、原脚本实例迁移、恢复与排障见 [部署与安装手册](../../../docs/operations/安装与部署.md)。

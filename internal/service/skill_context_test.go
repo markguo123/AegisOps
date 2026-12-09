@@ -25,7 +25,7 @@ func newChatServiceWithProceduralSkill(t *testing.T) *chatService {
 		Name:        "k8s-mysql-troubleshoot",
 		Domain:      "database",
 		Version:     "1.0.0",
-		Description: "MySQL 在 Kubernetes 上的故障排查方法论",
+		Description: "MySQL 在 Kubernetes 上的故障排查方法论：Pod 反复重启、一直 CrashLoop、连接失败与 PVC 异常",
 		Body:        "1. kubectl get pod 取证\n2. 查看 PVC 是否 Pending\n",
 	}
 	if err := plat.Upsert(context.Background(), &store.Skill{
@@ -102,11 +102,14 @@ func TestBuildSkillContextAutoIntent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("auto: %v", err)
 	}
-	if len(hits) != 1 || hits[0].mode != "auto" || hits[0].name != "k8s-mysql-troubleshoot" {
+	if len(hits) == 0 || hits[0].mode != "auto" || hits[0].name != "k8s-mysql-troubleshoot" {
 		t.Fatalf("hits = %+v", hits)
 	}
 	if !strings.Contains(ctx, "k8s-mysql-troubleshoot") {
-		t.Fatalf("auto 命中应注入 Skill 元数据")
+		t.Fatalf("auto 命中应注入 Skill 一行提示")
+	}
+	if strings.Contains(ctx, "1. kubectl get pod 取证") {
+		t.Fatalf("auto 命中不应预载正文，正文由 fetch_skill 惰性取回")
 	}
 
 	// 未命中返回空串。

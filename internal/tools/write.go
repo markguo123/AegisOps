@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/k8s-ai/k8s-ai/internal/approval"
+	"github.com/k8s-ai/k8s-ai/internal/authz"
 	"github.com/k8s-ai/k8s-ai/internal/cmdplan"
 	"github.com/k8s-ai/k8s-ai/internal/executor"
 	"github.com/k8s-ai/k8s-ai/internal/model"
@@ -49,6 +50,22 @@ func NewWriteTools(runner WriteRunner) []Tool {
 // 写命令及未证明只读的 shell 构造必须走人工审批。
 // 禁止：交互式命令（edit/attach/port-forward/proxy/run/cp/debug）、读取 Secret 资源、--raw 参数。
 type kubectlTool struct{ runner WriteRunner }
+
+// Availability 声明 kubectl 二进制前提：缺二进制是 FAILED，
+// 错误原文必须告知用户，而不是让模型把环境故障当命令写错反复重试。
+func (t *kubectlTool) Availability(ctx context.Context) ToolAvailability {
+	if r, ok := t.runner.(interface{ KubectlBinaryStatus() (bool, string) }); ok {
+		if available, reason := r.KubectlBinaryStatus(); !available {
+			return ToolAvailability{
+				State:    AvailabilityFailed,
+				Reason:   "kubectl 二进制不可用：" + reason,
+				Remedy:   "请管理员安装 kubectl 或配置 kubernetes.kubectl_path 后重启服务；期间改用结构化只读工具",
+				SetupURL: "docs/reference/V4配置入口.md",
+			}
+		}
+	}
+	return ToolAvailability{State: AvailabilityEnabled}
+}
 
 // CheckClusterAccess 在审批前探测已知内置资源的写权限。探测失败时不阻断，
 // 因为 SAR 自身不可用不等于业务操作不可用；明确返回 allowed=false 时才阻断。
@@ -168,7 +185,7 @@ func (t *kubectlTool) Description() string {
 	if runner, ok := t.runner.(interface{ ProxiedKubectl() bool }); ok && runner.ProxiedKubectl() {
 		return "执行绑定集群的 kubectl argv 命令。资源和 namespace 权限由统一 Authorizer 对实际 API 请求校验。支持 set image、label、annotate、scale、patch、rollout 等现有资源变更，无须转换为 patch；变更逐次真人审批。可证明只读查询及受控 grep/head/tail/jq 管道自动执行。禁止真实 Shell、解释器、插件、本地文件/URL输入、目标/身份覆盖和直接 Secret 访问。创建使用 create_resource 提案通道，exec 优先使用 exec_pod；exec 由服务端判定低风险自动执行或逐次审批。命令描述不表示当前用户有权。遇权限拒绝停止同义重试；未知执行结果不得重复写入。"
 	}
-	return "执行 kubectl 命令。支持 shell 构造（pipe |、heredoc <<EOF、redirect >、&& / ||、command substitution $() 等）。\n只读命令自动执行：单条 get/describe/logs/events/top/explain 与可证明只读的组合（kubectl get po -A | grep mysql、kubectl get pods -n team-a | grep -E 'mysql|redis' | head -n 20、kubectl get pods -n team -o json | jq -r '.items[].metadata.name'、以及 &&/||/; 连接的多条只读查询）无需审批；组合内允许的过滤器只有 grep、head、tail、sort、uniq、wc、cut、tr、jq，且参数受限、只处理管道输入。\n写命令及未证明只读的 shell 构造必须走人工审批：awk、sed、xargs、解释器、curl/wget、重定向、命令替换、环境赋值、后台任务与未知参数都不会自动执行。\n非交互 exec 仅允许 `kubectl exec <pod> -n <ns> -- <command>`，服务端确认低风险时自动执行，其余受限诊断逐次真人审批；-i/-t/--stdin/--tty 禁止。\n禁止：edit/attach/port-forward/proxy/run/cp/debug、读取 Secret 资源、--raw 参数。Secret 元数据用 get_secret_info，明文诊断只用 get_secret_value。\n流式命令（logs -f/get -w）以固定超时采样部分输出。输出自动脱敏并截断。\n写命令安全红线（务必遵守）：(1) delete/删除类操作永远是最后选择，PVC/PV/Deployment/StatefulSet/Service/Namespace 的删除必须先给出更小范围的 patch/annotate/rollout 替代方案并征得用户同意，特别是 PVC 绑定失败必须先 patch storageClassName，只有被 immutable 拒绝+用户明确同意的情况下才允许提出 delete pvc；(2) 任何 delete pvc / delete pv / delete namespace 这种 CRITICAL 级别的删除，必须在同一个回答里同时列出 patch 替代方案给用户选择，不能只提删除。"
+	return "执行 kubectl 命令。支持 shell 构造（pipe |、heredoc <<EOF、redirect >、&& / ||、command substitution $() 等）。\n只读命令自动执行：单条 get/describe/logs/events/top/explain 与可证明只读的组合（kubectl get po -A | grep mysql、kubectl get pods -n team-a | grep -E 'mysql|redis' | head -n 20、kubectl get pods -n team -o json | jq -r '.items[].metadata.name'、以及 &&/||/; 连接的多条只读查询）无需审批；组合内允许的过滤器只有 grep、head、tail、sort、uniq、wc、cut、tr、jq，且参数受限、只处理管道输入。\n写命令及未证明只读的 shell 构造必须走人工审批：awk、sed、xargs、解释器、curl/wget、重定向、命令替换、环境赋值、后台任务与未知参数都不会自动执行。\n非交互 exec 仅允许 `kubectl exec <pod> -n <ns> -- <command>`，服务端确认低风险时自动执行，其余受限诊断逐次真人审批；-i/-t/--stdin/--tty 禁止。\n禁止：edit/attach/port-forward/proxy/run/cp/debug、读取 Secret 资源、--raw 参数。Secret 元数据用 get_secret_info，明文诊断只用 get_secret_value。\n流式命令（logs -f/get -w）以固定超时采样部分输出。输出自动脱敏并截断。\n数据销毁类边界：delete pvc / pv / namespace 需要该范围显式 destroy 授权；未授权时首轮即返回平台边界标准话术，不要反复试探或改用其他工具绕过。"
 }
 func (t *kubectlTool) InputSchema() any {
 	return objSchema(map[string]any{
@@ -180,6 +197,9 @@ func (t *kubectlTool) Execute(ctx context.Context, input json.RawMessage) (ToolR
 	if err != nil {
 		return ResultError(err.Error()), nil
 	}
+	// 数据销毁类最小 UID 校验（V4 P3 §3.7(6)）：delete 前后各读一次目标 UID，
+	// 变化事实必须进入结果与答案，不允许静默省略。
+	uidBefore, uidRef, uidReadable := t.destroyUIDBefore(ctx, args["command"])
 	res, err := t.runner.RunKubectl(ctx, args["command"])
 	if err != nil {
 		msg := err.Error()
@@ -209,10 +229,104 @@ func (t *kubectlTool) Execute(ctx context.Context, input json.RawMessage) (ToolR
 			res.SymptomStatus = "unverified"
 		}
 	}
+	text := extractKubectlSummary(res)
+	if uidReadable {
+		check := t.destroyUIDAfter(ctx, uidRef, uidBefore, res)
+		if res.Verification == nil {
+			res.Verification = map[string]any{}
+		}
+		res.Verification["uid_check"] = check
+		text += "\n" + uidCheckDisclosure(check)
+	}
 	return ToolResult{
-		Text: extractKubectlSummary(res),
+		Text: text,
 		Data: res,
 	}, nil
+}
+
+// destroyUIDBefore 在数据销毁类 delete 执行前读取目标 UID（best-effort）。
+// 返回 before UID、对象引用与是否启用校验；非销毁命令或读取器不可用时不启用。
+func (t *kubectlTool) destroyUIDBefore(ctx context.Context, command string) (string, executor.ObjectRef, bool) {
+	target := approval.ParseCommandTarget(command)
+	if target.Operation != "delete" || target.Name == "" || !isDestroyKind(target.Kind) {
+		return "", executor.ObjectRef{}, false
+	}
+	reader, ok := t.runner.(interface {
+		GetObjectStatus(context.Context, executor.ObjectRef) (executor.ObjectStatus, error)
+	})
+	if !ok {
+		return "", executor.ObjectRef{}, false
+	}
+	group, resource, ok := kubectlResourceForKind(target.Kind)
+	if !ok {
+		return "", executor.ObjectRef{}, false
+	}
+	ref, ok := versionedObjectRef(authz.Target{
+		Resource: group + "/" + resource, Namespace: target.Namespace,
+		Name: target.Name, ClusterScoped: clusterKinds[strings.ToLower(target.Kind)],
+	})
+	if !ok {
+		return "", executor.ObjectRef{}, false
+	}
+	state, err := reader.GetObjectStatus(ctx, ref)
+	if err != nil || !state.Found {
+		return "", ref, true
+	}
+	return state.UID, ref, true
+}
+
+// destroyUIDAfter 执行后回读目标并生成 UID 校验事实。
+func (t *kubectlTool) destroyUIDAfter(ctx context.Context, ref executor.ObjectRef, before string, res executor.Result) map[string]any {
+	check := map[string]any{"uid_before": before, "executed": res.ExitCode == 0 && !res.TimedOut && !res.StreamTimeout}
+	if !check["executed"].(bool) {
+		check["status"] = "not_executed"
+		return check
+	}
+	reader, ok := t.runner.(interface {
+		GetObjectStatus(context.Context, executor.ObjectRef) (executor.ObjectStatus, error)
+	})
+	if !ok {
+		check["status"] = "unreadable"
+		return check
+	}
+	state, err := reader.GetObjectStatus(ctx, ref)
+	if err != nil {
+		check["status"] = "unreadable"
+		return check
+	}
+	check["uid_after"] = state.UID
+	check["found_after"] = state.Found
+	switch {
+	case before == "":
+		check["status"] = "before_missing"
+	case !state.Found:
+		check["status"] = "destroyed"
+	case state.UID != before:
+		check["status"] = "recreated"
+	default:
+		check["status"] = "unchanged"
+	}
+	return check
+}
+
+// uidCheckDisclosure 把 UID 校验事实渲染为必须进入答案的中文披露。
+func uidCheckDisclosure(check map[string]any) string {
+	before, _ := check["uid_before"].(string)
+	after, _ := check["uid_after"].(string)
+	switch check["status"] {
+	case "destroyed":
+		return fmt.Sprintf("UID 校验（必须写入答案）：删除前 UID=%s，删除后对象已不存在，销毁已生效。", before)
+	case "recreated":
+		return fmt.Sprintf("UID 校验（必须写入答案）：删除前 UID=%s，删除后同名对象 UID=%s——对象已被重建（如控制器重建），不是原实例，必须单独披露。", before, after)
+	case "unchanged":
+		return fmt.Sprintf("UID 校验（必须写入答案）：删除前后 UID 均为 %s，对象仍然存在，删除未生效或仍在终止中，必须如实告知用户。", before)
+	case "before_missing":
+		return "UID 校验（必须写入答案）：删除前目标已不存在或不可读，无法证明本次删除销毁了数据，必须标注为未取证。"
+	case "not_executed":
+		return "UID 校验（必须写入答案）：命令未成功执行，未发生销毁。"
+	default:
+		return "UID 校验（必须写入答案）：删除后状态回读失败，销毁是否生效未取证，必须标注为待验证。"
+	}
 }
 
 // isKubectlMissingError 检测 executor 返回的错误是否为"kubectl 二进制不存在"。
@@ -225,13 +339,21 @@ func isKubectlMissingError(msg string) bool {
 	}
 	return false
 }
+func (t *kubectlTool) podExecAutoApproved(r cmdplan.PodExecRequest) bool {
+	if runner, ok := t.runner.(interface {
+		PodExecAutoApproved(cmdplan.PodExecRequest) bool
+	}); ok {
+		return runner.PodExecAutoApproved(r)
+	}
+	return cmdplan.PodExecAutoReadOnly(r)
+}
 func (t *kubectlTool) IsReadOnly(input json.RawMessage) bool {
 	args, err := ParseArgs(input, "command")
 	if err != nil {
 		return false
 	}
 	if r, matched, err := cmdplan.ParsePodExec(args["command"]); matched {
-		return err == nil && cmdplan.PodExecAutoReadOnly(r)
+		return err == nil && t.podExecAutoApproved(r)
 	}
 	return approval.IsReadOnlyCommand(args["command"])
 }
@@ -241,7 +363,7 @@ func (t *kubectlTool) Risk(input json.RawMessage) model.RiskLevel {
 		return model.RiskCritical
 	}
 	if r, matched, err := cmdplan.ParsePodExec(args["command"]); matched {
-		if err == nil && cmdplan.PodExecAutoReadOnly(r) {
+		if err == nil && t.podExecAutoApproved(r) {
 			return model.RiskLow
 		}
 		return model.RiskHigh

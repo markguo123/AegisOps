@@ -24,6 +24,9 @@ func failureFeedback(tr tools.ToolResult, readonly bool) string {
 		return ""
 	}
 	switch p.ErrorCode {
+	case tools.ErrorUnsupported:
+		// 能力边界不是「已提交审批」：命令根本没有执行，也没有排队。
+		return "UNSUPPORTED: the command was NOT executed and was NOT submitted or queued for approval. Never tell the user it was submitted, queued or pending. State the boundary, then continue with an authorized alternative or ask the user."
 	case tools.ErrorScopeDenied, tools.ErrorRBACDenied, tools.ErrorAuthentication:
 		return "Permission denied: do not retry or switch tools to bypass authorization. Ask for the required access."
 	case tools.ErrorPolicyDenied, tools.ErrorTargetIsolation, tools.ErrorUpstreamDenied:

@@ -265,35 +265,120 @@ done:
 
 func TestChatMaxIterations(t *testing.T) {
 	fl := &fakeLLM{responses: []*llm.ChatResponse{
-		toolCallResp(call("c1", "get_pod", `{}`)),
-		toolCallResp(call("c2", "get_pod", `{}`)),
-		toolCallResp(call("c3", "get_pod", `{}`)),
-		toolCallResp(call("c4", "get_pod", `{}`)),
-		toolCallResp(call("c5", "get_pod", `{}`)),
-		toolCallResp(call("c6", "get_pod", `{}`)),
+		toolCallResp(call("c1", "get_pod", `{"name":"a"}`)),
+		toolCallResp(call("c2", "get_pod", `{"name":"b"}`)),
+		// 收口轮模型仍只返回工具调用：必须交付可读结论，而不是空答案或英文异常。
+		toolCallResp(call("c3", "get_pod", `{"name":"c"}`)),
 	}}
 	executed := 0
 	a, _ := testAgent(t, fl, []tools.Tool{&stubTool{name: "get_pod", readonly: true, executed: &executed}}, nil)
 	a.MaxIterations = 3
-	_, _, err := a.Chat(context.Background(), "q")
-	if err == nil || !strings.Contains(err.Error(), "max iterations") {
-		t.Fatalf("err = %v", err)
+	answer, _, err := a.Chat(context.Background(), "q")
+	if err != nil {
+		t.Fatalf("预算耗尽不应是请求失败: %v", err)
+	}
+	if !strings.Contains(answer, TerminalReasonMaxIterations) || !strings.Contains(answer, "2 次工具调用") {
+		t.Fatalf("answer = %q", answer)
+	}
+	if a.turn.TerminalReason != TerminalReasonMaxIterations || a.turn.ToolCalls != 2 {
+		t.Fatalf("turn = %+v", a.turn)
+	}
+	if len(fl.captured) != 3 || len(fl.captured[2]) == 0 {
+		t.Fatalf("requests = %d", len(fl.captured))
 	}
 }
 
 func TestChatMaxToolCalls(t *testing.T) {
 	executed := 0
 	fl := &fakeLLM{responses: []*llm.ChatResponse{
-		toolCallResp(call("c1", "get_pod", `{}`), call("c2", "get_pod", `{}`), call("c3", "get_pod", `{}`)),
+		toolCallResp(call("c1", "get_pod", `{"name":"a"}`), call("c2", "get_pod", `{"name":"b"}`), call("c3", "get_pod", `{"name":"c"}`)),
+		{Content: "已根据前两个 Pod 的证据给出部分结论"},
 	}}
 	a, _ := testAgent(t, fl, []tools.Tool{&stubTool{name: "get_pod", readonly: true, executed: &executed}}, nil)
 	a.MaxToolCalls = 2
-	_, _, err := a.Chat(context.Background(), "q")
-	if err == nil || !strings.Contains(err.Error(), "max tool calls") {
-		t.Fatalf("err = %v", err)
+	answer, _, err := a.Chat(context.Background(), "q")
+	if err != nil {
+		t.Fatalf("预算耗尽不应是请求失败: %v", err)
+	}
+	if answer != "已根据前两个 Pod 的证据给出部分结论" {
+		t.Fatalf("answer = %q", answer)
 	}
 	if executed != 2 {
 		t.Fatalf("executed = %d", executed)
+	}
+	if a.turn.ToolCalls != 2 {
+		t.Fatalf("turn tool calls = %d", a.turn.ToolCalls)
+	}
+}
+
+func TestChatMaxToolCallsWithoutClosingAnswer(t *testing.T) {
+	executed := 0
+	fl := &fakeLLM{responses: []*llm.ChatResponse{
+		toolCallResp(call("c1", "get_pod", `{"name":"a"}`), call("c2", "get_pod", `{"name":"b"}`)),
+		toolCallResp(call("c3", "get_pod", `{"name":"c"}`)),
+		// 收口轮 tools=None，模型仍无文本：交付预算兜底结论。
+		toolCallResp(call("c4", "get_pod", `{"name":"d"}`)),
+	}}
+	a, _ := testAgent(t, fl, []tools.Tool{&stubTool{name: "get_pod", readonly: true, executed: &executed}}, nil)
+	a.MaxToolCalls = 2
+	answer, _, err := a.Chat(context.Background(), "q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(answer, TerminalReasonMaxToolCalls) {
+		t.Fatalf("answer = %q", answer)
+	}
+	if executed != 2 || a.turn.TerminalReason != TerminalReasonMaxToolCalls {
+		t.Fatalf("executed = %d terminal = %q", executed, a.turn.TerminalReason)
+	}
+}
+
+func TestChatClosingMarkupDeliversFallbackConclusion(t *testing.T) {
+	executed := 0
+	markup := "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"kubectl\">\n<｜DSML｜ parameter name=\"command\" string=\"true\">kubectl get pods -n itp</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>"
+	fl := &fakeLLM{responses: []*llm.ChatResponse{
+		toolCallResp(call("c1", "get_pod", `{"name":"a"}`), call("c2", "get_pod", `{"name":"b"}`)),
+		toolCallResp(call("c3", "get_pod", `{"name":"c"}`)),
+		// 收口轮模型把工具调用标记当正文输出：不得原样交付，走兜底结论。
+		{Content: markup, FinishReason: "stop"},
+	}}
+	a, _ := testAgent(t, fl, []tools.Tool{&stubTool{name: "get_pod", readonly: true, executed: &executed}}, nil)
+	a.MaxToolCalls = 2
+	answer, _, err := a.Chat(context.Background(), "q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(answer, "DSML") || !strings.Contains(answer, TerminalReasonMaxToolCalls) {
+		t.Fatalf("answer = %q", answer)
+	}
+	if a.turn.TerminalReason != TerminalReasonMaxToolCalls {
+		t.Fatalf("terminal = %q", a.turn.TerminalReason)
+	}
+}
+
+func TestChatEmptyAnswerUsesFinishReason(t *testing.T) {
+	for _, tc := range []struct{ finish, want string }{
+		{"content_filter", "模型拒绝回答"},
+		{"stop", "未给出答案"},
+	} {
+		t.Run(tc.finish, func(t *testing.T) {
+			fl := &fakeLLM{responses: []*llm.ChatResponse{{FinishReason: tc.finish}}}
+			a, sess := testAgent(t, fl, nil, nil)
+			answer, _, err := a.Chat(context.Background(), "q")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(answer, tc.want) || !strings.Contains(answer, tc.finish) {
+				t.Fatalf("answer = %q", answer)
+			}
+			if a.turn.TerminalReason != TerminalReasonEmptyResponse || a.turn.FinishReason != tc.finish {
+				t.Fatalf("turn = %+v", a.turn)
+			}
+			last := sess.Messages[len(sess.Messages)-1]
+			if last.Role != "assistant" || last.Content != answer {
+				t.Fatalf("空答案未写回历史: %+v", last)
+			}
+		})
 	}
 }
 
@@ -509,7 +594,7 @@ func TestChatApprovalYesAndNoAskAgain(t *testing.T) {
 func TestChatBatchPreviewBudget(t *testing.T) {
 	executed := 0
 	fl := &fakeLLM{responses: []*llm.ChatResponse{
-		toolCallResp(call("c1", "get_pod", `{}`), call("c2", "get_pod", `{}`)),
+		toolCallResp(call("c1", "get_pod", `{"name":"a"}`), call("c2", "get_pod", `{"name":"b"}`)),
 		{Content: "基于现有证据回答"},
 	}}
 	a, sess := testAgent(t, fl, []tools.Tool{&stubTool{name: "get_pod", readonly: true, executed: &executed, result: &tools.ToolResult{Text: strings.Repeat("日志", 150)}}}, nil)

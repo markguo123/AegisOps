@@ -31,6 +31,8 @@ export interface SessionSummary {
 export interface ChatMessage {
   contractVersion?: string
   resultStatus?: string
+  /** D6 四态：done | boundary | transient | error。 */
+  resultClass?: string
   role: string
   type: string
   name?: string

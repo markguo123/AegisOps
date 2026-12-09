@@ -60,6 +60,21 @@ func validateBoundTargetArgv(argv []string) error {
 // 借鉴 kubectl-ai streaming.go：到时后捕获部分输出并标记 StreamTimeout，不阻塞 Agent Loop。
 const defaultStreamTimeout = 7 * time.Second
 
+// KubectlBinaryStatus 供工具可用性声明（prerequisites）求值：
+// 缺二进制是 FAILED，原因原文必须告知用户，而不是让模型反复重试。
+func (r *Runner) KubectlBinaryStatus() (bool, string) {
+	if r.bin != "kubectl" {
+		if _, err := os.Stat(r.bin); err != nil {
+			return false, err.Error()
+		}
+		return true, ""
+	}
+	if _, err := exec.LookPath("kubectl"); err != nil {
+		return false, err.Error()
+	}
+	return true, ""
+}
+
 // redactor 脱敏 kubectl 自由文本输出（FR-018；Redactor 编译正则只读，线程安全）。
 var redactor = security.NewRedactor()
 
@@ -131,6 +146,11 @@ func (r *Runner) RunKubectl(ctx context.Context, command string) (Result, error)
 			return Result{Command: command}, fmt.Errorf("%w：未装配绑定目标的临时凭据", ErrTargetIsolation)
 		}
 		return r.runReadOnlyProgram(ctx, command, analysis.Program)
+	}
+	// 过滤器参数不受支持是能力边界（UNSUPPORTED），不是目标隔离失败：
+	// 修正参数即可继续，不应诱导模型换集群或放弃调查（V4 P1 §3.3）。
+	if r.targetBound && analysis.FilterIssue {
+		return Result{Command: command}, fmt.Errorf("UNSUPPORTED: 只读组合中的过滤器参数不受支持（%s）；请修正参数或改用单条 kubectl 只读命令", analysis.Reason)
 	}
 	// 目标绑定模式：无法证明目标边界的 shell 命令一律拒绝，人工审批不放行。
 	// 覆盖重定向、命令替换、变量、awk/sed/xargs、任意解释器、环境赋值等全部

@@ -86,7 +86,7 @@ export const TOOL_ACTION_LABELS: Record<string, string> = {
   get_resources: '查询资源', get_statefulset: '查看 StatefulSet',
   get_secret_info: '检查 Secret 元数据', read_tool_result: '读取检查结果',
   kubectl: '执行集群命令', get_events: '查看集群事件',
-  list_skills: '查询技能', get_skill: '使用技能',
+  list_skills: '查询技能', fetch_skill: '使用技能',
 }
 
 export function toolActionLabel(name: string): string {

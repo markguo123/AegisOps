@@ -141,7 +141,10 @@ func (a *Agent) prepareContext(ctx context.Context, messages []llm.Message, sche
 		return nil, usage, fmt.Errorf("context budget: output reserve must be smaller than model window")
 	}
 	input := meter.estimate(messages, schemas)
-	if input <= inputBudget*4/5 {
+	// 压缩阈值按窗口 95%（含输出预留）计算：输入 + 输出预留超过 95% 才压缩，
+	// 避免正常回合被过早压缩掉证据。网关回退时 inputBudget 更紧，仍取更小值。
+	compactAt := min(inputBudget, a.ContextWindow*95/100-a.OutputTokens)
+	if input <= compactAt {
 		return messages, usage, nil
 	}
 	canContinue := func(err error) ([]llm.Message, llm.TokenUsage, error) {

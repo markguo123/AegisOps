@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-//go:embed skills/*.yaml
+//go:embed skills/*.yaml skills/*.md
 var builtinFS embed.FS
 
 // intentMaxHits 是单轮意图检索最多同时注入的 procedural Skill 数（P3.8.4 优化）：
@@ -29,9 +29,9 @@ type registry struct {
 	byNames map[string]bool
 }
 
-// NewBuiltin loads the five built-in domain skills embedded in the binary.
-// A schema error at startup aborts construction instead of silently dropping
-// a safety rule.
+// NewBuiltin loads the embedded built-in skills: structured domain YAMLs plus
+// procedural SKILL.md methodology docs (V4 P2). A schema error at startup aborts
+// construction instead of silently dropping a safety rule.
 func NewBuiltin() (Registry, error) {
 	r := &registry{byKind: map[string][]Skill{}, byNames: map[string]bool{}}
 	entries, err := builtinFS.ReadDir("skills")
@@ -39,23 +39,38 @@ func NewBuiltin() (Registry, error) {
 		return nil, fmt.Errorf("skills: read embedded builtin skills: %w", err)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".yaml") {
+		if entry.IsDir() {
 			continue
 		}
 		raw, err := builtinFS.ReadFile("skills/" + entry.Name())
 		if err != nil {
 			return nil, fmt.Errorf("skills: read %s: %w", entry.Name(), err)
 		}
-		var s Skill
-		if err := yaml.Unmarshal(raw, &s); err != nil {
-			return nil, fmt.Errorf("skills: decode %s: %w", entry.Name(), err)
-		}
-		if s.Source == "" {
-			s.Source = SourceBuiltin
-		}
-		s.Path = "builtin:" + entry.Name()
-		if err := r.Register(s); err != nil {
-			return nil, fmt.Errorf("skills: register %s: %w", entry.Name(), err)
+		switch {
+		case strings.HasSuffix(entry.Name(), ".yaml"):
+			var s Skill
+			if err := yaml.Unmarshal(raw, &s); err != nil {
+				return nil, fmt.Errorf("skills: decode %s: %w", entry.Name(), err)
+			}
+			if s.Source == "" {
+				s.Source = SourceBuiltin
+			}
+			s.Path = "builtin:" + entry.Name()
+			if err := r.Register(s); err != nil {
+				return nil, fmt.Errorf("skills: register %s: %w", entry.Name(), err)
+			}
+		case strings.HasSuffix(entry.Name(), ".md"):
+			docs, err := ParseProceduralDocs(raw)
+			if err != nil {
+				return nil, fmt.Errorf("skills: parse %s: %w", entry.Name(), err)
+			}
+			for _, s := range docs {
+				s.Source = SourceBuiltin
+				s.Path = "builtin:" + entry.Name()
+				if err := r.Register(s); err != nil {
+					return nil, fmt.Errorf("skills: register %s: %w", entry.Name(), err)
+				}
+			}
 		}
 	}
 	if len(r.skills) == 0 {
@@ -77,7 +92,7 @@ func (r *registry) List() []Skill {
 }
 
 // FindByName 按名称精确查找（大小写不敏感），返回是否命中。显式 @name 指定与
-// get_skill 工具都用它解析，保证只命中已启用（registry 内）的 Skill。
+// fetch_skill 工具都用它解析，保证只命中已启用（registry 内）的 Skill。
 func FindByName(reg Registry, name string) (Skill, bool) {
 	needle := strings.ToLower(strings.TrimSpace(name))
 	if needle == "" {

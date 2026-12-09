@@ -81,7 +81,7 @@ func TestUpdatePlanRejectsInvalidItems(t *testing.T) {
 	cases := map[string]string{
 		"empty":         `{"items":[]}`,
 		"duplicate id":  `{"items":[{"id":"a","title":"x","status":"pending"},{"id":"a","title":"y","status":"pending"}]}`,
-		"bad status":    `{"items":[{"id":"a","title":"x","status":"finished"}]}`,
+		"bad status":    `{"items":[{"id":"a","title":"x","status":"blocked"}]}`,
 		"missing title": `{"items":[{"id":"a","title":" ","status":"pending"}]}`,
 	}
 	for name, args := range cases {
