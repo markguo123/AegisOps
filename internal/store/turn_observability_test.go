@@ -91,3 +91,60 @@ func TestTurnObservabilityRoundtrip(t *testing.T) {
 		t.Fatalf("future window should be empty: %+v", none)
 	}
 }
+
+// 平台 Web 聊天经 CommitChat/upsertTurnTx 落库（loop 在 Flow 非 nil 时跳过
+// TurnUpdated），该路径曾只写 14 列导致观测字段全 0；此处守住全字段保留。
+func TestCommitChatPreservesTurnObservability(t *testing.T) {
+	st, err := OpenSQLite("file:turn-commit-obs-" + randID() + "?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cs, ok := st.(ChatStore)
+	if !ok {
+		t.Fatal("store does not implement ChatStore")
+	}
+	turn := &session.Turn{
+		ID: "t-commit", SessionID: "s-commit", UserID: "u1", Status: session.TurnDone,
+		Input: "排查", Output: "结论",
+		Token:          session.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15, CachedTokens: 6, ReasoningTokens: 2},
+		FinishReason:   "stop",
+		TerminalReason: "done",
+		ToolCalls:      4,
+		Budget:         session.TurnBudget{Window: 128000, OutputReserve: 64000, InputEstimate: 900, InputActual: 1200, ResultLimit: 32768},
+		FailureCounts:  map[string]int{"SCOPE_DENIED": 1},
+		Approvals:      2,
+		ApprovalWaitMs: 4500,
+		ConfigSnapshot: `{"model":"m"}`,
+		TruncatedTools: 1,
+		SynonymRetries: 1,
+	}
+	if _, err := cs.CommitChat(ctx, ChatCommit{
+		SessionID: "s-commit", CommandID: "cmd-1", Turn: turn,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Turns().Get(ctx, turn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ToolCalls != 4 || got.FinishReason != "stop" || got.TerminalReason != "done" {
+		t.Fatalf("terminal facts = %+v", got)
+	}
+	if got.Token.CachedTokens != 6 || got.Token.ReasoningTokens != 2 {
+		t.Fatalf("token details = %+v", got.Token)
+	}
+	if got.Budget != turn.Budget {
+		t.Fatalf("budget = %+v", got.Budget)
+	}
+	if got.FailureCounts["SCOPE_DENIED"] != 1 || got.Approvals != 2 || got.ApprovalWaitMs != 4500 {
+		t.Fatalf("failure/approval = %+v", got)
+	}
+	if got.ConfigSnapshot != `{"model":"m"}` || got.TruncatedTools != 1 || got.SynonymRetries != 1 {
+		t.Fatalf("snapshot/truncation/retry = %+v", got)
+	}
+}

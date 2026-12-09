@@ -284,13 +284,21 @@ func upsertTurnTx(ctx context.Context, tx *sql.Tx, d dialect, t *session.Turn, n
 	}
 	t.UpdatedAt = now
 	cols := []string{"id", "session_id", "user_id", "status", "input", "output", "error",
-		"prompt_tokens", "completion_tokens", "total_tokens", "started_at", "finished_at", "created_at", "updated_at"}
+		"prompt_tokens", "completion_tokens", "total_tokens", "started_at", "finished_at", "created_at", "updated_at",
+		"finish_reason", "terminal_reason", "tool_calls",
+		"budget_window", "budget_output_reserve", "budget_input_estimate", "budget_input_actual", "budget_result_limit",
+		"cached_tokens", "reasoning_tokens", "failure_counts", "approvals", "approval_wait_ms", "config_snapshot",
+		"truncated_tools", "synonym_retries"}
 	query := d.upsert("turns", cols, []string{"id"}, cols[1:])
 	_, err := tx.ExecContext(ctx, query,
 		t.ID, t.SessionID, t.UserID, string(t.Status),
 		redactJSONPayload(t.Input), redactJSONPayload(t.Output), redactJSONPayload(t.Error),
 		t.Token.PromptTokens, t.Token.CompletionTokens, t.Token.TotalTokens,
-		optionalTime(t.StartedAt), nilTime(t.FinishedAt), t.CreatedAt, t.UpdatedAt)
+		optionalTime(t.StartedAt), nilTime(t.FinishedAt), t.CreatedAt, t.UpdatedAt,
+		t.FinishReason, t.TerminalReason, t.ToolCalls,
+		t.Budget.Window, t.Budget.OutputReserve, t.Budget.InputEstimate, t.Budget.InputActual, t.Budget.ResultLimit,
+		t.Token.CachedTokens, t.Token.ReasoningTokens, failureCountsJSON(t.FailureCounts), t.Approvals, t.ApprovalWaitMs, t.ConfigSnapshot,
+		t.TruncatedTools, t.SynonymRetries)
 	if err != nil {
 		return fmt.Errorf("upsert turn: %w", err)
 	}
