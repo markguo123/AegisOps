@@ -139,12 +139,7 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 				stopRetention()
 				<-retentionDone
 			}()
-			var chatMetrics service.ChatMetricsProvider
-			if mp, ok := chat.(service.ChatMetricsProvider); ok {
-				chatMetrics = mp
-			}
 			platformHandler := server.NewWithPlatform(scanSvc, authSvc, settingsSvc, auditSvc).
-				WithChatMetrics(chatMetrics).
 				WithModelProfiles(func(ctx context.Context) (*config.Config, error) {
 					return settingsSvc.LoadRuntimeConfig(ctx, cfg)
 				}).

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -219,6 +220,16 @@ func (s *dbStore) CommitChat(ctx context.Context, c ChatCommit) (ChatCommitResul
 	if err != nil {
 		return ChatCommitResult{}, err
 	}
+	// 观测列在事务提交之后旁路补写：写失败只留痕，不得回滚已提交的交付。
+	for _, turn := range append([]*session.Turn{c.Turn}, c.ExtraTurns...) {
+		if turn == nil {
+			continue
+		}
+		if err := s.writeTurnObservability(ctx, turn); err != nil {
+			slog.Warn("chat: turn 观测字段写入失败（不影响本轮交付）",
+				"session_id", c.SessionID, "turn_id", turn.ID, "err", err)
+		}
+	}
 	return result, nil
 }
 
@@ -286,9 +297,7 @@ func upsertTurnTx(ctx context.Context, tx *sql.Tx, d dialect, t *session.Turn, n
 	cols := []string{"id", "session_id", "user_id", "status", "input", "output", "error",
 		"prompt_tokens", "completion_tokens", "total_tokens", "started_at", "finished_at", "created_at", "updated_at",
 		"finish_reason", "terminal_reason", "tool_calls",
-		"budget_window", "budget_output_reserve", "budget_input_estimate", "budget_input_actual", "budget_result_limit",
-		"cached_tokens", "reasoning_tokens", "failure_counts", "approvals", "approval_wait_ms", "config_snapshot",
-		"truncated_tools", "synonym_retries"}
+		"budget_window", "budget_output_reserve", "budget_input_estimate", "budget_input_actual", "budget_result_limit"}
 	query := d.upsert("turns", cols, []string{"id"}, cols[1:])
 	_, err := tx.ExecContext(ctx, query,
 		t.ID, t.SessionID, t.UserID, string(t.Status),
@@ -296,11 +305,26 @@ func upsertTurnTx(ctx context.Context, tx *sql.Tx, d dialect, t *session.Turn, n
 		t.Token.PromptTokens, t.Token.CompletionTokens, t.Token.TotalTokens,
 		optionalTime(t.StartedAt), nilTime(t.FinishedAt), t.CreatedAt, t.UpdatedAt,
 		t.FinishReason, t.TerminalReason, t.ToolCalls,
-		t.Budget.Window, t.Budget.OutputReserve, t.Budget.InputEstimate, t.Budget.InputActual, t.Budget.ResultLimit,
-		t.Token.CachedTokens, t.Token.ReasoningTokens, failureCountsJSON(t.FailureCounts), t.Approvals, t.ApprovalWaitMs, t.ConfigSnapshot,
-		t.TruncatedTools, t.SynonymRetries)
+		t.Budget.Window, t.Budget.OutputReserve, t.Budget.InputEstimate, t.Budget.InputActual, t.Budget.ResultLimit)
 	if err != nil {
 		return fmt.Errorf("upsert turn: %w", err)
+	}
+	return nil
+}
+
+// writeTurnObservability 在终态事务之外补写纯观测列（token 分项、失败分类、审批等待、
+// 配置快照、截断与同参重试）。这些列与交付无关，一旦和终态、模型历史同事务，任何观测
+// 侧的写入失败（列宽、编码、容量）都会回滚整轮交付并丢掉会话历史。失败只留痕，不影响
+// 本轮结果。
+func (s *dbStore) writeTurnObservability(ctx context.Context, t *session.Turn) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE turns SET cached_tokens=?, reasoning_tokens=?, failure_counts=?, approvals=?, approval_wait_ms=?,
+			config_snapshot=?, truncated_tools=?, synonym_retries=?
+		WHERE id=?`,
+		t.Token.CachedTokens, t.Token.ReasoningTokens, failureCountsJSON(t.FailureCounts), t.Approvals, t.ApprovalWaitMs,
+		t.ConfigSnapshot, t.TruncatedTools, t.SynonymRetries, t.ID)
+	if err != nil {
+		return fmt.Errorf("update turn observability: %w", err)
 	}
 	return nil
 }

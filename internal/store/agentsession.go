@@ -151,30 +151,6 @@ func (st *turnStore) Delete(ctx context.Context, id string) error {
 	return ensureAffected(res, "delete turn")
 }
 
-// ListRecent 返回时间窗内最近的 Turn（生产指标聚合用，V4 P3 D8）。
-// 不进 TurnStore 接口：metrics 服务按可选接口断言，测试 fake 不受影响。
-func (st *turnStore) ListRecent(ctx context.Context, since time.Time, limit int) ([]*session.Turn, error) {
-	if limit <= 0 || limit > 5000 {
-		limit = 5000
-	}
-	rows, err := st.s.db.QueryContext(ctx, `
-		SELECT `+turnColumns+`
-		FROM turns WHERE created_at >= ? ORDER BY created_at DESC, id DESC LIMIT ?`, since, limit)
-	if err != nil {
-		return nil, fmt.Errorf("list recent turns: %w", err)
-	}
-	defer rows.Close()
-	var out []*session.Turn
-	for rows.Next() {
-		t, err := scanTurn(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan recent turn: %w", err)
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
-}
-
 // SumTokensBySession 汇总一个会话内所有 Turn 的 token 用量（P2.13）。
 // 会话为空（无轮次）时返回零值，不是错误。
 func (st *turnStore) SumTokensBySession(ctx context.Context, sessionID string) (session.TokenUsage, error) {
