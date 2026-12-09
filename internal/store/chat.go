@@ -289,15 +289,23 @@ func lookupChatCommit(ctx context.Context, tx *sql.Tx, sessionID, commandID stri
 	return true, first, last, nil
 }
 
+// turnUpsertColumns 是交付事务写入的 turns 列。观测列在这里只写零值占位：V19 之后
+// failure_counts/config_snapshot 在 MySQL 上是 MEDIUMTEXT NOT NULL 且长文本不能带
+// DEFAULT，INSERT 省略它们会 Error 1364 让整轮交付失败。真实观测值由
+// writeTurnObservability 在提交后旁路补写，观测载荷始终不进交付事务。
+var turnUpsertColumns = []string{"id", "session_id", "user_id", "status", "input", "output", "error",
+	"prompt_tokens", "completion_tokens", "total_tokens", "started_at", "finished_at", "created_at", "updated_at",
+	"finish_reason", "terminal_reason", "tool_calls",
+	"budget_window", "budget_output_reserve", "budget_input_estimate", "budget_input_actual", "budget_result_limit",
+	"cached_tokens", "reasoning_tokens", "failure_counts", "approvals", "approval_wait_ms", "config_snapshot",
+	"truncated_tools", "synonym_retries"}
+
 func upsertTurnTx(ctx context.Context, tx *sql.Tx, d dialect, t *session.Turn, now time.Time) error {
 	if t.CreatedAt.IsZero() {
 		t.CreatedAt = now
 	}
 	t.UpdatedAt = now
-	cols := []string{"id", "session_id", "user_id", "status", "input", "output", "error",
-		"prompt_tokens", "completion_tokens", "total_tokens", "started_at", "finished_at", "created_at", "updated_at",
-		"finish_reason", "terminal_reason", "tool_calls",
-		"budget_window", "budget_output_reserve", "budget_input_estimate", "budget_input_actual", "budget_result_limit"}
+	cols := turnUpsertColumns
 	query := d.upsert("turns", cols, []string{"id"}, cols[1:])
 	_, err := tx.ExecContext(ctx, query,
 		t.ID, t.SessionID, t.UserID, string(t.Status),
@@ -305,7 +313,8 @@ func upsertTurnTx(ctx context.Context, tx *sql.Tx, d dialect, t *session.Turn, n
 		t.Token.PromptTokens, t.Token.CompletionTokens, t.Token.TotalTokens,
 		optionalTime(t.StartedAt), nilTime(t.FinishedAt), t.CreatedAt, t.UpdatedAt,
 		t.FinishReason, t.TerminalReason, t.ToolCalls,
-		t.Budget.Window, t.Budget.OutputReserve, t.Budget.InputEstimate, t.Budget.InputActual, t.Budget.ResultLimit)
+		t.Budget.Window, t.Budget.OutputReserve, t.Budget.InputEstimate, t.Budget.InputActual, t.Budget.ResultLimit,
+		0, 0, "", 0, 0, "", 0, 0)
 	if err != nil {
 		return fmt.Errorf("upsert turn: %w", err)
 	}
