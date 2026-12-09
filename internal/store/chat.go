@@ -578,6 +578,8 @@ func readSnapshotTurns(ctx context.Context, tx *sql.Tx, sessionID string, limit 
 		SELECT id, session_id, status, input, output, error,
 			prompt_tokens, completion_tokens, total_tokens, started_at, finished_at, updated_at,
 			finish_reason, terminal_reason, tool_calls,
+			cached_tokens, reasoning_tokens, failure_counts, approvals, approval_wait_ms, config_snapshot,
+			truncated_tools, synonym_retries,
 			(SELECT e.payload FROM chat_events e WHERE e.session_id = turns.session_id
 				AND e.turn_id = turns.id AND e.event_type = 'turn.status' ORDER BY e.seq DESC LIMIT 1),
 			(SELECT e.payload FROM chat_events e WHERE e.session_id = turns.session_id
@@ -599,10 +601,13 @@ func readSnapshotTurns(ctx context.Context, tx *sql.Tx, sessionID string, limit 
 		t := &session.Turn{}
 		var started, finished sql.NullTime
 		var statusPayload, planPayload []byte
+		var failureCounts string
 		if err := rows.Scan(&t.ID, &t.SessionID, &t.Status, &t.Input, &t.Output, &t.Error,
 			&t.Token.PromptTokens, &t.Token.CompletionTokens, &t.Token.TotalTokens,
 			&started, &finished, &t.UpdatedAt,
-			&t.FinishReason, &t.TerminalReason, &t.ToolCalls, &statusPayload, &planPayload); err != nil {
+			&t.FinishReason, &t.TerminalReason, &t.ToolCalls,
+			&t.Token.CachedTokens, &t.Token.ReasoningTokens, &failureCounts, &t.Approvals, &t.ApprovalWaitMs, &t.ConfigSnapshot,
+			&t.TruncatedTools, &t.SynonymRetries, &statusPayload, &planPayload); err != nil {
 			return nil, nil, fmt.Errorf("scan snapshot turn: %w", err)
 		}
 		if started.Valid {
@@ -615,7 +620,14 @@ func readSnapshotTurns(ctx context.Context, tx *sql.Tx, sessionID string, limit 
 			FinishReason: t.FinishReason, TerminalReason: t.TerminalReason, ToolCalls: t.ToolCalls,
 			Usage: sse.TokenUsage{
 				PromptTokens: t.Token.PromptTokens, CompletionTokens: t.Token.CompletionTokens, TotalTokens: t.Token.TotalTokens,
+				CachedTokens: t.Token.CachedTokens, ReasoningTokens: t.Token.ReasoningTokens,
 			},
+			FailureCounts: t.FailureCounts, Approvals: t.Approvals, ApprovalWaitMs: t.ApprovalWaitMs,
+			ConfigSnapshot: t.ConfigSnapshot, TruncatedTools: t.TruncatedTools, SynonymRetries: t.SynonymRetries,
+		}
+		if failureCounts != "" {
+			_ = json.Unmarshal([]byte(failureCounts), &t.FailureCounts)
+			view.FailureCounts = t.FailureCounts
 		}
 		if len(statusPayload) > 0 {
 			var stored struct {

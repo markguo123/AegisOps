@@ -473,6 +473,7 @@ func (w *chatWriter) handleFinish(f *flowFinish) error {
 				Usage: sse.TokenUsage{
 					PromptTokens: f.turn.Token.PromptTokens, CompletionTokens: f.turn.Token.CompletionTokens,
 					TotalTokens: f.turn.Token.TotalTokens,
+					CachedTokens: f.turn.Token.CachedTokens, ReasoningTokens: f.turn.Token.ReasoningTokens,
 				},
 			}),
 			sse.NewEvent(w.sessionID, f.turn.ID, sse.EventTurnStatus, sse.TurnStatusData{
@@ -483,6 +484,7 @@ func (w *chatWriter) handleFinish(f *flowFinish) error {
 				Usage: sse.TokenUsage{
 					PromptTokens: f.turn.Token.PromptTokens, CompletionTokens: f.turn.Token.CompletionTokens,
 					TotalTokens: f.turn.Token.TotalTokens,
+					CachedTokens: f.turn.Token.CachedTokens, ReasoningTokens: f.turn.Token.ReasoningTokens,
 				},
 			}),
 		)

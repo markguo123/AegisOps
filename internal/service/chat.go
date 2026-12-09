@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -816,6 +817,7 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 		Tracer:         tracer,
 		SkillContext:   skillCtx,
 		SkillCatalog:   tools.RenderSkillCatalog(liveReg),
+		ConfigSnapshot: chatConfigSnapshot(cfg, selected),
 		MaxIterations:  cfg.Agent.MaxIterations,
 		MaxToolCalls:   cfg.Agent.MaxToolCalls,
 		Timeout:        cfg.Agent.Timeout,
@@ -1445,4 +1447,30 @@ func boolPtr(v any) *bool {
 		return nil
 	}
 	return &b
+}
+
+// chatConfigSnapshot 生成本轮生效配置的脱敏快照（V4 P3 D8）：只含影响
+// Agent 行为的开关与预算，不含 endpoint/api key 等凭据与连接信息。
+func chatConfigSnapshot(cfg *config.Config, modelID string) string {
+	b, err := json.Marshal(map[string]any{
+		"model":                 modelID,
+		"tool_calling":          cfg.Agent.ToolCalling,
+		"max_iterations":        cfg.Agent.MaxIterations,
+		"max_tool_calls":        cfg.Agent.MaxToolCalls,
+		"timeout_seconds":       int(cfg.Agent.Timeout.Seconds()),
+		"context_window":        cfg.Agent.ContextWindow,
+		"output_tokens":         agent.OutputBudget(cfg.Agent.ContextWindow, cfg.LLM.MaxTokens),
+		"result_max_bytes":      cfg.Agent.ResultMaxBytes,
+		"turn_max_bytes":        cfg.Agent.TurnMaxBytes,
+		"approval_mode":         cfg.Agent.ApprovalMode,
+		"require_approval":      cfg.Agent.RequireApproval,
+		"secret_access":         cfg.Agent.Secret.Access,
+		"exec_shell_enabled":    cfg.Platform.Exec.ShellEnabled,
+		"exec_auto_approve_disabled": cfg.Platform.Exec.AutoApproveDisabled,
+		"disabled_tools":        cfg.Agent.DisabledTools,
+	})
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }

@@ -60,6 +60,13 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '审计中心', permission: PERM.auditRead },
       },
       {
+        // V4 P3 D8 生产指标看板：仅管理员（后端要求 "*"）。
+        path: 'metrics',
+        name: 'metrics',
+        component: () => import('@/views/metrics/MetricsView.vue'),
+        meta: { title: '生产指标', permission: '*' },
+      },
+      {
         path: 'settings',
         name: 'settings',
         component: () => import('@/views/settings/SettingsView.vue'),

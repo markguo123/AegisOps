@@ -49,13 +49,14 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 		turnID = newID()
 	}
 	a.turn = &session.Turn{
-		ID:        turnID,
-		SessionID: a.Session.ID,
-		UserID:    a.TurnUserID,
-		Status:    session.TurnPending,
-		Input:     query,
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+		ID:             turnID,
+		SessionID:      a.Session.ID,
+		UserID:         a.TurnUserID,
+		Status:         session.TurnPending,
+		Input:          query,
+		ConfigSnapshot: a.ConfigSnapshot,
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
 	}
 	_ = a.turn.Start()
 	a.trace().TurnStarted(ctx, a.turn)
@@ -189,7 +190,16 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 		// 每次模型调用有自己的消息与 invocation_id；正文先建立 part 再接收增量。
 		a.beginFlowMessage(ctx)
 		a.flowTurnStatus(ctx, sse.TurnRunning, "", sse.ActivityGenerating, "")
-		resp, streamed, err := a.chatOnce(ctx, mode, req)
+		modelStarted := time.Now()
+		spanCtx, modelSpan := startModelSpan(ctx, a.modelID)
+		resp, streamed, err := a.chatOnce(spanCtx, mode, req)
+		usageView := tokenUsageView{model: a.modelID}
+		if resp != nil {
+			usageView.prompt = resp.Usage.PromptTokens
+			usageView.completion = resp.Usage.CompletionTokens
+			usageView.total = resp.Usage.TotalTokens
+		}
+		endModelSpan(modelSpan, usageView, err, time.Since(modelStarted))
 		if errors.Is(ctx.Err(), context.Canceled) {
 			a.interruptFlowMessage(ctx, nil)
 			a.completeStep(ctx, reason, false, "已停止")
@@ -217,7 +227,7 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 				msgs[0] = llm.Message{Role: "system", Content: a.systemPromptFor("shim") + podContext}
 				continue
 			}
-			a.audit(ctx, audit.ActionLLMError, map[string]any{"error": err.Error()})
+			a.audit(ctx, audit.ActionLLMError, map[string]any{"error": err.Error(), "request_status": string(llm.ClassifyRequestStatus(err))})
 			a.interruptFlowMessage(ctx, err)
 			a.completeStep(ctx, reason, false, err.Error())
 			// 软预算到期：走同一收口机制，用独立 context 交付部分结论。
@@ -232,7 +242,7 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			answer, deliveredUsage, _ := a.deliverFinal(ctx, nil, message, usage, "", TerminalReasonModelFailed, toolCallsTotal, true)
 			return answer, deliveredUsage, err
 		}
-		a.audit(ctx, audit.ActionLLMResponse, map[string]any{"usage": resp.Usage, "toolCalls": len(resp.ToolCalls), "stream": streamed, "finish_reason": resp.FinishReason})
+		a.audit(ctx, audit.ActionLLMResponse, map[string]any{"usage": resp.Usage, "toolCalls": len(resp.ToolCalls), "stream": streamed, "finish_reason": resp.FinishReason, "request_status": string(llm.RequestSuccess)})
 		usage = addUsage(usage, resp.Usage)
 		if resp.Usage.PromptTokens > 0 {
 			meter.observe(rawEstimate, resp.Usage.PromptTokens)
@@ -260,7 +270,7 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 		}
 		if err != nil {
 			message := "模型输出无法解析（MODEL_RESPONSE_INVALID），本轮已终止；请重试或更换模型。"
-			a.audit(ctx, audit.ActionLLMError, map[string]any{"error": err.Error()})
+			a.audit(ctx, audit.ActionLLMError, map[string]any{"error": err.Error(), "request_status": string(llm.RequestError)})
 			a.EmitCritical(Message{Source: SourceAgent, Type: MessageTypeError, Payload: message})
 			a.completeFlowMessage(ctx, sse.PurposePending, "", err)
 			a.flowNotice(ctx, sse.NoticeError, "MODEL_RESPONSE_INVALID", message)
@@ -380,11 +390,13 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			switch {
 			case readonlyDone[failureKey]:
 				// 成功的只读调用同样拦：结果已在上下文里，重复调用只烧预算。
+				a.turn.SynonymRetries++
 				tr = tools.ResultErrorWithCode(tools.ErrorUnsupported,
 					"本会话已用完全相同参数调用过该工具且已成功，结果已在上方；请换工具或改参数继续调查。")
 			case failedToolCalls[failureKey] > 0 && (!retryableFailures[failureKey] || failedToolCalls[failureKey] >= 2):
 				// 同一工具、同一参数已经失败过，禁止原样重试；
 				// 让 LLM 更换参数或选择替代工具，避免耗尽工具调用预算。
+				a.turn.SynonymRetries++
 				tr = tools.ResultErrorWithCode(tools.ErrorUnsupported,
 					"本会话已用完全相同参数调用过该工具且未成功；请换工具或改参数继续调查，不要原样重试。")
 			case batchDeclined[call.ID]:
@@ -407,6 +419,15 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			retryableFailures[failureKey] = readonly && (code == tools.ErrorTimeout || code == tools.ErrorClusterUnavailable)
 			durationMs := time.Since(started).Milliseconds()
 			ok := presentation.Ok
+			if tr.Truncated {
+				a.turn.TruncatedTools++
+			}
+			if !ok && code != "" {
+				if a.turn.FailureCounts == nil {
+					a.turn.FailureCounts = map[string]int{}
+				}
+				a.turn.FailureCounts[code]++
+			}
 		if ok {
 			trackVerification(call, tr, pendingVerify)
 		}
@@ -1107,7 +1128,14 @@ func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approve
 // executeTool 校验并执行单个工具调用；写操作先走审批（Approver）。
 // batchApproved=true 时跳过个体审批（已被批量审批预授权）。
 // 错误以 ToolResult 回传 LLM，不中断 Loop。
-func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApproved bool, record *sse.ToolCall) tools.ToolResult {
+func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApproved bool, record *sse.ToolCall) (result tools.ToolResult) {
+	// OTel 工具 span（V4 P3 D8）：span 名即工具名，input/output 脱敏后记录。
+	toolSpanStarted := time.Now()
+	ctx, toolSpan := startToolSpan(ctx, call.Name, truncateText(a.redactSensitive(string(call.Arguments)), 512))
+	defer func() {
+		p := tools.Present(result)
+		endToolSpan(toolSpan, call.Name, truncateText(a.redactSensitive(result.Text), 512), p.ErrorCode, p.ExitCode, p.Ok, time.Since(toolSpanStarted))
+	}()
 	executionStarted := false
 	defer func() {
 		if !executionStarted {
@@ -1313,7 +1341,10 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 				interaction.Options = append(interaction.Options, sse.ChoiceOption{Label: option.Label, Value: option.Value})
 			}
 			a.flowInteraction(ctx, interaction)
+			approvalStarted := time.Now()
 			choice, err := a.confirmApproval(ctx, prompt, approvalOptions, plan, call.ID, interaction.InteractionID)
+			a.turn.Approvals++
+			a.turn.ApprovalWaitMs += time.Since(approvalStarted).Milliseconds()
 			if mandatoryHuman && choice != ChoiceYes && choice != ChoiceNo && err == nil {
 				choice = ChoiceNo
 			}
@@ -1623,5 +1654,7 @@ func addUsage(a, b llm.TokenUsage) llm.TokenUsage {
 		PromptTokens:     a.PromptTokens + b.PromptTokens,
 		CompletionTokens: a.CompletionTokens + b.CompletionTokens,
 		TotalTokens:      a.TotalTokens + b.TotalTokens,
+		CachedTokens:     a.CachedTokens + b.CachedTokens,
+		ReasoningTokens:  a.ReasoningTokens + b.ReasoningTokens,
 	}
 }

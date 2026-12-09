@@ -155,6 +155,33 @@ describe('D8 回合终态导出', () => {
     expect(md).toContain('单结果上限 19660')
   })
 
+  it('V4 P3：导出 token 分项、失败分类、审批等待与配置快照', () => {
+    const md = buildSessionMarkdown([], {
+      id: 's1',
+      turns: [{
+        turn_id: 'turn-2',
+        session_id: 's1',
+        status: 'done',
+        usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, cached_tokens: 64, reasoning_tokens: 8 },
+        tool_calls: 4,
+        failure_counts: { SCOPE_DENIED: 1, TIMEOUT: 2 },
+        approvals: 2,
+        approval_wait_ms: 4500,
+        truncated_tools: 1,
+        synonym_retries: 1,
+        config_snapshot: '{"model":"qwen-plus"}',
+        revision: 1,
+      }],
+    })
+    expect(md).toContain('缓存命中 64')
+    expect(md).toContain('思考 8')
+    expect(md).toContain('失败分类计数：SCOPE_DENIED×1 / TIMEOUT×2')
+    expect(md).toContain('真人审批：2 次，累计等待 4.5s')
+    expect(md).toContain('被截断的工具结果：1')
+    expect(md).toContain('被拦截的同参重试：1')
+    expect(md).toContain('配置快照：{"model":"qwen-plus"}')
+  })
+
   it('boundary 工具导出为「平台边界（命令未被执行）」而非失败', () => {
     const md = buildSessionMarkdown([{
       role: 'tool', type: 'tool-call-response', name: 'kubectl', ok: false,

@@ -99,6 +99,8 @@ func DefaultAPIPolicy() *permission.Policy {
 		permission.Rule{Method: "PATCH", Path: "/api/v1/skills/{name}/enabled", Access: permission.AccessPermission, Permission: permission.SkillManage},
 		// 审计中心（P4.7 / 方案 28 §2）：列表与详情都要求 audit.read。admin 的 "*"
 		// 天然满足；其他角色只有被显式授予 audit.read 才能读，网关不放宽。
+		// 生产指标看板（V4 P3 D8）：平台运行口径，仅管理员（"*"）。
+		permission.Rule{Method: "GET", Path: "/api/v1/chat/metrics", Access: permission.AccessPermission, Permission: "*"},
 		permission.Rule{Method: "GET", Path: "/api/v1/audit/events", Access: permission.AccessPermission, Permission: permission.AuditRead},
 		permission.Rule{Method: "GET", Path: "/api/v1/audit/events/{id}", Access: permission.AccessPermission, Permission: permission.AuditRead},
 		// 报告（P8.5）：只登记「必须登录」，可见性由 owner 与集群授权在 handler 里判定。

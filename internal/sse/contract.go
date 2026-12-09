@@ -227,6 +227,8 @@ type TokenUsage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
+	CachedTokens     int `json:"cached_tokens,omitempty"`
+	ReasoningTokens  int `json:"reasoning_tokens,omitempty"`
 }
 
 // Zero 判断是否没有用量。
@@ -418,6 +420,13 @@ type TurnView struct {
 	FinishReason   string     `json:"finish_reason,omitempty"`
 	TerminalReason string     `json:"terminal_reason,omitempty"`
 	ToolCalls      int        `json:"tool_calls,omitempty"`
+	// 生产指标与导出（V4 P3 D8）：失败分类、审批等待与配置快照。
+	FailureCounts  map[string]int `json:"failure_counts,omitempty"`
+	Approvals      int            `json:"approvals,omitempty"`
+	ApprovalWaitMs int64          `json:"approval_wait_ms,omitempty"`
+	ConfigSnapshot string         `json:"config_snapshot,omitempty"`
+	TruncatedTools int            `json:"truncated_tools,omitempty"`
+	SynonymRetries int            `json:"synonym_retries,omitempty"`
 	StartedAt      *time.Time `json:"started_at,omitempty"`
 	FinishedAt     *time.Time `json:"finished_at,omitempty"`
 	Revision       uint64     `json:"revision"`
