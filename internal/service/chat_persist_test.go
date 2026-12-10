@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -14,6 +15,20 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/tools"
 	"k8s.io/client-go/kubernetes/fake"
 )
+
+// TestMain 把 HOME 指向临时目录，避免 service 测试通过 config.Load 读到
+// 开发者本机的 ~/.aegisops/config.yaml，导致用例随本地环境失败。
+func TestMain(m *testing.M) {
+	home, err := os.MkdirTemp("", "aegisops-service-test-home-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	os.Setenv("USERPROFILE", home)
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
+}
 
 func persistTestStore(t *testing.T, opts ...store.Option) store.Store {
 	t.Helper()

@@ -7,6 +7,20 @@ import (
 	"time"
 )
 
+// TestMain 把 HOME 指向临时目录，避免测试读到开发者本机的
+// ~/.aegisops/config.yaml（常见为 driver=mysql + 空 DSN），保证配置测试可重复。
+func TestMain(m *testing.M) {
+	home, err := os.MkdirTemp("", "aegisops-config-test-home-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	os.Setenv("USERPROFILE", home)
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
+}
+
 func TestDefaults(t *testing.T) {
 	cfg, err := Load(LoadOptions{NoEnv: true})
 	if err != nil {

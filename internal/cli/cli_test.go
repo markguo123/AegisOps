@@ -14,6 +14,20 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/service"
 )
 
+// TestMain 把 HOME 指向临时目录，避免 CLI 测试通过 config.Load 读到开发者
+// 本机的 ~/.aegisops/config.yaml，导致用例随本地环境失败。
+func TestMain(m *testing.M) {
+	home, err := os.MkdirTemp("", "aegisops-cli-test-home-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	os.Setenv("USERPROFILE", home)
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
+}
+
 type fakeScan struct {
 	result  *model.ScanResult
 	runErr  error
