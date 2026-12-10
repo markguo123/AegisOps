@@ -26,7 +26,7 @@
 
 ## 脚本入口、依赖与文件
 
-用户可粘贴脚本、上传文件、选择登记脚本，或指定已纳管主机上的脚本路径。一次性输入经鉴权保存为有摘要的制品；登记脚本还保存版本与参数 schema。审批卡展示实际内容、解释器、参数、执行位置、所需凭据用途和预期影响。一次批准只消费一次启动许可。只读脚本同样使用对应执行环境；平台内置结构化读写继续走 Tool Executor。
+用户可粘贴脚本、上传文件、选择登记脚本，或指定已纳管主机上的脚本路径。一次性输入经鉴权保存为有摘要的制品；登记脚本还保存版本与参数 schema。审批卡展示实际内容、解释器、参数、执行位置、所需凭据用途和预期影响。一次批准只消费一次启动许可。只读脚本同样使用对应执行环境；平台内置结构化读写继续走 Tool Executor。平台内置诊断/验证模板是 Sandbox 的第二类载荷，登记与网络收敛规则见下文「平台内置诊断与验证模板（探针）」。
 
 平台提供基础镜像并允许登记企业镜像。构建时预装 mysql、Python 驱动等依赖，按 OCI 摘要绑定批准；在非 root、只读根文件系统下验证实际入口。输入按授权清单物化到临时工作区，拒绝越界路径，输出以允许的路径、类型、大小和摘要登记。产物下载重新校验当前权限；敏感任务只交付批准的结构化结果。允许访问某个数据库还需要数据库账号本身具备恰当权限。
 
@@ -86,6 +86,62 @@ v5 采用上游 Receptor 可执行程序作为远程作业后端，固定交付�
 
 结束、取消或超时后撤销租约并回收临时资产；Runner 重启后按执行记录对账，清理孤立 Job。运维指标按执行类型观测排队时间、启动耗时、待核对数和清理积压。
 
+### 平台内置诊断与验证模板（探针）
+
+Sandbox 承载两类载荷：**用户脚本**（上文）与**平台内置诊断/验证模板**（本节）。后者是平台随二进制交付的只读诊断与功能验证工具集，不是用户可编辑脚本，也不接受用户提交 PodSpec。机制复用 HolmesGPT `run_preapproved_diagnostic_image`（Apache-2.0），执行后端为 V5 Sandbox Job，审批为服务端逐次真人审批；来源与复用范围见本文末尾清单与 `docs/CREDITS.md`。
+
+**为什么需要**：功能与连通性验证所需的工具在业务容器里常缺失（精简镜像、distroless），而往业务 Pod 内安装工具或执行写入类测试会污染业务、改变被诊断对象。工具缺口由预批准诊断镜像补齐，不通过放宽业务容器内 exec 白名单解决：Pod exec 自动层只放行 `ps/top/df/ls/netstat/ss` 六类且排除 `cat` 与 `env`，其余按完整 argv 分类进入审批或硬拒。
+
+**触发路径**：Agent 识别 `verify` 意图（功能验证、连通性验证、上传下载验证），且目标业务容器缺少所需工具或不宜承载该测试时，提议本模板。v4 阶段只做意图识别与边界话术（明确告知平台暂无法在业务容器内完成该验证，并给出可行的只读替代检查），不自建临时探针；本模板随 2.1 Sandbox 落地。
+
+#### 机制规格
+
+| 项 | 规格 |
+|---|---|
+| 入参与镜像 | `image / namespace / command / name`。image 按 **repository** 匹配白名单，服务端运行**固定 tag**：`nicolaka/netshoot:v0.13`、`busybox:1.37.0`、`curlimages/curl:8.11.1`，并绑定 OCI 摘要。模型不得提交 PodSpec |
+| 服务端注入加固 | Runner 强制 `automountServiceAccountToken:false`、`allowPrivilegeEscalation:false`、内存 limit/requests、`hostNetwork/hostPID/hostIPC:false`，并打标签 `aegisops.io/diagnostic-pod:"true"`。这些字段不接受调用方覆盖 |
+| 能力与运行身份 | 只读网络探测模板保留 capabilities 与 root、不设 CPU limit，以便 `tcpdump`/`ping`/`iperf` 可用，且必须配合隔离 RuntimeClass；带凭据或写入类模板按上文非 root、只读根文件系统基线 |
+| 标识符校验 | 拒绝任何以 `-` 开头的 namespace/pod/container/name，防 flag 注入；作用于模板参数与 Job 名 |
+| 目的地第一层：创建前校验 | 创建工作负载**之前**校验目标。云元数据与 link-local/loopback **无条件拒绝且不可配置**：`169.254.0.0/16`、`127.0.0.0/8`、`0.0.0.0/8`、`100.100.100.200`、`192.0.0.192`、`::1`、`fe80::/10`、`fd00:ec2::254`、`metadata.google.internal`；识别十进制/十六进制/八进制/短格式与 IPv4-mapped IPv6。集群外目标须本次审批显式登记才放行。**始终拒绝跟随重定向**（`curl -L`） |
+| 目的地第二层：出站 NetworkPolicy | 按诊断 Pod 标签选择、`policyTypes:[Egress]`；DNS 规则必须带 `to:`（只写 ports 会把 53 端口变成任意外泄通道）；只放行 RFC1918 `ipBlock`，元数据与公网因未列入而被拒；Service CIDR 不在 RFC1918 时追加。与既有出站代理白名单**并存**，不互相替代 |
+| 两层缺一不可 | 第一层看不到「只在 Pod 内解析到元数据地址的 DNS 名」（如 `169.254.169.254.nip.io`）与 `wget` 默认跟随重定向；第二层是 namespaced、在不执行 NetworkPolicy 的 CNI 上失效、且无法给模型可据以自纠的拒绝理由。预检必须实测「未登记域名被拒」与「元数据地址超时」后才接收该类执行 |
+| 拒绝文案 | 点名被违反的规则与修正方式，返回结构化原因码 + 修正建议供模型自纠；按边界终态渲染，不报红（见 04 终态语义） |
+| 授权 | 镜像白名单不是授权边界。仍逐用户校验集群/namespace/资源/动作，经 Gateway 与 Kubernetes RBAC；平台内置身份不放宽任何授权判断 |
+| 审批 | 创建诊断工作负载本身是写操作，**服务端强制逐次真人审批**；不接受 `--skip-permissions`、批量批准与会话缓存 |
+| 生命周期 | 一次性 Job，单次 60s 超时；`executionId/dispatchId` 绑定 Job UID、TTL 回收、孤立 Job 对账 |
+| 并发与配额 | 服务端每会话/每集群并发上限 + 执行 namespace 的 `ResourceQuota`/`LimitRange`；配额拒绝返回可被模型理解的原因 |
+
+#### 执行位置
+
+- 探针 Job 落在**目标业务 namespace**（namespace 由调用方传入），继承该 namespace 的 NetworkPolicy，取得与目标 Pod 同等的网络语义。出站 NetworkPolicy 须应用到每一个可能运行诊断的 namespace。
+- **对上文「专用 namespace」规则的显式例外**：上文专用 namespace 约束适用于**用户脚本**；`payloadKind=builtin-diagnostic` 的只读探测模板允许落在目标业务 namespace，条件是——服务端注入的加固字段全部生效、镜像摘要绑定、目的地登记进 `specDigest`、一次性启动许可、TTL 回收、孤立 Job 对账、执行 namespace 已具备出站策略。**用户脚本不得使用该例外。**
+- 与源无关的验证（服务是否应答、TLS 证书与握手、DNS 记录存在性）可在专用隔离 namespace 执行，结论限定为「目标服务自身行为」。
+
+**网络语义等价**：同 namespace 只保证继承 namespace 级策略，**不继承目标 Pod 的 label 级 NetworkPolicy、mesh sidecar 身份与 ServiceAccount**（探针不复制目标 labels/SA）。因此结论分级表述：namespace 级策略放行的可达性可断言；依赖 Pod label 选择器或 mesh mTLS 身份的可达性只能标注「待验证」并说明差异来源，优先用流观测 policy-verdict 回答。节点侧执行结果一律不得表述为业务 Pod 视角结论。
+
+**为什么不能用主机执行替代**：Host Executor 在节点 host network namespace 执行——宿主 resolv.conf 与 search domain 不同于 kubelet 注入的 cluster DNS；多数 CNI 的 NetworkPolicy 不作用于 host namespace 流量；流量不经业务 sidecar；源 IP 为节点 IP 而非 Pod IP；出站 SNAT 路径不同。节点侧结论回答的是「节点能不能通」。授权边界同样不成立：namespace 授权不产生主机授权，为验证单 namespace 服务而授予节点执行权会把爆炸半径扩大到整节点及其他租户；且 2.2 前置 Receptor PoC 未完成，不可变宿主镜像（Bottlerocket/Flatcar/COS）自身也缺少诊断工具。
+
+**按目标范围路由**：目标是节点自身或节点网络（kubelet、节点 DNS/resolved、节点→API Server 连通、CNI 组件、容器运行时、节点资源与内核参数、iptables、NodePort 监听、节点出口）→ Host Executor（2.2）。目标是业务 Pod 视角的功能与连通性 → 本模板。两者互补，不互相替代。
+
+**复用同一执行契约，不新建生命周期**：登记 → 提议与批准 → 领取 → 执行 → 展示五步、`executionId/dispatchId` 绑定唯一 Job 与 Job UID、`specDigest` 冻结、一次性启动许可原子消费、领取代次、待核对、租约撤销与孤立 Job 对账，全部与用户脚本共用（见[控制面](./02-Web平台服务拆分与运维控制面.md)与[服务间契约](./07-V5服务间接口契约.md)）。
+
+**模板登记**：复用 `scripts` / `script_versions`（见[数据模型](./08-V5数据模型与迁移设计.md)），不新增表结构：
+
+- `runtime` JSON 增加 `payloadKind`：`user-script` | `builtin-diagnostic`，缺省 `user-script` 保持兼容。
+- 内置模板行由平台迁移种子写入并绑定镜像 OCI 摘要；`parameter_schema` 为 `image`/`namespace`/`command`/`name` 加目标地址、端口、协议、超时、重试与判定阈值。
+- 内置模板对用户不可编辑、不可停用；`script.manage` 不覆盖 `payloadKind=builtin-diagnostic` 的行。
+- 审批卡展示：模板名与版本、镜像摘要、**本次目标清单**、参数、执行 namespace、所需凭据用途、预期影响与只读/写入定性。
+
+**网络收敛**：默认拒绝出站不变。目的地在提议时显式登记，进审批卡与 `specDigest`，经出站代理白名单放行；未登记目的地一律拒绝，批准后不得替换或追加。第一层校验与第二层 NetworkPolicy 按上表同时生效。
+
+**只读与写入定性**：连通性探测、TLS 握手、DNS 解析、只读 GET 属只读诊断；**上传、写入、提交类测试本质是写操作**，按写操作逐次真人审批，执行后必须回读目标状态验证，副作用进入任务核对结论。不得以「验证」名义把写操作降级为只读。
+
+**凭据与输出**：探针默认不注入任何目标凭据，SA token 自动挂载关闭（探针不需要 API 访问）。需要读取 Kubernetes 资源时经 Gateway 逐用户校验授权。确需注入短期凭据的模板，默认只交付批准的结构化结果与退出状态，原始 stdout/stderr 不进聊天、持久化与容器日志；失败排障沿用上文「诊断重跑」，不提供绕过审批的原始输出通道。
+
+**回收**：结束、取消或超时即撤销租约并回收 Job；TTL 到期强制回收；Runner 重启按执行记录对账清理孤立探针 Job。探针不得常驻，不引入预热池与容量调度。
+
+**验收**：未登记目的地被拒；批准后目标替换被拒；元数据地址在各拼写下被拒且实测超时；`curl -L` 类重定向跟随被拒；以 `-` 开头的标识符被拒；投递后启动前撤权不启动；断网重连进入待核对而非重复启动；并发上限生效且 Quota 拒绝可被模型理解；Job 清理对账无泄漏；上传类测试按写审批并产生验证结论；业务容器缺工具时 v4 话术不假装已验证；label 级策略与 mesh 身份差异被标注为「待验证」；节点侧结果不得表述为业务 Pod 视角结论。
+
 ## 上游借鉴与复用清单
 
 以以下提交为本次参考基线。两个仓库的根许可证均为 Apache-2.0。实施时优先提取已满足语义的最小代码、模板和测试夹具，保留原版权头、许可证及适用的 NOTICE，标明修改，在仓库 CREDITS 中登记提交、文件、用途和改动。下表区分可复制的实现片段与需要适配的产品策略。
@@ -95,6 +151,7 @@ v5 采用上游 Receptor 可执行程序作为远程作业后端，固定交付�
 | kagent [SandboxTemplate 类型](https://github.com/kagent-dev/kagent/blob/eb42f649/go/api/v1alpha3/sandboxtemplate_types.go) | 直接借鉴 workload.image 的 OCI digest 表达及上游校验正则，登记和审批共用。保留命名空间内策略引用语义。AegisOps 绑定批准时的策略版本，策略放宽需要重新批准。仅为一次性 Job 运行时无需安装整套 kagent CRD。 |
 | kagent [Sandbox 生命周期端到端测试](https://github.com/kagent-dev/kagent/blob/eb42f649/go/core/test/e2e/sandbox_test.go) | 直接采用 lifecycle、expiration、template revision retention、controller restart 四类测试场景，适配为 Runner 重启、已批准旧版本校验和 Job 清理。上游 Substrate 与本项目 Job 后端不同，复用断言语义。 |
 | HolmesGPT [Remediation Deployment](https://github.com/HolmesGPT/holmesgpt/blob/0e55d511c/helm/holmes/templates/mcp-servers/kubernetes-remediation/deployment.yaml) 与 [对应 RBAC](https://github.com/HolmesGPT/holmesgpt/blob/0e55d511c/helm/holmes/templates/mcp-servers/kubernetes-remediation/rbac.yaml) | 直接借鉴 Helm 中容器 securityContext、资源限制的适用片段，适配现有 Chart values。借鉴常规读与高权限工具分开启用的产品设计。Runner 的 Role 按实际 Job 生命周期收敛，目标业务集群访问继续逐用户校验。 |
+| HolmesGPT [诊断镜像规格](https://github.com/HolmesGPT/holmesgpt/blob/0e55d511c/specs/kubernetes-remediation-mcp.md) §3.1/§6.1–6.5、[目的地策略与出站 manifest](https://github.com/HolmesGPT/holmesgpt/blob/0e55d511c/docs/data-sources/builtin-toolsets/kubernetes-remediation-mcp.md)、[values.yaml](https://github.com/HolmesGPT/holmesgpt/blob/0e55d511c/helm/holmes/values.yaml) | 复用 `run_preapproved_diagnostic_image` 的机制：固定 tag 镜像白名单（netshoot v0.13 / busybox 1.37.0 / curlimages-curl 8.11.1）、服务端注入加固字段与诊断 Pod 标签、标识符防 flag 注入、创建前目的地拒绝表（含全部 IP 拼写与元数据主机名）、按标签选择的 Egress NetworkPolicy（DNS 规则带 `to:`、只放行 RFC1918）、可自纠拒绝文案。manifest 与拒绝表在文档内联，可直接提取。MCP 服务端实现位于独立仓库 `robusta-dev/holmes-mcp-integrations`（#24、#39），本地参考基线只含规格、文档与 Helm 值，按规格重写 Go 版并登记来源。AegisOps 侧生效口径以上文探针小节为准：服务端逐次真人审批、Gateway/RBAC 授权、Job 后端、并发上限、等价性披露、能力与 root 按载荷分级。 |
 | AegisOps [执行许可](../../../internal/executor/kubectl_proxy.go)、[Gateway](../../../internal/k8sgateway/gateway.go)、[SQL 事务](../../../internal/store/tx.go) | Web 后端复用命令分析、typed 操作、Gateway 请求校验和 store 事务。Web 平台新增跨进程执行许可和受认证的 Gateway 入口，服务发现、工作领取与访问租约由平台侧装配。 |
 
 外部集成优先使用现成 MCP 服务。内部固定工具继续由现有 Go 服务提供，免去重新实现工具协议的工作。上游通用运维服务持有的权限不能替代 AegisOps 的 namespace 授权、Pod exec 完整 argv 分类与一次性许可和 Secret 专用通道。
