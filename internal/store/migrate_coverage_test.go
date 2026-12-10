@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -119,6 +120,93 @@ func TestMigrationRequiredColumnsAreWritten(t *testing.T) {
 				t.Errorf("%s 在 MySQL 上是必填列（%s），但不在 %s 的写路径列清单里："+
 					"INSERT 省略它会 Error 1364，交付事务整体回滚", key, ddl, l.table)
 			}
+		}
+	}
+}
+
+// schemaShape 读出每表的列名与类型，作为结构指纹。
+// 只覆盖 SQLite：用 sqlite_master + pragma_table_info 归一化为「列名=类型」的有序串。
+// MySQL 侧的升级路径正确性由 TestMigrateRekeysV4LedgerMySQL 单独保证——
+// 两个引擎的类型名不同，跨引擎指纹没有可比性，不做无意义的字符串比对。
+func schemaShape(t *testing.T, s Store) map[string]string {
+	t.Helper()
+	db := s.(*dbStore).db
+	var tables []string
+	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	if err != nil {
+		t.Fatalf("读表清单: %v", err)
+	}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			rows.Close()
+			t.Fatalf("扫描表名: %v", err)
+		}
+		tables = append(tables, n)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("遍历表清单: %v", err)
+	}
+	out := map[string]string{}
+	for _, table := range tables {
+		cols, err := db.Query(`SELECT name, type FROM pragma_table_info(?) ORDER BY cid`, table)
+		if err != nil {
+			t.Fatalf("读 %s 列: %v", table, err)
+		}
+		var parts []string
+		for cols.Next() {
+			var n, ty string
+			if err := cols.Scan(&n, &ty); err != nil {
+				cols.Close()
+				t.Fatalf("扫描 %s 列: %v", table, err)
+			}
+			parts = append(parts, n+"="+ty)
+		}
+		cols.Close()
+		if err := cols.Err(); err != nil {
+			t.Fatalf("遍历 %s 列: %v", table, err)
+		}
+		out[table] = strings.Join(parts, ",")
+	}
+	return out
+}
+
+// TestUpgradePathMatchesFreshDatabase 断言「V4 跑到 19 再升级到 26」与
+// 「全新库直接到 26」逐表逐列等价。这是生产原地升级路径的核心保证。
+func TestUpgradePathMatchesFreshDatabase(t *testing.T) {
+	ctx := context.Background()
+	fresh := newTestStore(t)
+
+	upgraded, err := OpenSQLite("file:v4-equiv-" + randID() + "?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatalf("开库: %v", err)
+	}
+	t.Cleanup(func() { upgraded.Close() })
+	full := migrations
+	migrations = buildV4Migrations()
+	err = upgraded.Migrate(ctx)
+	migrations = full
+	if err != nil {
+		t.Fatalf("V4 链迁移: %v", err)
+	}
+	if err := upgraded.Migrate(ctx); err != nil {
+		t.Fatalf("V5 链迁移: %v", err)
+	}
+
+	freshShape := schemaShape(t, fresh)
+	upgradedShape := schemaShape(t, upgraded)
+	if len(freshShape) != len(upgradedShape) {
+		t.Fatalf("表数量不等：全新库 %d，升级库 %d", len(freshShape), len(upgradedShape))
+	}
+	for table, want := range freshShape {
+		got, ok := upgradedShape[table]
+		if !ok {
+			t.Errorf("升级库缺表 %s", table)
+			continue
+		}
+		if got != want {
+			t.Errorf("表 %s 结构不等价：\n全新库 %s\n升级库 %s", table, want, got)
 		}
 	}
 }
