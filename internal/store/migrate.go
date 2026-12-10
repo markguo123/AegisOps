@@ -1021,6 +1021,10 @@ func (s *dbStore) Migrate(ctx context.Context) error {
 		return fmt.Errorf("ensure schema_migrations: %w", err)
 	}
 
+	if err := rekeyLegacyV4Migrations(ctx, tx); err != nil {
+		return err
+	}
+
 	for _, m := range migrations {
 		if m.version > schemaVersion {
 			continue
