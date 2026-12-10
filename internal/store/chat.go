@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -228,6 +229,16 @@ func (s *dbStore) CommitChat(ctx context.Context, c ChatCommit) (ChatCommitResul
 	if err != nil {
 		return ChatCommitResult{}, err
 	}
+	// 观测列在事务提交之后旁路补写：写失败只留痕，不得回滚已提交的交付。
+	for _, turn := range append([]*session.Turn{c.Turn}, c.ExtraTurns...) {
+		if turn == nil {
+			continue
+		}
+		if err := s.writeTurnObservability(ctx, turn); err != nil {
+			slog.Warn("chat: turn 观测字段写入失败（不影响本轮交付）",
+				"session_id", c.SessionID, "turn_id", turn.ID, "err", err)
+		}
+	}
 	return result, nil
 }
 
@@ -287,21 +298,51 @@ func lookupChatCommit(ctx context.Context, tx *sql.Tx, sessionID, commandID stri
 	return true, first, last, nil
 }
 
+// turnUpsertColumns 是交付事务写入的 turns 列。观测列在这里只写零值占位：V26 之后
+// failure_counts/config_snapshot 在 MySQL 上是 MEDIUMTEXT NOT NULL 且长文本不能带
+// DEFAULT，INSERT 省略它们会 Error 1364 让整轮交付失败。真实观测值由
+// writeTurnObservability 在提交后旁路补写，观测载荷始终不进交付事务。
+var turnUpsertColumns = []string{"id", "session_id", "user_id", "status", "input", "output", "error",
+	"prompt_tokens", "completion_tokens", "total_tokens", "started_at", "finished_at", "created_at", "updated_at",
+	"finish_reason", "terminal_reason", "tool_calls",
+	"budget_window", "budget_output_reserve", "budget_input_estimate", "budget_input_actual", "budget_result_limit",
+	"cached_tokens", "reasoning_tokens", "failure_counts", "approvals", "approval_wait_ms", "config_snapshot",
+	"truncated_tools", "synonym_retries"}
+
 func upsertTurnTx(ctx context.Context, tx *sql.Tx, d dialect, t *session.Turn, now time.Time) error {
 	if t.CreatedAt.IsZero() {
 		t.CreatedAt = now
 	}
 	t.UpdatedAt = now
-	cols := []string{"id", "session_id", "user_id", "status", "input", "output", "error",
-		"prompt_tokens", "completion_tokens", "total_tokens", "started_at", "finished_at", "created_at", "updated_at"}
+	cols := turnUpsertColumns
 	query := d.upsert("turns", cols, []string{"id"}, cols[1:])
 	_, err := tx.ExecContext(ctx, query,
 		t.ID, t.SessionID, t.UserID, string(t.Status),
 		redactJSONPayload(t.Input), redactJSONPayload(t.Output), redactJSONPayload(t.Error),
 		t.Token.PromptTokens, t.Token.CompletionTokens, t.Token.TotalTokens,
-		optionalTime(t.StartedAt), nilTime(t.FinishedAt), t.CreatedAt, t.UpdatedAt)
+		optionalTime(t.StartedAt), nilTime(t.FinishedAt), t.CreatedAt, t.UpdatedAt,
+		t.FinishReason, t.TerminalReason, t.ToolCalls,
+		t.Budget.Window, t.Budget.OutputReserve, t.Budget.InputEstimate, t.Budget.InputActual, t.Budget.ResultLimit,
+		0, 0, "", 0, 0, "", 0, 0)
 	if err != nil {
 		return fmt.Errorf("upsert turn: %w", err)
+	}
+	return nil
+}
+
+// writeTurnObservability 在终态事务之外补写纯观测列（token 分项、失败分类、审批等待、
+// 配置快照、截断与同参重试）。这些列与交付无关，一旦和终态、模型历史同事务，任何观测
+// 侧的写入失败（列宽、编码、容量）都会回滚整轮交付并丢掉会话历史。失败只留痕，不影响
+// 本轮结果。
+func (s *dbStore) writeTurnObservability(ctx context.Context, t *session.Turn) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE turns SET cached_tokens=?, reasoning_tokens=?, failure_counts=?, approvals=?, approval_wait_ms=?,
+			config_snapshot=?, truncated_tools=?, synonym_retries=?
+		WHERE id=?`,
+		t.Token.CachedTokens, t.Token.ReasoningTokens, failureCountsJSON(t.FailureCounts), t.Approvals, t.ApprovalWaitMs,
+		t.ConfigSnapshot, t.TruncatedTools, t.SynonymRetries, t.ID)
+	if err != nil {
+		return fmt.Errorf("update turn observability: %w", err)
 	}
 	return nil
 }
@@ -586,6 +627,9 @@ func readSnapshotTurns(ctx context.Context, tx *sql.Tx, sessionID string, limit 
 	query := `
 		SELECT id, session_id, status, input, output, error,
 			prompt_tokens, completion_tokens, total_tokens, started_at, finished_at, updated_at,
+			finish_reason, terminal_reason, tool_calls,
+			cached_tokens, reasoning_tokens, failure_counts, approvals, approval_wait_ms, config_snapshot,
+			truncated_tools, synonym_retries,
 			(SELECT e.payload FROM chat_events e WHERE e.session_id = turns.session_id
 				AND e.turn_id = turns.id AND e.event_type = 'turn.status' ORDER BY e.seq DESC LIMIT 1),
 			(SELECT e.payload FROM chat_events e WHERE e.session_id = turns.session_id
@@ -607,9 +651,13 @@ func readSnapshotTurns(ctx context.Context, tx *sql.Tx, sessionID string, limit 
 		t := &session.Turn{}
 		var started, finished sql.NullTime
 		var statusPayload, planPayload []byte
+		var failureCounts string
 		if err := rows.Scan(&t.ID, &t.SessionID, &t.Status, &t.Input, &t.Output, &t.Error,
 			&t.Token.PromptTokens, &t.Token.CompletionTokens, &t.Token.TotalTokens,
-			&started, &finished, &t.UpdatedAt, &statusPayload, &planPayload); err != nil {
+			&started, &finished, &t.UpdatedAt,
+			&t.FinishReason, &t.TerminalReason, &t.ToolCalls,
+			&t.Token.CachedTokens, &t.Token.ReasoningTokens, &failureCounts, &t.Approvals, &t.ApprovalWaitMs, &t.ConfigSnapshot,
+			&t.TruncatedTools, &t.SynonymRetries, &statusPayload, &planPayload); err != nil {
 			return nil, nil, fmt.Errorf("scan snapshot turn: %w", err)
 		}
 		if started.Valid {
@@ -619,9 +667,17 @@ func readSnapshotTurns(ctx context.Context, tx *sql.Tx, sessionID string, limit 
 		view := sse.TurnView{
 			TurnID: t.ID, SessionID: t.SessionID, Input: t.Input, Status: sse.TurnStatus(t.Status),
 			Error: t.Error, StartedAt: nilOrTime(t.StartedAt), FinishedAt: nilOrTimePtr(finished),
+			FinishReason: t.FinishReason, TerminalReason: t.TerminalReason, ToolCalls: t.ToolCalls,
 			Usage: sse.TokenUsage{
 				PromptTokens: t.Token.PromptTokens, CompletionTokens: t.Token.CompletionTokens, TotalTokens: t.Token.TotalTokens,
+				CachedTokens: t.Token.CachedTokens, ReasoningTokens: t.Token.ReasoningTokens,
 			},
+			FailureCounts: t.FailureCounts, Approvals: t.Approvals, ApprovalWaitMs: t.ApprovalWaitMs,
+			ConfigSnapshot: t.ConfigSnapshot, TruncatedTools: t.TruncatedTools, SynonymRetries: t.SynonymRetries,
+		}
+		if failureCounts != "" {
+			_ = json.Unmarshal([]byte(failureCounts), &t.FailureCounts)
+			view.FailureCounts = t.FailureCounts
 		}
 		if len(statusPayload) > 0 {
 			var stored struct {

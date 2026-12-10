@@ -43,6 +43,10 @@ func DecodePodExec(raw []byte) (PodExecRequest, error) {
 	return NormalizePodExec(r)
 }
 
+// 三层判定顺序（V4 P1 §3.3，借鉴 HolmesGPT bash/validation.py 的判定次序）：
+// argv 级危险原语与明确写入/解释器/脚本/网络客户端硬拒（DENY）→
+// 白名单 + 参数表证明只读（AUTO）→ 其余结构合法的 argv 逐次真人审批（APPROVAL）。
+// 程序或参数不在自动集合内不构成拒绝理由； NormalizePodExec 返回 nil 即结构合法。
 func NormalizePodExec(r PodExecRequest) (PodExecRequest, error) {
 	for _, v := range []string{r.Namespace, r.Pod} {
 		if len(v) > 253 || !execIdentifier.MatchString(v) {
@@ -70,66 +74,157 @@ func NormalizePodExec(r PodExecRequest) (PodExecRequest, error) {
 		return r, fmt.Errorf("INVALID_ARGUMENT: exec argv exceeds 8KiB")
 	}
 	args := r.Argv[1:]
-	ok := false
+	base := r.Argv[0]
+	if strings.Contains(base, "/") {
+		base = path.Base(base)
+	}
+	if denyPodExecProgram(base) {
+		return r, fmt.Errorf("POLICY_DENIED: EXEC_COMMAND_FORBIDDEN: %s 属于解释器、脚本、写入、系统变更或网络客户端程序，不可通过审批放行", base)
+	}
+	if reason := denyPodExecPrimitives(base, args); reason != "" {
+		return r, fmt.Errorf("POLICY_DENIED: EXEC_DANGEROUS_ARGUMENT: %s", reason)
+	}
+	// 未知程序的绝对路径参数同样做敏感路径硬拒；白名单程序沿用各自的参数表校验。
+	if !knownPodExecProgram(r.Argv[0]) {
+		for _, a := range args {
+			if strings.HasPrefix(a, "/") {
+				if err := ValidateDiagnosticPath(a); err != nil {
+					return r, err
+				}
+			}
+		}
+	}
+	// AUTO 证明由 PodExecAutoReadOnly 单独计算；这里只做规范化与路径硬校验。
 	switch r.Argv[0] {
-	case "hostname", "uptime", "id", "pwd":
-		ok = len(args) == 0
+	case "hostname":
+		if len(args) > 0 {
+			return r, fmt.Errorf("POLICY_DENIED: EXEC_COMMAND_FORBIDDEN: hostname 带参数会修改主机名")
+		}
 	case "ps":
-		ok = len(args) == 0 || strings.Join(args, " ") == "-e -o pid,ppid,comm"
-		if ok {
+		if len(args) == 0 || strings.Join(args, " ") == "-e -o pid,ppid,comm" {
 			r.Argv = []string{"ps", "-e", "-o", "pid,ppid,comm"}
 		}
-	case "ss":
-		ok = len(args) == 1 && (args[0] == "-s" || args[0] == "-lnt" || args[0] == "-lnu")
-	case "netstat":
-		ok = len(args) == 1 && (args[0] == "-lnt" || args[0] == "-lnu")
 	case "ls", "stat", "df", "du":
-		flags := map[string]bool{}
-		paths := 0
-		end := false
-		ok = true
 		for _, a := range args {
-			if a == "--" && !end {
-				end = true
-				continue
-			}
-			if strings.HasPrefix(a, "-") && !end {
-				allowed := a == "-h" || a == "-k"
-				switch r.Argv[0] {
-				case "ls":
-					allowed = len(a) > 1 && strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Trim(a[1:], "alhdFn") == ""
-				case "stat":
-					allowed = a == "-L"
-				case "du":
-					allowed = allowed || a == "-s"
+			if !strings.HasPrefix(a, "-") {
+				if err := ValidateDiagnosticPath(a); err != nil {
+					return r, err
 				}
-				if !allowed || flags[a] {
-					ok = false
-				}
-				flags[a] = true
-				continue
 			}
-			paths++
-			if err := ValidateDiagnosticPath(a); err != nil {
-				return r, err
-			}
-		}
-		ok = ok && paths <= 1 && !(flags["-h"] && flags["-k"])
-		if r.Argv[0] != "df" {
-			ok = ok && paths == 1
-		}
-		if r.Argv[0] == "du" {
-			ok = ok && flags["-s"]
 		}
 	case "grep":
-		ok = reviewableGrep(r.Argv)
-	default:
-		return r, fmt.Errorf("UNSUPPORTED: EXEC_COMMAND_UNSUPPORTED: use a supported Pod diagnostic; file reads and interpreters are unavailable")
+		positional := 0
+		for _, a := range args {
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			positional++
+			if positional > 1 && strings.HasPrefix(a, "/") {
+				if err := ValidateDiagnosticPath(a); err != nil {
+					return r, err
+				}
+			}
+		}
 	}
-	if !ok && !reviewableDiagnostic(r.Argv) {
-		return r, fmt.Errorf("POLICY_DENIED: EXEC_ARGUMENT_UNSUPPORTED: unsupported or mutating diagnostic arguments")
-	}
+	// 结构合法但只读性无法证明 → APPROVAL 层（逐次真人审批），不是能力拒绝。
 	return r, nil
+}
+
+func knownPodExecProgram(name string) bool {
+	switch name {
+	case "hostname", "uptime", "id", "pwd", "ps", "top", "nvidia-smi", "dmesg",
+		"ss", "netstat", "ls", "stat", "df", "du", "grep":
+		return true
+	}
+	return false
+}
+
+// denyPodExecProgram 是 DENY 层的程序目录：解释器、shell 包装器、网络客户端、
+// 明确写入/系统变更程序、编辑器与包管理器。无论是否已获批准一律拒绝。
+func denyPodExecProgram(base string) bool {
+	switch base {
+	case "sh", "bash", "zsh", "dash", "ash", "ksh", "csh", "tcsh", "fish",
+		"python", "python2", "python3", "perl", "ruby", "node", "nodejs", "php",
+		"lua", "luajit", "R", "Rscript", "julia", "tclsh", "expect",
+		"awk", "gawk", "mawk", "sed",
+		"busybox", "toybox", "env", "nohup", "timeout", "nice", "ionice",
+		"chroot", "nsenter", "unshare", "su", "sudo", "doas",
+		"watch", "script", "screen", "tmux", "xargs", "eval", "exec", "source",
+		"ssh", "scp", "sftp", "telnet", "nc", "ncat", "netcat", "socat",
+		"curl", "wget", "ftp", "rsync",
+		"rm", "rmdir", "mv", "cp", "install", "mkdir", "mkfifo", "mknod",
+		"touch", "chmod", "chown", "chgrp", "chattr", "ln", "unlink",
+		"truncate", "shred", "tee", "dd",
+		"kill", "pkill", "killall", "reboot", "shutdown", "halt", "poweroff",
+		"mount", "umount", "swapon", "swapoff", "sysctl",
+		"iptables", "ip6tables", "nft", "crontab", "at", "batch",
+		"useradd", "usermod", "userdel", "groupadd", "passwd", "chpasswd",
+		"vi", "vim", "nano", "ed", "emacs", "pico",
+		"apt", "apt-get", "yum", "dnf", "apk", "pip", "pip3", "npm", "yarn",
+		"gem", "cargo", "go", "rustc", "gcc", "cc", "g++", "make", "cmake",
+		"gzip", "gunzip", "bzip2", "bunzip2", "xz", "zstd", "zip", "unzip":
+		return true
+	}
+	for _, ext := range []string{".sh", ".bash", ".py", ".pl", ".rb", ".js", ".php", ".lua", ".ps1"} {
+		if strings.HasSuffix(base, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// denyPodExecPrimitives 扫描 argv 级危险原语：即使程序本身可审批、
+// 即使已获人工批准，命中即拒绝（V4 P1 §3.3）。
+func denyPodExecPrimitives(base string, args []string) string {
+	for _, a := range args {
+		name, _, _ := strings.Cut(a, "=")
+		switch base {
+		case "find":
+			switch name {
+			case "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls":
+				return "find " + name + " 会执行子命令或写文件"
+			}
+		case "sort":
+			if name == "--compress-program" {
+				return "sort --compress-program 会执行外部程序"
+			}
+		case "ss":
+			if name == "-K" || name == "--kill" {
+				return "ss -K 会强制关闭连接"
+			}
+		case "dmesg":
+			switch name {
+			case "-C", "-c", "--clear", "--read-clear":
+				return "dmesg " + name + " 会清空内核环形缓冲区"
+			}
+		case "tar":
+			if name == "--to-command" || name == "--use-compress-program" {
+				return "tar " + name + " 会执行外部程序"
+			}
+			if name == "-x" || name == "--extract" || name == "--get" ||
+				name == "-c" || name == "--create" || name == "-r" || name == "--append" ||
+				name == "-u" || name == "--update" || name == "--delete" {
+				return "tar " + name + " 会写入文件"
+			}
+			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsAny(a[1:], "xcru") {
+				return "tar 组合参数包含写入操作"
+			}
+		case "ip":
+			switch name {
+			case "set", "add", "del", "delete", "change", "replace", "flush", "append":
+				return "ip " + name + " 会修改网络配置"
+			}
+		case "systemctl":
+			if len(args) > 0 {
+				switch args[0] {
+				case "status", "show", "list-units", "list-unit-files", "is-active", "is-enabled", "cat":
+				default:
+					return "systemctl " + args[0] + " 不是只读子命令"
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func ValidateDiagnosticPath(p string) error {
@@ -299,56 +394,14 @@ func PodExecAutoReadOnly(r PodExecRequest) bool {
 		return !(h && k)
 	case "ps":
 		return strings.Join(r.Argv[1:], " ") == "-e -o pid,ppid,comm"
+	case "top":
+		return strings.Join(r.Argv[1:], " ") == "-b -n 1"
+	case "nvidia-smi":
+		return len(r.Argv) == 1 || len(r.Argv) == 2 && (r.Argv[1] == "-L" || r.Argv[1] == "-q")
+	case "dmesg":
+		return len(r.Argv) == 1
 	case "ss", "netstat":
 		return len(r.Argv) == 2 && (r.Argv[1] == "-s" || r.Argv[1] == "-lnt" || r.Argv[1] == "-lnu")
 	}
 	return false
-}
-
-// Review covers bounded diagnostic programs. Interpreters, arbitrary programs,
-// file content reads and network clients retain dedicated policy boundaries.
-func reviewableDiagnostic(argv []string) bool {
-	if argv[0] == "grep" {
-		return reviewableGrep(argv)
-	}
-	switch argv[0] {
-	case "ls", "stat", "df", "du":
-	default:
-		return false
-	}
-	for _, arg := range argv[1:] {
-		if strings.HasPrefix(arg, "--") {
-			switch arg {
-			case "--", "--all", "--human-readable", "--summarize", "--numeric", "--listening":
-			default:
-				return false
-			}
-		} else if strings.HasPrefix(arg, "-") {
-			if strings.Trim(arg[1:], "alhdFnksLReopitunx") != "" {
-				return false
-			}
-		} else if err := ValidateDiagnosticPath(arg); err != nil {
-			return false
-		}
-	}
-	return true
-}
-
-func reviewableGrep(argv []string) bool {
-	positional := 0
-	for _, arg := range argv[1:] {
-		if strings.HasPrefix(arg, "-") {
-			if strings.HasPrefix(arg, "--") || strings.Trim(arg[1:], "FinvHhcq") != "" {
-				return false
-			}
-			continue
-		}
-		positional++
-		if positional > 1 {
-			if err := ValidateDiagnosticPath(arg); err != nil {
-				return false
-			}
-		}
-	}
-	return positional >= 2 && positional <= 5
 }

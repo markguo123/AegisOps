@@ -27,7 +27,7 @@ func TestDefaults(t *testing.T) {
 	if cfg.Report.Format != "markdown" {
 		t.Errorf("report.format = %q, want markdown", cfg.Report.Format)
 	}
-	if cfg.Agent.MaxIterations != 15 || cfg.Agent.MaxToolCalls != 20 || cfg.Agent.Timeout != 5*time.Minute {
+	if cfg.Agent.MaxIterations != 100 || cfg.Agent.MaxToolCalls != 30 || cfg.Agent.Timeout != 5*time.Minute || cfg.Agent.ClosingWindow != time.Minute {
 		t.Errorf("unexpected agent defaults: %+v", cfg.Agent)
 	}
 	if cfg.Agent.ToolCalling != "native" || !cfg.Agent.RequireApproval || cfg.Agent.SkipPermissions {

@@ -36,7 +36,7 @@ var (
 		"ask_user_question": true,
 		"read_tool_result":  true,
 		"list_skills":       true,
-		"get_skill":         true,
+		"fetch_skill":       true,
 		"update_plan":       true,
 	}
 	clusterOnlyTools = map[string]bool{

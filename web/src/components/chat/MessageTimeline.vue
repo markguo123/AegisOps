@@ -66,7 +66,14 @@ function toolStatus(tool: ChatToolCall): ToolUiData['status'] {
       return 'done'
     case 'failed':
     case 'denied':
-      return 'error'
+      // D6 四态：后端 result_class 优先；旧数据兜底 denied→boundary、failed→error。
+      if (tool.result_class === 'boundary' || tool.result_class === 'transient') {
+        return tool.result_class
+      }
+      if (tool.result_class === 'done') {
+        return 'done'
+      }
+      return tool.status === 'denied' && !tool.result_class ? 'boundary' : 'error'
     case 'unknown':
       return 'unknown'
     default:

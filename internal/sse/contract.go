@@ -227,6 +227,8 @@ type TokenUsage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
+	CachedTokens     int `json:"cached_tokens,omitempty"`
+	ReasoningTokens  int `json:"reasoning_tokens,omitempty"`
 }
 
 // Zero 判断是否没有用量。
@@ -325,6 +327,8 @@ type ToolCall struct {
 	TargetSummary   string     `json:"target_summary,omitempty"`
 	ApprovalID      string     `json:"approval_id,omitempty"`
 	Status          ToolStatus `json:"status"`
+	// ResultClass 是四态展示语义（done/boundary/transient/error），由后端按真实结果计算。
+	ResultClass     string     `json:"result_class,omitempty"`
 	Ok              *bool      `json:"ok,omitempty"`
 	Result          string     `json:"result,omitempty"`
 	Summary         string     `json:"summary,omitempty"`
@@ -396,6 +400,7 @@ type ContextBudget struct {
 	OutputReserve int      `json:"output_reserve"`
 	InputEstimate int      `json:"input_estimate"`
 	InputActual   int      `json:"input_actual,omitempty"`
+	ResultLimit   int      `json:"result_limit,omitempty"`
 	Unavailable   bool     `json:"unavailable,omitempty"`
 }
 
@@ -411,9 +416,20 @@ type TurnView struct {
 	Activity      Activity       `json:"activity,omitempty"`
 	Error         string         `json:"error,omitempty"`
 	Usage         TokenUsage     `json:"usage"`
-	StartedAt     *time.Time     `json:"started_at,omitempty"`
-	FinishedAt    *time.Time     `json:"finished_at,omitempty"`
-	Revision      uint64         `json:"revision"`
+	// 回合交付契约（D1/D8）：终态原因码、最后一次模型结束原因与工具调用数。
+	FinishReason   string     `json:"finish_reason,omitempty"`
+	TerminalReason string     `json:"terminal_reason,omitempty"`
+	ToolCalls      int        `json:"tool_calls,omitempty"`
+	// 生产指标与导出（V4 P3 D8）：失败分类、审批等待与配置快照。
+	FailureCounts  map[string]int `json:"failure_counts,omitempty"`
+	Approvals      int            `json:"approvals,omitempty"`
+	ApprovalWaitMs int64          `json:"approval_wait_ms,omitempty"`
+	ConfigSnapshot string         `json:"config_snapshot,omitempty"`
+	TruncatedTools int            `json:"truncated_tools,omitempty"`
+	SynonymRetries int            `json:"synonym_retries,omitempty"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	FinishedAt     *time.Time `json:"finished_at,omitempty"`
+	Revision       uint64     `json:"revision"`
 }
 
 // Item 是快照中的规范条目（带 type 判别）。
@@ -458,6 +474,9 @@ type TurnStatusData struct {
 	FinishedAt    *time.Time     `json:"finished_at,omitempty"`
 	// 终态时附带本轮最终回答所属 message_id（若存在），避免按卡片猜最终消息。
 	FinalMessageID string `json:"final_message_id,omitempty"`
+	FinishReason   string `json:"finish_reason,omitempty"`
+	TerminalReason string `json:"terminal_reason,omitempty"`
+	ToolCalls      int    `json:"tool_calls,omitempty"`
 	Revision       uint64 `json:"revision,omitempty"`
 }
 

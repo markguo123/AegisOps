@@ -124,12 +124,21 @@ func (c *resultCache) Execute(ctx context.Context, input json.RawMessage) (tools
 }
 
 func (a *Agent) resultForModel(ctx context.Context, call llm.ToolCall, tr tools.ToolResult, previewBytes int) string {
+	tokenLimit := ResultTokenLimit(a.ContextWindow)
 	if call.Name == "read_tool_result" {
 		// A bounded page includes both content and its next offset. Keep it
 		// intact even when an ordinary result would get a smaller preview.
 		previewBytes = max(previewBytes, 6*resultPageBytes+1024)
+		tokenLimit = 0
 	}
 	preview, truncated := tools.MarshalForLLM(tr, previewBytes)
+	// 单条结果按 token 上限收口（D1）：字节预算之外再按模型窗口比例封顶，
+	// 超出的部分走既有 result_id 分页，不静默丢弃证据。
+	if tokenLimit > 0 {
+		if n := fitTokenPrefix(preview, tokenLimit, contextMeter{}); n < len(preview) {
+			preview, truncated = preview[:n], true
+		}
+	}
 	presentation := tools.Present(tr)
 	if presentation.Status == tools.ToolStatusPartial {
 		preview = "Tool result status=partial.\n" + preview
@@ -139,13 +148,19 @@ func (a *Agent) resultForModel(ctx context.Context, call llm.ToolCall, tr tools.
 		preview = fmt.Sprintf("Tool result ok=%t.\n%s", presentation.Ok, preview)
 	}
 	// Never spill a sensitive turn or spill the reader itself into a new result.
-	if !truncated || tr.ModelOnly != nil || a.hasSensitiveValues() || a.resultCache == nil || call.Name == "read_tool_result" {
+	if !truncated {
 		return preview
+	}
+	if tr.ModelOnly != nil || a.hasSensitiveValues() || a.resultCache == nil || call.Name == "read_tool_result" {
+		if call.Name == "read_tool_result" {
+			return preview
+		}
+		return preview + "\n结果已截断；请主动缩小查询范围重试。"
 	}
 	full, fullTruncated := tools.MarshalSafe(tr, resultObjectBytes)
 	full = a.redactSensitive(full)
 	if fullTruncated || len(full) > resultObjectBytes || a.resultCache.bytes+len(full) > resultCacheBytes {
-		return preview + "\nResult storage budget exceeded; narrow the original query."
+		return preview + "\n结果过大且超出本轮结果存储预算；请主动缩小查询范围重试。"
 	}
 	id := newID()
 	e := resultEntry{text: full, size: len(full), digest: sha256.Sum256([]byte(full)), source: call, session: a.Session.ID, owner: a.Session.UserID, cluster: a.Session.Cluster}
@@ -163,5 +178,6 @@ func (a *Agent) resultForModel(ctx context.Context, call llm.ToolCall, tr tools.
 	}
 	a.resultCache.entries[id] = e
 	a.resultCache.bytes += len(full)
-	return preview + fmt.Sprintf("\nOversized result: result_id=%s total_bytes=%d. Use read_tool_result with offset=0 and limit<=%d; never use shell or file paths.", id, len(full), resultPageBytes)
+	return preview + fmt.Sprintf("\n结果过大：%d/%d tokens，已存至 result_id=%s（total_bytes=%d）。请用 read_tool_result（offset=0，limit<=%d）分页读取；不要使用 shell 或文件路径。",
+		countTextTokens(full), tokenLimit, id, len(full), resultPageBytes)
 }

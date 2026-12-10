@@ -111,7 +111,7 @@ func (t *podExecTool) OperationFacts(input json.RawMessage) (OperationFacts, err
 	return OperationFacts{Targets: []authz.Target{{Namespace: r.Namespace, Resource: "/pods", Name: r.Pod, Actions: []string{authz.ActionExec}}}}, e
 }
 func (t *listSkillsTool) Capability() Capability { return Capability{Domain: "local"} }
-func (t *getSkillTool) Capability() Capability   { return Capability{Domain: "local"} }
+func (t *fetchSkillTool) Capability() Capability   { return Capability{Domain: "local"} }
 func (t *scanClusterTool) Capability() Capability {
 	return Capability{Domain: "kubernetes", ClusterRead: true}
 }

@@ -45,12 +45,10 @@ function skillNameOf(params: unknown): string {
   return ''
 }
 
-const tool = computed(() => (props.item.type === 'tool' ? props.item.data : null))
-
 const icon = computed(() => {
   if (props.item.type !== 'tool') return DataAnalysis
   if (props.item.data.name === 'list_skills') return Search
-  if (props.item.data.name === 'get_skill') return Document
+  if (props.item.data.name === 'fetch_skill') return Document
   return Operation
 })
 
@@ -68,17 +66,19 @@ const summary = computed(() => {
   }
   if (props.item.type !== 'tool') return ''
   const data = props.item.data
-  if (data.name === 'get_skill') {
+  if (data.name === 'fetch_skill') {
     return skillNameOf(data.params) || data.summary || ''
   }
   if (data.summary) return data.summary
   if (data.status === 'running') return '执行中…'
   if (data.status === 'error') return data.error || '执行失败'
+  if (data.status === 'boundary') return data.error || '平台边界：命令未被执行'
+  if (data.status === 'transient') return data.error || '临时失败，可重试'
   return ''
 })
 
-/** 行右缘状态点：与工具卡同源的状态语义。 */
-const tone = computed<'running' | 'done' | 'error' | 'unknown'>(() => {
+/** 行右缘状态点：与工具卡同源的状态语义（D6 四态）。 */
+const tone = computed<'running' | 'done' | 'boundary' | 'transient' | 'error' | 'unknown'>(() => {
   if (props.item.type === 'tool') return props.item.data.status
   if (props.item.type === 'reasoning' || props.item.type === 'report') {
     return props.item.data.streaming ? 'running' : 'done'
@@ -86,8 +86,14 @@ const tone = computed<'running' | 'done' | 'error' | 'unknown'>(() => {
   return 'done'
 })
 
-// 异常/结果未知的步骤默认展开详情（对齐工具卡 error 默认展开）；其余默认收起为摘要行。
-const abnormal = computed(() => tone.value === 'error' || tone.value === 'unknown')
+// 异常/边界/临时失败/结果未知的步骤默认展开详情（对齐工具卡默认展开）；其余默认收起为摘要行。
+const abnormal = computed(
+  () =>
+    tone.value === 'error' ||
+    tone.value === 'unknown' ||
+    tone.value === 'boundary' ||
+    tone.value === 'transient',
+)
 const touched = ref(false)
 const open = ref(abnormal.value)
 watch(abnormal, (value) => {
@@ -179,6 +185,10 @@ const anchor = computed(() => `step-${props.turnKey}-${props.item.data.key}`)
   color: var(--app-warning);
 }
 
+.step-icon.transient {
+  color: var(--app-warning);
+}
+
 .step-label {
   flex: none;
   font-weight: 650;
@@ -211,6 +221,14 @@ const anchor = computed(() => `step-${props.turnKey}-${props.item.data.key}`)
 }
 
 .step-dot.unknown {
+  background: var(--app-warning);
+}
+
+.step-dot.boundary {
+  background: var(--app-muted);
+}
+
+.step-dot.transient {
   background: var(--app-warning);
 }
 

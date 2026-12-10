@@ -49,7 +49,9 @@ const allMenuGroups = [
     title: '治理',
     // P4.7：治理菜单收敛为审计中心。审批不再有独立入口——确认动作在 Chat 内完成，
     // 审批决定作为审计事件在本页查询（方案 28 §1）。
-    items: [{ index: '/app/audit', title: '审计中心', icon: Document, permission: PERM.auditRead }],
+    items: [
+      { index: '/app/audit', title: '审计中心', icon: Document, permission: PERM.auditRead },
+    ],
   },
   {
     title: '平台管理',

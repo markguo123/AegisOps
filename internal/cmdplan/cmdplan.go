@@ -116,6 +116,9 @@ type Analysis struct {
 	Program Program
 	// Reason 说明为什么不能证明只读（可证明只读时为空），用于审批与拒绝文案。
 	Reason string
+	// FilterIssue 表示失败原因是过滤器参数不受支持（而非危险 shell 构造）。
+	// 上层据此把参数错误归为 UNSUPPORTED，不误标目标隔离拒绝。
+	FilterIssue bool
 }
 
 var (
@@ -150,7 +153,7 @@ func Analyze(command string) Analysis {
 	b := &builder{}
 	for _, stmt := range file.Stmts {
 		if err := b.cmd(stmt); err != nil {
-			a := Analysis{Calls: b.calls, NeedsShell: true, Reason: reasonText(err)}
+			a := Analysis{Calls: b.calls, NeedsShell: true, Reason: reasonText(err), FilterIssue: b.filterIssue}
 			return a
 		}
 	}
@@ -188,9 +191,10 @@ func reasonText(err error) string {
 
 // builder 逐语句构建 Program 并收集调用目标。
 type builder struct {
-	program Program
-	pending Op
-	calls   []Call
+	program     Program
+	pending     Op
+	calls       []Call
+	filterIssue bool
 }
 
 func (b *builder) programEmpty() bool { return len(b.program.Commands) == 0 }
@@ -313,6 +317,12 @@ func (b *builder) stage(stmt *syntax.Stmt) (Stage, error) {
 		return Stage{Kind: StageKubectl, Argv: argv}, nil
 	}
 	if err := validateFilter(argv); err != nil {
+		// 只有受支持过滤器的参数错误才算 FilterIssue；awk/bash 等未知程序
+		// 仍是无法证明目标边界的构造，保持目标隔离拒绝。
+		switch argv[0] {
+		case "grep", "head", "tail", "sort", "uniq", "wc", "cut", "tr", "jq":
+			b.filterIssue = true
+		}
 		return Stage{}, err
 	}
 	return Stage{Kind: StageFilter, Argv: argv}, nil

@@ -96,8 +96,29 @@ var grepLongBools = map[string]bool{
 	"--no-messages":        true,
 }
 
+var grepLongValued = map[string]bool{
+	"--after-context":  true,
+	"--before-context": true,
+	"--context":        true,
+}
+
+// grepContextCount 校验 -A/-B/-C 的取值：0 到 maxFilterLines 的整数。
+func grepContextCount(value string) error {
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || n < 0 || n > maxFilterLines {
+		return unsupportedf("grep 上下文行数必须在 0 到 %d 之间", maxFilterLines)
+	}
+	return nil
+}
+
 func validateGrep(args []string) error {
-	spec := shortSpec{bools: grepBools}
+	spec := shortSpec{
+		bools:  grepBools,
+		valued: map[byte]bool{'A': true, 'B': true, 'C': true},
+		onValue: func(c byte, value string) error {
+			return grepContextCount(value)
+		},
+	}
 	positionals := 0
 	for i := 0; i < len(args); {
 		tok := args[i]
@@ -105,7 +126,22 @@ func validateGrep(args []string) error {
 		case tok == "--":
 			return unsupportedf("grep 不接受 -- 之后的位置参数")
 		case strings.HasPrefix(tok, "--"):
-			if strings.Contains(tok, "=") || !grepLongBools[tok] {
+			name, value, hasValue := strings.Cut(tok, "=")
+			if grepLongValued[name] {
+				if !hasValue {
+					i++
+					if i >= len(args) {
+						return unsupportedf("grep 参数 %q 缺少取值", name)
+					}
+					value = args[i]
+				}
+				if err := grepContextCount(value); err != nil {
+					return err
+				}
+				i++
+				continue
+			}
+			if hasValue || !grepLongBools[tok] {
 				return unsupportedf("grep 参数 %q 不在只读自动执行集合内", tok)
 			}
 			i++

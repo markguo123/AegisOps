@@ -22,6 +22,7 @@ import (
 // Chat 处理一条用户消息：Agentic Loop（多轮 Tool Calling），返回最终回答与累计用量。
 // 单个 Tool 失败不中断 Loop；达到 max_iterations/max_tool_calls/超时 才终止。
 func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage, error) {
+	parentCtx := ctx
 	if a.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, a.Timeout)
@@ -48,13 +49,14 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 		turnID = newID()
 	}
 	a.turn = &session.Turn{
-		ID:        turnID,
-		SessionID: a.Session.ID,
-		UserID:    a.TurnUserID,
-		Status:    session.TurnPending,
-		Input:     query,
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+		ID:             turnID,
+		SessionID:      a.Session.ID,
+		UserID:         a.TurnUserID,
+		Status:         session.TurnPending,
+		Input:          query,
+		ConfigSnapshot: a.ConfigSnapshot,
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
 	}
 	_ = a.turn.Start()
 	a.trace().TurnStarted(ctx, a.turn)
@@ -79,6 +81,7 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 	if mode != "shim" {
 		mode = "native" // auto 起始按 native，不支持时降级 shim
 	}
+	a.unavailableTools = a.Tools.Unavailable(ctx)
 	msgs := []llm.Message{{Role: "system", Content: a.systemPromptFor(mode)}}
 	history, podContext := a.podHistory(ctx, a.Session.Messages)
 	history = a.filterSecretComparisonHistory(ctx, history)
@@ -90,6 +93,11 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 	meter := contextMeter{}
 	failedToolCalls := map[string]int{}
 	retryableFailures := map[string]bool{}
+	readonlyDone := map[string]bool{}
+	// V4 P2 §3.5(4)：change/create 后强制 verify。pendingVerify 记录本轮已成功
+	// 写入但尚未回读的目标；最终回答前仍有残留时强制一轮回读（每轮至多一次）。
+	pendingVerify := map[string]executor.VerificationTarget{}
+	verifyForced := false
 	compactionRequests := 8
 	if a.resultCache != nil {
 		a.resultCache.entries = map[string]resultEntry{}
@@ -97,17 +105,28 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 		defer func() { clear(a.resultCache.entries) }()
 	}
 
-	for iter := 0; iter < a.MaxIterations; iter++ {
+	// closingReason 非空表示预算已耗尽，下一轮是收口轮（tools=None，必须交付文本）。
+	closingReason := ""
+	for iter := 0; iter < a.MaxIterations || closingReason != ""; iter++ {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return "", usage, ctx.Err()
+		}
+		// 软预算到期不是空答案：用独立 context 走同一 tools=None 收口机制给部分结论。
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && parentCtx.Err() == nil {
+			return a.closeTurn(parentCtx, msgs, usage, toolCallsTotal, TerminalReasonTimeout, meter)
 		}
 		// P1.8: 思考 Step 必须在发起本轮 LLM 调用之前开始。reason.started 若晚于
 		// reasoning 增量下发，前端只能收到一堆没有归属的思考分片（P0-3 同类顺序问题）。
 		reason := a.beginStep(ctx, session.StepReason, "", "")
 		req := llm.ChatRequest{Messages: msgs}
 		req.MaxTokens = a.OutputTokens
-		if mode == "native" {
-			req.Tools = a.Tools.SchemasFor(a.AccessScope)
+		// 回合交付契约（D1）：最后一轮迭代与预算耗尽后的收口轮一律 tools=None，
+		// 强制模型输出文本结论；不建独立合成器，也不发额外「请给结论」请求。
+		finalPass := closingReason != "" || iter == a.MaxIterations-1
+		if finalPass {
+			req.JSONMode = false
+		} else if mode == "native" {
+			req.Tools = a.Tools.SchemasForContext(ctx, a.AccessScope)
 		} else {
 			req.JSONMode = true
 		}
@@ -119,10 +138,11 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			return "", usage, ctx.Err()
 		}
 		if budgetErr != nil {
+			a.audit(ctx, "context_budget_exhausted", map[string]any{"error": budgetErr.Error()})
 			a.completeStep(ctx, reason, false, budgetErr.Error())
-			a.turn.Token = toSessionUsage(usage)
-			_ = a.turn.Fail(budgetErr.Error())
-			return "", usage, budgetErr
+			message := "本轮上下文已超出模型窗口（CONTEXT_BUDGET），无法继续收集证据；请缩小问题范围或分步追问。"
+			a.flowNotice(ctx, sse.NoticeWarning, "CONTEXT_BUDGET", message)
+			return a.deliverFinal(ctx, reason, message, usage, "", TerminalReasonContextBudget, toolCallsTotal, true)
 		}
 		msgs, req.Messages = prepared, prepared
 		inputBudget := meter.inputBudget(a.ContextWindow, req.MaxTokens)
@@ -155,8 +175,13 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			budget.Window = a.ContextWindow
 			budget.OutputReserve = req.MaxTokens
 			budget.InputEstimate = meter.scaleEstimate(rawEstimate)
+			budget.ResultLimit = ResultTokenLimit(a.ContextWindow)
 		}
 		a.flowContextBudget = budget
+		a.turn.Budget = session.TurnBudget{
+			Window: budget.Window, OutputReserve: budget.OutputReserve, InputEstimate: budget.InputEstimate,
+			ResultLimit: ResultTokenLimit(a.ContextWindow),
+		}
 		requestAudit := map[string]any{"mode": mode, "messages": len(msgs), "tools": len(req.Tools)}
 		if len(memoryIDs) > 0 {
 			requestAudit["memory_ids"] = memoryIDs
@@ -165,7 +190,16 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 		// 每次模型调用有自己的消息与 invocation_id；正文先建立 part 再接收增量。
 		a.beginFlowMessage(ctx)
 		a.flowTurnStatus(ctx, sse.TurnRunning, "", sse.ActivityGenerating, "")
-		resp, streamed, err := a.chatOnce(ctx, mode, req)
+		modelStarted := time.Now()
+		spanCtx, modelSpan := startModelSpan(ctx, a.modelID)
+		resp, streamed, err := a.chatOnce(spanCtx, mode, req)
+		usageView := tokenUsageView{model: a.modelID}
+		if resp != nil {
+			usageView.prompt = resp.Usage.PromptTokens
+			usageView.completion = resp.Usage.CompletionTokens
+			usageView.total = resp.Usage.TotalTokens
+		}
+		endModelSpan(modelSpan, usageView, err, time.Since(modelStarted))
 		if errors.Is(ctx.Err(), context.Canceled) {
 			a.interruptFlowMessage(ctx, nil)
 			a.completeStep(ctx, reason, false, "已停止")
@@ -193,16 +227,22 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 				msgs[0] = llm.Message{Role: "system", Content: a.systemPromptFor("shim") + podContext}
 				continue
 			}
-			a.audit(ctx, audit.ActionLLMError, map[string]any{"error": err.Error()})
-			a.EmitCritical(Message{Source: SourceAgent, Type: MessageTypeError, Payload: err.Error()})
+			a.audit(ctx, audit.ActionLLMError, map[string]any{"error": err.Error(), "request_status": string(llm.ClassifyRequestStatus(err))})
 			a.interruptFlowMessage(ctx, err)
-			a.flowNotice(ctx, sse.NoticeError, "MODEL_REQUEST_FAILED", err.Error())
 			a.completeStep(ctx, reason, false, err.Error())
-			a.turn.Token = toSessionUsage(usage)
-			_ = a.turn.Fail(err.Error())
-			return "", usage, err
+			// 软预算到期：走同一收口机制，用独立 context 交付部分结论。
+			if errors.Is(err, context.DeadlineExceeded) && parentCtx.Err() == nil {
+				return a.closeTurn(parentCtx, msgs, usage, toolCallsTotal, TerminalReasonTimeout, meter)
+			}
+			message := modelFailureMessage(err)
+			a.EmitCritical(Message{Source: SourceAgent, Type: MessageTypeError, Payload: message})
+			a.flowNotice(ctx, sse.NoticeError, "MODEL_REQUEST_FAILED", message)
+			a.turn.TerminalReason = TerminalReasonModelFailed
+			// 模型失败也要交付可读中文结论（写回历史），英文原文只回给调用方记日志。
+			answer, deliveredUsage, _ := a.deliverFinal(ctx, nil, message, usage, "", TerminalReasonModelFailed, toolCallsTotal, true)
+			return answer, deliveredUsage, err
 		}
-		a.audit(ctx, audit.ActionLLMResponse, map[string]any{"usage": resp.Usage, "toolCalls": len(resp.ToolCalls), "stream": streamed})
+		a.audit(ctx, audit.ActionLLMResponse, map[string]any{"usage": resp.Usage, "toolCalls": len(resp.ToolCalls), "stream": streamed, "finish_reason": resp.FinishReason, "request_status": string(llm.RequestSuccess)})
 		usage = addUsage(usage, resp.Usage)
 		if resp.Usage.PromptTokens > 0 {
 			meter.observe(rawEstimate, resp.Usage.PromptTokens)
@@ -210,34 +250,72 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 				actual := *budget
 				actual.InputActual = resp.Usage.PromptTokens
 				a.flowContextBudget = &actual
+				a.turn.Budget.InputActual = resp.Usage.PromptTokens
 				a.flowTurnStatus(ctx, sse.TurnRunning, "", sse.ActivityGenerating, "")
 			}
 		}
 
 		step, err := a.parseStep(mode, resp)
-		if err != nil {
-			a.EmitCritical(Message{Source: SourceAgent, Type: MessageTypeError, Payload: err.Error()})
-			a.completeFlowMessage(ctx, sse.PurposePending, "", err)
-			a.flowNotice(ctx, sse.NoticeError, "MODEL_RESPONSE_INVALID", err.Error())
-			a.completeStep(ctx, reason, false, err.Error())
-			a.turn.Token = toSessionUsage(usage)
-			_ = a.turn.Fail(err.Error())
-			return "", usage, err
+		if finalPass {
+			// 收口轮 tools=None：无论模型返回什么都按文本答案交付，不再执行工具。
+			text := strings.TrimSpace(resp.Content)
+			if mode == "shim" && err == nil && step.answer != "" {
+				text = step.answer
+			}
+			if toolCallMarkupOnly(text) {
+				a.audit(ctx, "turn_closing_markup", map[string]any{"finish_reason": resp.FinishReason})
+				text = ""
+			}
+			step, err = llmStep{answer: text}, nil
 		}
-		if step.answer != "" {
-			step.answer = a.redactSensitive(step.answer)
-			a.Session.AddMessage(session.Message{Role: "assistant", Type: "text", Content: step.answer})
+		if err != nil {
+			message := "模型输出无法解析（MODEL_RESPONSE_INVALID），本轮已终止；请重试或更换模型。"
+			a.audit(ctx, audit.ActionLLMError, map[string]any{"error": err.Error(), "request_status": string(llm.RequestError)})
+			a.EmitCritical(Message{Source: SourceAgent, Type: MessageTypeError, Payload: message})
+			a.completeFlowMessage(ctx, sse.PurposePending, "", err)
+			a.flowNotice(ctx, sse.NoticeError, "MODEL_RESPONSE_INVALID", message)
+			a.completeStep(ctx, reason, false, err.Error())
+			a.turn.TerminalReason = "MODEL_RESPONSE_INVALID"
+			answer, deliveredUsage, _ := a.deliverFinal(ctx, nil, message, usage, resp.FinishReason, "MODEL_RESPONSE_INVALID", toolCallsTotal, true)
+			return answer, deliveredUsage, err
+		}
+		// 无 tool_call 即终态：空 content 按 finish_reason 替换为面向用户固定文案并写回历史。
+		if len(step.calls) == 0 {
+			// V4 P2：本轮有成功写入但尚未回读验证时，强制一轮回读后再收口。
+			// 收口轮/最后一轮迭代不拦截（回合交付契约优先），改为在答案中披露待验证项。
+			if len(pendingVerify) > 0 && !verifyForced && !finalPass {
+				verifyForced = true
+				targets := make([]string, 0, len(pendingVerify))
+				for _, t := range pendingVerify {
+					target := t.Kind + " " + t.Name
+					if t.Namespace != "" {
+						target += "（namespace " + t.Namespace + "）"
+					}
+					targets = append(targets, target)
+				}
+				a.audit(ctx, "turn_verify_required", map[string]any{"targets": targets})
+				a.completeStep(ctx, reason, true, "verify_required")
+				a.completeFlowMessage(ctx, sse.PurposeCommentary, strings.TrimSpace(resp.Content), nil)
+				msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Content})
+				msgs = append(msgs, llm.Message{Role: "user", Content: "平台验证要求（change/create 后强制 verify）：以下写操作本轮已成功提交但尚未回读验证：" + strings.Join(targets, "、") + "。请先用只读工具回读这些目标的当前状态，再输出最终结论；就绪不等于全程无中断。缺少验证权限时，列出已知事实与待验证项，不要宣布完成。"})
+				continue
+			}
+			answer, terminalReason := step.answer, ""
+			if answer == "" {
+				switch {
+				case closingReason != "":
+					answer, terminalReason = budgetClosingMessage(closingReason, toolCallsTotal), closingReason
+				case resp.FinishReason == "content_filter" || resp.FinishReason == "refusal":
+					answer, terminalReason = emptyAnswerMessage(resp.FinishReason), TerminalReasonEmptyResponse
+				case iter == a.MaxIterations-1:
+					answer, terminalReason = budgetClosingMessage(TerminalReasonMaxIterations, toolCallsTotal), TerminalReasonMaxIterations
+				default:
+					answer, terminalReason = emptyAnswerMessage(resp.FinishReason), TerminalReasonEmptyResponse
+				}
+			}
 			a.completeStep(ctx, reason, true, a.redactSensitive(summarizeReason(mode, resp)))
-			// 最终回答：完整 Message 提交后由调用方提交 Turn 终态。
-			a.flowFinalMessageID = a.flowMsgID()
-			a.completeFlowMessage(ctx, sse.PurposeFinal, step.answer, nil)
-			// P1.8: 最终回答输出 Step。
-			response := a.beginStep(ctx, session.StepResponse, "", "")
-			a.completeStep(ctx, response, true, truncateText(step.answer, 240))
-			_ = a.turn.Complete(step.answer)
-			a.turn.Token = toSessionUsage(usage)
 			// 最终回答只经 service 的 answer 事件推送一次，避免 UI 重复渲染。
-			return step.answer, usage, nil
+			return a.deliverFinal(ctx, nil, answer, usage, resp.FinishReason, terminalReason, toolCallsTotal, false)
 		}
 		a.completeStep(ctx, reason, true, summarizeReason(mode, resp))
 		// 有工具调用时本次模型调用正文收敛为 commentary（过程说明不消失）。
@@ -276,13 +354,13 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			if errors.Is(ctx.Err(), context.Canceled) {
 				break
 			}
-			toolCallsTotal++
-			if toolCallsTotal > a.MaxToolCalls {
-				err := fmt.Errorf("agent exceeded max tool calls (%d)", a.MaxToolCalls)
-				a.turn.Token = toSessionUsage(usage)
-				_ = a.turn.Fail(err.Error())
-				return "", usage, err
+			if toolCallsTotal >= a.MaxToolCalls {
+				// 预算耗尽不是失败退出：下一轮 tools=None 收口，交付可读结论。
+				closingReason = TerminalReasonMaxToolCalls
+				break
 			}
+			toolCallsTotal++
+			a.turn.ToolCalls = toolCallsTotal
 			failureKey := normalizedFailureKey(call)
 			var tr tools.ToolResult
 			toolExecuted := false
@@ -305,16 +383,28 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			a.flowTool(ctx, flowTool)
 			flowTool.Status = sse.ToolRunning
 			a.flowTool(ctx, flowTool)
-			if failedToolCalls[failureKey] > 0 && (!retryableFailures[failureKey] || failedToolCalls[failureKey] >= 2) {
+			readonly := false
+			if tool, exists := a.Tools.Lookup(call.Name); exists {
+				readonly = tool.IsReadOnly(call.Arguments) && !a.toolHasShell(tool, call.Arguments)
+			}
+			switch {
+			case readonlyDone[failureKey]:
+				// 成功的只读调用同样拦：结果已在上下文里，重复调用只烧预算。
+				a.turn.SynonymRetries++
+				tr = tools.ResultErrorWithCode(tools.ErrorUnsupported,
+					"本会话已用完全相同参数调用过该工具且已成功，结果已在上方；请换工具或改参数继续调查。")
+			case failedToolCalls[failureKey] > 0 && (!retryableFailures[failureKey] || failedToolCalls[failureKey] >= 2):
 				// 同一工具、同一参数已经失败过，禁止原样重试；
 				// 让 LLM 更换参数或选择替代工具，避免耗尽工具调用预算。
-				tr = tools.ResultError("same tool call already failed; do not retry the identical call, change the arguments or choose another tool")
-			} else if batchDeclined[call.ID] {
+				a.turn.SynonymRetries++
+				tr = tools.ResultErrorWithCode(tools.ErrorUnsupported,
+					"本会话已用完全相同参数调用过该工具且未成功；请换工具或改参数继续调查，不要原样重试。")
+			case batchDeclined[call.ID]:
 				// 批量拒绝：直接返回拒绝结果，不走 executeTool。
 				key := declineKey(call.Name, safeCallArgs)
 				total := a.Session.Declined(key)
 				tr = tools.ResultError(a.formatDeclinedMsg(call.Name, key, total))
-			} else {
+			default:
 				if tool, ok := a.Tools.Lookup(call.Name); ok {
 					// 只读工具没有审批短路，错误可以安全按签名熔断；
 					// 写工具的审批拒绝仍由原有拒绝计数处理。
@@ -323,16 +413,24 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 				toolCtx := audit.WithOperation(ctx, audit.Operation{SessionID: a.Session.ID, TurnID: a.turn.ID, StepID: toolStep.ID})
 				tr = a.executeTool(toolCtx, call, batchApproved[call.ID], flowTool)
 			}
-			readonly := false
-			if tool, exists := a.Tools.Lookup(call.Name); exists {
-				readonly = tool.IsReadOnly(call.Arguments) && !a.toolHasShell(tool, call.Arguments)
-			}
 			feedback := failureFeedback(tr, readonly)
 			presentation := tools.Present(tr)
 			code := presentation.ErrorCode
 			retryableFailures[failureKey] = readonly && (code == tools.ErrorTimeout || code == tools.ErrorClusterUnavailable)
 			durationMs := time.Since(started).Milliseconds()
 			ok := presentation.Ok
+			if tr.Truncated {
+				a.turn.TruncatedTools++
+			}
+			if !ok && code != "" {
+				if a.turn.FailureCounts == nil {
+					a.turn.FailureCounts = map[string]int{}
+				}
+				a.turn.FailureCounts[code]++
+			}
+		if ok {
+			trackVerification(call, tr, pendingVerify)
+		}
 			// P7.4：摘要/形态/耗时/风险在本次执行时一次性计算，事件流与落库共用。
 			summary := a.redactSensitive(tools.ToolSummary(tr.Text))
 			displayType := presentation.DisplayType
@@ -341,7 +439,13 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			// P1.8: 工具结果观察 Step（成功 done / 失败 failed）。
 			observe := a.beginStep(ctx, session.StepObserve, call.Name, "")
 			safeData := a.safeStructured(tr.Data)
-			safeCommand := a.redactSensitive(presentation.Command)
+			// D7 证据完整性：被拒/未执行的调用同样必须留下完整 invocation，
+			// 不能因为没跑命令就丢掉命令块。
+			invocation := presentation.Command
+			if invocation == "" {
+				invocation = invocationFor(call.Name, safeCallArgs)
+			}
+			safeCommand := a.redactSensitive(invocation)
 			safeStdout := a.redactSensitive(presentation.Stdout)
 			safeStderr := a.redactSensitive(presentation.Stderr)
 			observe.Data = safeData
@@ -369,6 +473,7 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 				}
 			}
 			flowTool.ResultStatus = presentation.Status
+			flowTool.ResultClass = tools.ResultClass(presentation)
 			flowTool.Ok = &ok
 			flowTool.Result = truncateText(a.redactSensitive(tr.Text), 2000)
 			flowTool.Summary = summary
@@ -390,7 +495,14 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 				}
 			}
 			a.flowTool(ctx, flowTool)
-			if !ok && (toolExecuted || presentation.ErrorCode == tools.ErrorRBACDenied || presentation.ErrorCode == tools.ErrorScopeDenied || presentation.ErrorCode == tools.ErrorAuthentication) {
+			if ok && readonly {
+				readonlyDone[failureKey] = true
+			}
+			// 能力拒绝（UNSUPPORTED / POLICY_DENIED / TARGET_ISOLATION_DENIED）首次即停同义重试：
+			// 它们与 RBAC 拒绝一样是确定性结果，重试不会改变结论。
+			if !ok && (toolExecuted || presentation.Status == tools.ToolStatusDenied ||
+				code == tools.ErrorRBACDenied || code == tools.ErrorScopeDenied || code == tools.ErrorAuthentication ||
+				code == tools.ErrorUnsupported || code == tools.ErrorPolicyDenied || code == tools.ErrorTargetIsolation) {
 				failedToolCalls[failureKey]++
 			}
 			text := a.resultForModel(ctx, call, tr, previewBytes)
@@ -409,7 +521,7 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 				msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: call.ID, Content: toolContent})
 				answered[call.ID] = true
 				a.Session.AddMessage(session.Message{
-					Role: "tool", Type: "tool-call-response", Name: call.Name, ContractVersion: tools.CatalogVersion, ResultStatus: presentation.Status, ToolCallID: call.ID,
+					Role: "tool", Type: "tool-call-response", Name: call.Name, ContractVersion: tools.CatalogVersion, ResultStatus: presentation.Status, ResultClass: flowTool.ResultClass, ToolCallID: call.ID,
 					Content: sessionContent, Arguments: safeCallArgs, Data: safeData, Ok: &ok,
 					PodObservation: observation,
 					Summary:        summary, DisplayType: displayType, DurationMs: durationMs, Risk: risk,
@@ -421,7 +533,7 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 				sessionObs := fmt.Sprintf("工具 %s 返回：\n%s", call.Name, sessionContent)
 				msgs = append(msgs, llm.Message{Role: "user", Content: modelObs})
 				a.Session.AddMessage(session.Message{
-					Role: "user", Type: "tool-call-response", Name: call.Name, ContractVersion: tools.CatalogVersion, ResultStatus: presentation.Status, ToolCallID: call.ID,
+					Role: "user", Type: "tool-call-response", Name: call.Name, ContractVersion: tools.CatalogVersion, ResultStatus: presentation.Status, ResultClass: flowTool.ResultClass, ToolCallID: call.ID,
 					Content: a.redactSensitive(sessionObs), Arguments: safeCallArgs, Data: safeData, Ok: &ok,
 					PodObservation: observation,
 					Summary:        summary, DisplayType: displayType, DurationMs: durationMs, Risk: risk,
@@ -430,7 +542,8 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 				})
 			}
 			a.EmitCritical(Message{Source: SourceAgent, Type: MessageTypeToolCallResponse, Payload: map[string]any{
-				"name": call.Name, "resultStatus": presentation.Status, "text": safeText, "truncated": safeTruncated, "ok": ok,
+				"name": call.Name, "resultStatus": presentation.Status, "resultClass": flowTool.ResultClass,
+				"text": safeText, "truncated": safeTruncated, "ok": ok,
 				"summary": summary, "data": safeData, "durationMs": durationMs, "risk": risk,
 				"displayType": displayType, "errorCode": presentation.ErrorCode,
 				"command": safeCommand, "stdout": safeStdout,
@@ -453,10 +566,12 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return "", usage, ctx.Err()
 	}
-	err := fmt.Errorf("agent exceeded max iterations (%d)", a.MaxIterations)
-	a.turn.Token = toSessionUsage(usage)
-	_ = a.turn.Fail(err.Error())
-	return "", usage, err
+	if parentCtx.Err() == nil {
+		return a.closeTurn(parentCtx, msgs, usage, toolCallsTotal, TerminalReasonMaxIterations, meter)
+	}
+	message := budgetClosingMessage(TerminalReasonMaxIterations, toolCallsTotal)
+	answer, deliveredUsage, _ := a.deliverFinal(ctx, nil, message, usage, "", TerminalReasonMaxIterations, toolCallsTotal, true)
+	return answer, deliveredUsage, fmt.Errorf("agent exceeded max iterations (%d)", a.MaxIterations)
 }
 
 func toolCallFailureKey(call llm.ToolCall) string {
@@ -839,13 +954,16 @@ func (a *Agent) matchedGrant(t tools.Tool, args json.RawMessage) *approval.Grant
 // approvalDecisionDetail 先走统一 ApprovalPolicy，再叠加 Phase D 的
 // Authorization Grant 命中判断：仅当策略要求审批且会话中有匹配授权时
 // 才降级为 auto。Shell / HIGH / CRITICAL 永不匹配授权。
-func (a *Agent) approvalDecisionDetail(t tools.Tool, args json.RawMessage) approvalDetail {
+func (a *Agent) approvalDecisionDetail(ctx context.Context, t tools.Tool, args json.RawMessage) approvalDetail {
 	in := approval.Input{ReadOnly: t.IsReadOnly(args), Risk: t.Risk(args)}
 	if a.toolHasShell(t, args) {
 		in.Shell = true
 	}
 	if mandatory, ok := t.(tools.MandatoryHumanApproval); ok {
 		in.RequireHuman = mandatory.RequiresHumanApproval(args)
+	}
+	if prepared, ok := t.(tools.PreparedHumanApproval); ok && prepared.RequiresHumanApprovalPrepared(ctx, args) {
+		in.RequireHuman = true
 	}
 	// 敏感读取的显式配置授权（agent.secret.read_approval=auto）：仍然是敏感读取，
 	// 只是不需要逐次真人审批；它单独走 DecisionSensitiveAuto，不混进普通只读。
@@ -879,8 +997,8 @@ func (a *Agent) approvalDecisionDetail(t tools.Tool, args json.RawMessage) appro
 }
 
 // approvalDecision 保留旧签名供批量审批复用；内部已叠加授权匹配。
-func (a *Agent) approvalDecision(t tools.Tool, args json.RawMessage) approval.Decision {
-	return a.approvalDecisionDetail(t, args).decision
+func (a *Agent) approvalDecision(ctx context.Context, t tools.Tool, args json.RawMessage) approval.Decision {
+	return a.approvalDecisionDetail(ctx, t, args).decision
 }
 
 func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approved, declined map[string]bool, interactionID string) {
@@ -898,7 +1016,7 @@ func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approve
 	var pendingWrites []pending
 	for _, call := range calls {
 		t, ok := a.Tools.Lookup(call.Name)
-		if !ok || a.approvalDecision(t, call.Arguments) != approval.DecisionRequireApproval {
+		if !ok || a.approvalDecision(ctx, t, call.Arguments) != approval.DecisionRequireApproval {
 			continue
 		}
 		if checker, ok := t.(tools.ClusterAccessChecker); ok && !t.IsReadOnly(call.Arguments) {
@@ -1027,7 +1145,14 @@ func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approve
 // executeTool 校验并执行单个工具调用；写操作先走审批（Approver）。
 // batchApproved=true 时跳过个体审批（已被批量审批预授权）。
 // 错误以 ToolResult 回传 LLM，不中断 Loop。
-func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApproved bool, record *sse.ToolCall) tools.ToolResult {
+func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApproved bool, record *sse.ToolCall) (result tools.ToolResult) {
+	// OTel 工具 span（V4 P3 D8）：span 名即工具名，input/output 脱敏后记录。
+	toolSpanStarted := time.Now()
+	ctx, toolSpan := startToolSpan(ctx, call.Name, truncateText(a.redactSensitive(string(call.Arguments)), 512))
+	defer func() {
+		p := tools.Present(result)
+		endToolSpan(toolSpan, call.Name, truncateText(a.redactSensitive(result.Text), 512), p.ErrorCode, p.ExitCode, p.Ok, time.Since(toolSpanStarted))
+	}()
 	executionStarted := false
 	defer func() {
 		if !executionStarted {
@@ -1038,6 +1163,15 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 	if !ok {
 		return tools.ResultError("unknown tool: " + call.Name)
 	}
+	if provider, ok := t.(tools.AvailabilityProvider); ok {
+		if av := provider.Availability(ctx); av.State != tools.AvailabilityEnabled {
+			return tools.ResultErrorWithCode(tools.ErrorToolUnavailable,
+				fmt.Sprintf("TOOL_UNAVAILABLE: %s 当前不可用（%s）：%s。补救：%s", call.Name, av.State, av.Reason, av.Remedy))
+		}
+	}
+	// 参数宽容 coercion（V4 P1 §3.5）：先按 schema 类型收敛 LLM 参数再校验，
+	// 而不是把 "15" 这类可无损转换的写法直接判 INVALID_ARGUMENT。
+	call.Arguments = coerceToolArguments(t.InputSchema(), call.Arguments)
 	if validator, ok := t.(tools.ArgumentValidator); ok {
 		if err := validator.ValidateArguments(call.Arguments); err != nil {
 			return tools.ResultErrorWithCode(tools.ErrorInvalidArgument, err.Error())
@@ -1101,7 +1235,7 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 		clusterAccessChecked = true
 	}
 
-	detail := a.approvalDecisionDetail(t, call.Arguments)
+	detail := a.approvalDecisionDetail(ctx, t, call.Arguments)
 	decision := detail.decision
 	mode := approval.ModeStrict
 	if a.ApprovalPolicy != nil {
@@ -1143,8 +1277,11 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 		if mandatory, ok := t.(tools.MandatoryHumanApproval); ok {
 			mandatoryHuman = mandatoryHuman || mandatory.RequiresHumanApproval(call.Arguments)
 		}
+		if prepared, ok := t.(tools.PreparedHumanApproval); ok && prepared.RequiresHumanApprovalPrepared(ctx, call.Arguments) {
+			mandatoryHuman = true
+		}
 		if a.Approver == nil {
-			return tools.ResultErrorWithCode(tools.ErrorToolUnavailable, "APPROVER_UNAVAILABLE: 此操作需要真人确认，当前没有可用的确认通道")
+			return tools.ResultErrorWithCode(tools.ErrorPolicyDenied, "APPROVER_UNAVAILABLE: 此操作需要真人确认，当前没有可用的确认通道")
 		}
 		if mandatoryHuman {
 			batchApproved = false
@@ -1221,7 +1358,10 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 				interaction.Options = append(interaction.Options, sse.ChoiceOption{Label: option.Label, Value: option.Value})
 			}
 			a.flowInteraction(ctx, interaction)
+			approvalStarted := time.Now()
 			choice, err := a.confirmApproval(ctx, prompt, approvalOptions, plan, call.ID, interaction.InteractionID)
+			a.turn.Approvals++
+			a.turn.ApprovalWaitMs += time.Since(approvalStarted).Milliseconds()
 			if mandatoryHuman && choice != ChoiceYes && choice != ChoiceNo && err == nil {
 				choice = ChoiceNo
 			}
@@ -1232,7 +1372,9 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 				a.flowInteraction(ctx, interaction)
 				a.audit(ctx, audit.ActionApprovalDenied, map[string]any{"name": call.Name, "reason": err.Error()})
 				a.completeStep(ctx, approvalStep, false, err.Error())
-				return tools.ResultError("approval error: " + err.Error())
+				// 放弃的审批同样留下合成结果（D7）：明确命令没有执行，也没有排队。
+				return tools.ResultErrorWithCode(tools.ErrorPolicyDenied,
+					"审批未完成（超时、取消或确认通道不可用）：命令未被执行，也未提交或排队审批。需要执行请重新发起确认，或改用只读方案继续调查。")
 			}
 			if choice == ChoiceNo {
 				interaction.Status = sse.InteractionRejected
@@ -1287,8 +1429,15 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 		}
 	}
 	if preparer, ok := t.(tools.ExecutionContextPreparer); ok {
-		if mandatory, ok := t.(tools.MandatoryHumanApproval); ok && mandatory.RequiresHumanApproval(call.Arguments) && !humanConfirmed {
-			return tools.ResultErrorWithCode(tools.ErrorToolUnavailable, "APPROVER_UNAVAILABLE: current call requires explicit human confirmation")
+		requiresHuman := false
+		if mandatory, ok := t.(tools.MandatoryHumanApproval); ok {
+			requiresHuman = mandatory.RequiresHumanApproval(call.Arguments)
+		}
+		if prepared, ok := t.(tools.PreparedHumanApproval); ok && prepared.RequiresHumanApprovalPrepared(execCtx, call.Arguments) {
+			requiresHuman = true
+		}
+		if requiresHuman && !humanConfirmed {
+			return tools.ResultErrorWithCode(tools.ErrorPolicyDenied, "APPROVER_UNAVAILABLE: current call requires explicit human confirmation")
 		}
 		var err error
 		execCtx, err = preparer.AuthorizeExecutionContext(execCtx, call.Arguments)
@@ -1522,5 +1671,7 @@ func addUsage(a, b llm.TokenUsage) llm.TokenUsage {
 		PromptTokens:     a.PromptTokens + b.PromptTokens,
 		CompletionTokens: a.CompletionTokens + b.CompletionTokens,
 		TotalTokens:      a.TotalTokens + b.TotalTokens,
+		CachedTokens:     a.CachedTokens + b.CachedTokens,
+		ReasoningTokens:  a.ReasoningTokens + b.ReasoningTokens,
 	}
 }

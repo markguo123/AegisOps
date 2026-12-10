@@ -2,6 +2,8 @@
 
 适用 V4 main@45248fb。本页覆盖此前只在参考页出现路由名、却没有设计说明的一整个子系统 `internal/skills`。Skill 是**声明式的资源创建方法论与 Agent 可引用的操作知识**，它本身不执行任何动作——所有写入仍经 `create_resource` 落到 [internal/executor](../../internal/executor)。这一点由架构测试守护（Skill 模型不含执行动作字段）。
 
+> 待实施变更：内置 procedural SKILL.md、按 description 匹配、目录一行摘要与 `fetch_skill` 惰性取回见 [V4 Agent 通用能力优化方案](../project/V4Agent通用能力优化方案.md) §3.5。
+
 ## 1. 两维正交的模型
 
 一个 Skill 由两个正交维度描述（依据 [skills/model.go](../../internal/skills/model.go)）：

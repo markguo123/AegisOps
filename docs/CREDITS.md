@@ -21,6 +21,47 @@
 
 其他历史借鉴声明仍以各源文件现有许可证头及既有文档记录为准。
 
+## HolmesGPT（V4 P0 回合交付契约，2026-12-09）
+
+- 来源：HolmesGPT，Apache-2.0；本地基线提交 `0e55d511c`（本地 checkout，不宣称随上游更新）。
+- 已研究：`holmes/core/llm.py:391-400`（输出预算）、`holmes/core/tool_calling_llm.py:246-256`（最后一轮去工具强制文本、空响应处理）、`holmes/core/tools_utils/tool_context_window_limiter.py:69,97-139`（工具结果 token 限额与超限落盘）。
+- `internal/agent/budget.go`（新增，文件头保留 Apache-2.0 出处）：移植输出预算 `max(64000, 窗口×12%)` 与结果限额 `min(窗口×15%, 25000 tokens)` 的计算思路；终态原因码、中文固定文案与模型真实上限封顶为本项目新增。
+- `internal/agent/delivery.go`（新增）：借鉴「所有退出路径共用一条交付通道 + 独立 context 收口轮」的设计；中文终态文案、reason code、Turn 终态字段与审计为本项目实现。
+- `internal/agent/results.go`、`internal/agent/context.go`：在 P10 既有移植基础上追加结果 token 限额、超限中文提示与 95% 压缩阈值；分页读取仍走本项目不透明 result_id，不引入上游 shell 文件读取。
+- `internal/agent/feedback.go` UNSUPPORTED 措辞与 `internal/tools/boundary.go` 数据销毁边界话术为本项目新增，不宣称来自上游。
+- 完整 Apache-2.0 许可证见 `internal/agent/prompts/HOLMESGPT-LICENSE`。
+
+## HolmesGPT（V4 P1 exec 三层与能力可见性，2026-12-09）
+
+- 来源：HolmesGPT，Apache-2.0；本地基线提交 `0e55d511c`（与 P0 同一本地 checkout）。
+- 已研究：`holmes/core/tools_utils/validation.py:68,174-233,545-550,581-606,645-651`（危险原语硬拒 → 白名单只读证明 → 其余进审批的三层判定顺序）、`holmes/core/tools_utils/default_lists.py:27-81`（按二进制的 argv 只读白名单）、`holmes/core/tools.py:410-416`（coerce-then-validate 参数宽容）、`holmes/core/tools.py:776-793,1057-1123`（prerequisites → ENABLED/DISABLED/FAILED 与可见原因/补救）、`helm/holmes/values.yaml:828-832`（证明失败 fail-closed 配置）。
+- `internal/cmdplan/pod_exec.go`：借鉴三层判定顺序与按二进制白名单思路；危险原语清单、敏感路径门禁、中文 reason token 与 APPROVAL/DENY 边界按 AegisOps 规则独立实现。上游 fail-closed 缺省在本项目细化为「缺 readlink 降级审批 + 卡片明示」，不是直接移植。
+- `internal/tools/availability.go`（新增）、`internal/agent/prompt.go` 不可用工具目录：借鉴 prerequisites 三态与「隐藏工具但披露原因/补救/setup URL」；求值接口、中文目录渲染与 FAILED 必须告知用户为本项目实现。
+- `internal/agent/coerce.go`（新增）：借鉴 coerce-then-validate；只做无损类型收敛、失败保留原值交既有校验，递归对象/数组处理为本项目实现。
+- 未复制上游 Python 源码；Go 实现与测试独立编写。完整 Apache-2.0 许可证见 `internal/agent/prompts/HOLMESGPT-LICENSE`。
+
+## HolmesGPT（V4 P3 指标与剩余护栏，2026-12-09）
+
+- 来源：HolmesGPT，Apache-2.0；本地基线提交 `0e55d511c`（与 P0/P1/P2 同一本地 checkout）。
+- 已研究（方案 §8.1 照搬清单 P3 行）：`holmes/core/usage_recorder.py:173-188`（RequestStatus 五态：success/approval_required/error/rate_limited/aborted）、`holmes/core/supabase_dal.py:1256-1274`（per-request prompt/completion/cached/reasoning/total tokens 与 finish_reason 落库）、`holmes/core/otel_tracing.py:141-230`（gen_ai.usage.input/output/total_tokens 属性、gen_ai.client.operation.duration 与 gen_ai.client.token.usage 指标、tool.call.duration/errors 口径）。
+- `internal/llm/types.go`、`internal/llm/client.go`、`internal/llm/stream.go`：照搬 RequestStatus 五态枚举与 token 分项口径（prompt_tokens_details.cached_tokens / completion_tokens_details.reasoning_tokens）；Go 类型、错误分类（429→rate_limited、context 取消→aborted）与流式解析为本项目实现。
+- `internal/agent/tracing.go`（新增）：照搬 OTel GenAI 语义约定属性名与指标名；只用 OTel API（未装配 Provider 时 no-op），span 名即工具名、input/output 脱敏、return_code/error 属性按方案 D8 落地。上游 SDK/导出器/httpx 采样器不移植。
+- `internal/store/migrate.go`（V18）、`internal/store/agentsession.go`、`internal/session/turn.go`：借鉴 per-request 用量落库思路，按本项目 turns 表追加 cached/reasoning tokens、失败分类计数、审批次数与等待、配置快照、截断与同参重试计数；finish_reason 已在 P0 落库。
+- 生产指标看板（`internal/service/chat_metrics.go`、`internal/server/chat_metrics.go`、`web/src/views/metrics/MetricsView.vue`）曾按方案 D8 自研，已于 2026-12-09 移除：口径属研发诊断，与 V5 运营事实源冲突；上游无对应页面。
+- `internal/tools/write.go` 销毁类 UID 前后校验：方案 §3.7(6) 自有护栏，复用既有 GetObjectStatus 读取面；非上游移植。
+- 未复制上游 Python 源码；Go/TS 实现与测试独立编写。完整 Apache-2.0 许可证见 `internal/agent/prompts/HOLMESGPT-LICENSE`。
+## HolmesGPT（V4 P2 扁平提示词、Skill 目录与强制 verify，2026-12-09）
+
+- 来源：HolmesGPT，Apache-2.0；本地基线提交 `0e55d511c`（与 P0/P1 同一本地 checkout）。
+- 已研究（方案 §8.1 照搬清单 P2 行）：`holmes/plugins/skills/skill_loader.py:19,86-124,130-165`（`name | description: …` 目录行与来源优先级排序）、`holmes/plugins/toolsets/skills/skills_fetcher.py:65-70`（fetch_skill 名称、目录权威、按需惰性取回、每次调用实时解析）、`holmes/plugins/prompts/generic_ask.jinja2:42,54,56,63,65,69,77,112-119`（Skill Usage、五个为什么、影响面四桶、多集群感知、权限错误、风格指南）、`holmes/plugins/prompts/_toolsets_instructions.jinja2`（按启用 toolset 注入 llm_instructions 的数据驱动结构）、`holmes/plugins/toolsets/cilium.yaml:15-21`（被动观测优先、连通性测试只作最后手段）、`holmes/plugins/toolsets/inspektor_gadget.yaml:23`（快照工具即时、先用快照了解现状）、`holmes/plugins/prompts/_fetch_logs.jinja2` 与 `holmes/plugins/toolsets/kubernetes.yaml`（日志取用披露、current+previous 统一流、top 快照非时序）。
+- `internal/agent/prompt.go`：按 generic_ask.jinja2 的扁平结构重写基础提示词（中文适配 AegisOps 工具与安全口径），移除六层意图树；四桶影响面、reason/emitter 纪律、证据对冲、五个为什么、多集群换标禁令为翻译移植。AegisOps 身份、Secret/exec/创建/修复安全协议与回合交付契约为本项目既有实现，保留不变。
+- `internal/tools/toolsets.go`（新增）：借鉴 _toolsets_instructions.jinja2 的数据驱动渲染；toolset 划分、中文指令与按可见工具裁剪为本项目实现。cilium 六步被动观测顺序落入内置 `k8s-connectivity` Skill 正文（本平台无 Cilium 专用 toolset）。
+- `internal/tools/skills.go`：get_skill 更名 fetch_skill，借鉴 skills_fetcher 的目录权威与惰性取回语义；RenderSkillCatalog 借鉴 skill_loader 的目录行格式与来源优先级（本项目无 remote/personal 源，简化为 custom/third-party 先于 builtin）。
+- `internal/skills/registry.go` 与 `internal/skills/skills/k8s-*.md`（新增 6 篇）：embed 机制复用既有 ParseProceduralDocs；上游 builtin skills 目录为空，六篇内置方法论正文（CrashLoop/ImagePullBackOff/Pending/DNS/连通性/上传下载验证，各含 Verification Steps）按方案 §3.5 为本项目撰写，不宣称来自上游。
+- `internal/agent/verify.go`（新增）与 `internal/agent/loop.go` 强制回读轮：方案 §3.5(4) 的 change/create 后强制 verify 为本项目实现，上游无对应直接移植源。
+- 预批准诊断镜像与 SSRF/request_context 汇点防御（方案 §8.1 中 ssrf.py/connectivity_check.py 行）依赖 V5 Sandbox 执行后端，v4 无对应汇点，本期不实现、不建第二套执行生命周期。
+- 未复制上游 Python/Jinja2 源码；Go 实现与测试独立编写。完整 Apache-2.0 许可证见 `internal/agent/prompts/HOLMESGPT-LICENSE`。
+
 ## DeepSeek Harness 用户决策交互
 
 - 来源：https://github.com/deepseek-ai/deepseek-harness ，MIT，Copyright (c) 2026 DeepSeek。

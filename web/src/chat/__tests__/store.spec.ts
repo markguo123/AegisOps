@@ -207,6 +207,23 @@ describe('Chat reducer（历史与实时同源）', () => {
     expect(activityLabel(state.turns.t1)).toBe('完成')
   })
 
+  it('D1/D8：turn.status 终态事件保留 finish_reason/terminal_reason/tool_calls', () => {
+    let state = applySnapshot({ ...snapshot(), cursor: 0, turns: [], items: [] })
+    state = applyChatEvent(
+      state,
+      event(1, 'turn.status', {
+        turn_id: 't1',
+        status: 'done',
+        finish_reason: 'stop',
+        terminal_reason: 'MAX_TOOL_CALLS',
+        tool_calls: 30,
+      }),
+    ).state
+    expect(state.turns.t1.finish_reason).toBe('stop')
+    expect(state.turns.t1.terminal_reason).toBe('MAX_TOOL_CALLS')
+    expect(state.turns.t1.tool_calls).toBe(30)
+  })
+
   it('空状态没有活动 Turn，也没有待答交互', () => {
     const state = emptyChatState()
     expect(activeTurn(state)).toBeNull()

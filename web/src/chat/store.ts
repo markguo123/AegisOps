@@ -186,6 +186,9 @@ export function applyChatEvent(state: ChatState, event: ChatEvent): ApplyResult 
         started_at: typeof data.started_at === 'string' ? data.started_at : undefined,
         finished_at: typeof data.finished_at === 'string' ? data.finished_at : undefined,
         usage: (data.usage as ChatTokenUsage) ?? undefined,
+        finish_reason: typeof data.finish_reason === 'string' ? data.finish_reason : undefined,
+        terminal_reason: typeof data.terminal_reason === 'string' ? data.terminal_reason : undefined,
+        tool_calls: typeof data.tool_calls === 'number' ? data.tool_calls : undefined,
         revision: event.seq,
       })
       break

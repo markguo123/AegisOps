@@ -405,6 +405,7 @@ async function handleExport(target: SessionSummary): Promise<void> {
       name: detail.name ?? target.name,
       model: detail.model,
       timeline: timeline.items,
+      turns: timeline.turns,
     })
     const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)

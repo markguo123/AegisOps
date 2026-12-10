@@ -2,19 +2,20 @@ package skills
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-func TestNewBuiltinLoadsFiveDomains(t *testing.T) {
+func TestNewBuiltinLoadsDomainsAndProcedural(t *testing.T) {
 	r, err := NewBuiltin()
 	if err != nil {
 		t.Fatalf("NewBuiltin: %v", err)
 	}
 	got := r.List()
-	if len(got) != 5 {
-		t.Fatalf("加载到 %d 个 skill，want 5", len(got))
+	if len(got) != 11 {
+		t.Fatalf("加载到 %d 个 skill，want 11（5 structured + 6 procedural）", len(got))
 	}
 	want := []string{
 		"create-config",
@@ -22,6 +23,12 @@ func TestNewBuiltinLoadsFiveDomains(t *testing.T) {
 		"create-rbac",
 		"create-storage",
 		"create-workload",
+		"k8s-connectivity",
+		"k8s-crashloop",
+		"k8s-dns-resolution",
+		"k8s-imagepullbackoff",
+		"k8s-pod-pending",
+		"k8s-upload-download-verify",
 	}
 	names := make([]string, 0, len(got))
 	for _, s := range got {
@@ -30,6 +37,17 @@ func TestNewBuiltinLoadsFiveDomains(t *testing.T) {
 		}
 		if s.Path == "" {
 			t.Errorf("skill %s 未带来源路径", s.Name)
+		}
+		if strings.HasPrefix(s.Name, "k8s-") {
+			if s.Type != TypeProcedural {
+				t.Errorf("skill %s type = %q, want procedural", s.Name, s.Type)
+			}
+			if !strings.Contains(s.Body, "Verification Steps") {
+				t.Errorf("内置 procedural skill %s 缺少 Verification Steps 段", s.Name)
+			}
+			if strings.TrimSpace(s.Description) == "" {
+				t.Errorf("内置 procedural skill %s 缺少描述", s.Name)
+			}
 		}
 		names = append(names, s.Name)
 	}
@@ -174,7 +192,7 @@ func TestMatchIntentLongPhraseWithoutKeywordDoesNotHit(t *testing.T) {
 	r := New()
 	registerProcedural(t, r, "k8s-mysql-troubleshoot", "MySQL 在 Kubernetes 上的故障排查方法论", "database")
 	// 该句不含任何与方法论相关的关键词，关键词打分路径不应误命中；
-	// 这类“看下某 namespace 数据”场景由 LLM 借助 get_skill 协议来判断。
+	// 这类“看下某 namespace 数据”场景由 LLM 借助 fetch_skill 协议来判断。
 	if got := r.MatchIntent("你看下 test-complex namespace 下面的数据是啥问题"); len(got) != 0 {
 		t.Fatalf("无关键词长句不应自动命中：%+v", got)
 	}
