@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/session"
@@ -893,6 +894,15 @@ func (st *retentionStore) Delete(ctx context.Context, name string) error {
 
 type authzGrantStore struct{ s *dbStore }
 
+// authzGrantInsertColumns 是 authz_grants 的写路径列清单。
+// 提取为变量供必填列覆盖门禁引用：MySQL 长文本列不能带 DEFAULT，
+// 渲染为 NOT NULL 的列若被 INSERT 省略，整条语句 Error 1364 失败。
+var authzGrantInsertColumns = []string{
+	"id", "principal_type", "principal_id", "cluster_id", "target_type", "host_id",
+	"scope_type", "resource_profile", "namespaces", "permissions",
+	"expires_at", "created_by", "created_at", "updated_at",
+}
+
 func (st *authzGrantStore) Create(ctx context.Context, g *AuthzGrant) error {
 	if g.TargetType == "" {
 		g.TargetType = GrantTargetCluster
@@ -906,7 +916,7 @@ func (st *authzGrantStore) Create(ctx context.Context, g *AuthzGrant) error {
 	}
 	_, err := st.s.db.ExecContext(ctx, `
 		INSERT INTO authz_grants
-			(id, principal_type, principal_id, cluster_id, target_type, host_id, scope_type, resource_profile, namespaces, permissions, expires_at, created_by, created_at, updated_at)
+			(`+strings.Join(authzGrantInsertColumns, ", ")+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		g.ID, g.PrincipalType, g.PrincipalID, g.ClusterID, g.TargetType, g.HostID, g.ScopeType, g.ResourceProfile, g.Namespaces, g.Permissions,
 		nilTime(g.ExpiresAt), g.CreatedBy, g.CreatedAt, g.UpdatedAt)
