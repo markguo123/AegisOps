@@ -1,31 +1,83 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 550" role="img" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif">
-<title>node-a 例行维护布局建议</title>
-<rect x="0" y="0" width="1180" height="550" rx="10" fill="#edf3f5"/>
-<rect x="0" y="0" width="200" height="550" rx="0" fill="#153745"/>
-<text x="22" y="48" font-size="26" fill="white" font-weight="700">AegisOps</text>
-<text x="28" y="85" font-size="17" fill="#c3d9dc" font-weight="400">工作台</text>
-<rect x="12" y="112" width="175" height="38" rx="10" fill="#235c69"/>
-<text x="28" y="136" font-size="17" fill="white" font-weight="400">运维任务</text>
-<text x="28" y="187" font-size="17" fill="#c3d9dc" font-weight="400">集群与主机</text>
-<text x="28" y="238" font-size="17" fill="#c3d9dc" font-weight="400">巡检与报告</text>
-<text x="28" y="289" font-size="17" fill="#c3d9dc" font-weight="400">脚本库</text>
-<text x="28" y="340" font-size="17" fill="#c3d9dc" font-weight="400">Agent 对话</text>
-<text x="28" y="391" font-size="17" fill="#c3d9dc" font-weight="400">审计中心</text>
-<text x="232" y="56" font-size="32" fill="#203646" font-weight="700">node-a 例行维护</text>
-<text x="233" y="96" font-size="20" fill="#203646" font-weight="600">等待你的批准</text>
-<rect x="232" y="115" width="918" height="155" rx="10" fill="#ffffff"/>
-<text x="254" y="149" font-size="16" fill="#28675c" font-weight="400">目标 · prod / node-a</text>
-<text x="254" y="190" font-size="25" fill="#203646" font-weight="600">重启业务采集服务</text>
-<text x="254" y="233" font-size="16" fill="#203646" font-weight="400">影响：采集会短暂中断。完成条件：服务恢复、节点就绪。</text>
-<rect x="985" y="146" width="142" height="43" rx="10" fill="#15685f"/>
-<text x="1001" y="174" font-size="16" fill="white" font-weight="600">审阅并决定</text>
-<rect x="232" y="292" width="566" height="225" rx="10" fill="white"/>
-<text x="254" y="332" font-size="21" fill="#203646" font-weight="600">操作与验证</text>
-<rect x="815" y="292" width="335" height="225" rx="10" fill="white"/>
-<text x="837" y="332" font-size="21" fill="#203646" font-weight="600">任务讨论</text>
-<text x="254" y="380" font-size="17" fill="#203646" font-weight="400">已完成　检查工作负载与主机服务</text>
-<text x="254" y="428" font-size="17" fill="#203646" font-weight="400">待批准　重启业务采集服务</text>
-<text x="254" y="476" font-size="17" fill="#203646" font-weight="400">待执行　复核服务状态和节点就绪条件</text>
-<text x="837" y="384" font-size="17" fill="#203646" font-weight="400">为什么需要重启？</text>
-<text x="837" y="434" font-size="17" fill="#203646" font-weight="400">向 Agent 追问此步骤</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 560" role="img" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<title>任务详情推荐布局（v4 设计 token，深色主题）</title>
+<desc>审阅面板必须呈现精确 argv、运行身份、目标、影响与完成条件；没有具体动作的提议不生成审批卡。</desc>
+<rect x="0" y="0" width="1180" height="560" rx="10" fill="#0f1115"/>
+
+<!-- 侧栏 -->
+<rect x="0" y="0" width="232" height="560" fill="#12151b"/>
+<rect x="231" y="0" width="1" height="560" fill="#272e3b"/>
+<rect x="16" y="13" width="30" height="30" rx="10" fill="#1e2140" stroke="#3f4380"/>
+<text x="54" y="34" font-size="15" fill="#ffffff" font-weight="700">AegisOps</text>
+<rect x="0" y="56" width="231" height="1" fill="#272e3b"/>
+
+<text x="16" y="86" font-size="11" fill="#5f6673" font-weight="600" letter-spacing="0.4">工作区</text>
+<text x="24" y="114" font-size="13" fill="#c9cdd4">工作台</text>
+<text x="24" y="150" font-size="13" fill="#c9cdd4">Agent 对话</text>
+<text x="24" y="186" font-size="13" fill="#c9cdd4">集群与主机</text>
+<text x="24" y="222" font-size="13" fill="#c9cdd4">巡检与报告</text>
+
+<text x="16" y="246" font-size="11" fill="#5f6673" font-weight="600" letter-spacing="0.4">运维</text>
+<rect x="8" y="252" width="216" height="34" rx="8" fill="#232445" stroke="#45498c"/>
+<rect x="8" y="259" width="2" height="20" rx="1" fill="#818cf8"/>
+<text x="24" y="274" font-size="13" fill="#ffffff">运维任务</text>
+<text x="24" y="310" font-size="13" fill="#c9cdd4">脚本库</text>
+
+<text x="16" y="336" font-size="11" fill="#5f6673" font-weight="600" letter-spacing="0.4">治理</text>
+<text x="24" y="364" font-size="13" fill="#c9cdd4">审计中心</text>
+
+<text x="16" y="390" font-size="11" fill="#5f6673" font-weight="600" letter-spacing="0.4">平台管理</text>
+<text x="24" y="418" font-size="13" fill="#c9cdd4">Skill</text>
+<text x="24" y="454" font-size="13" fill="#c9cdd4">配置中心</text>
+<text x="24" y="490" font-size="13" fill="#c9cdd4">用户与权限</text>
+<rect x="0" y="520" width="231" height="1" fill="#272e3b"/>
+<text x="16" y="542" font-size="11" fill="#5f6673">AegisOps · v5.0.0</text>
+
+<!-- 顶栏 -->
+<rect x="232" y="0" width="948" height="56" fill="#161a22"/>
+<rect x="232" y="55" width="948" height="1" fill="#272e3b"/>
+<rect x="252" y="13" width="30" height="30" rx="8" fill="#1b212c" stroke="#272e3b"/>
+<rect x="260" y="22" width="14" height="1.5" rx="0.75" fill="#8b93a3"/>
+<rect x="260" y="27" width="14" height="1.5" rx="0.75" fill="#8b93a3"/>
+<rect x="260" y="32" width="14" height="1.5" rx="0.75" fill="#8b93a3"/>
+<text x="294" y="34" font-size="15" fill="#e6e8ee" font-weight="650">api-gateway 回滚到 v1.4.2</text>
+<text x="1086" y="33" font-size="12" fill="#c9cdd4" text-anchor="end">li.wei</text>
+<rect x="1094" y="13" width="30" height="30" rx="8" fill="#161a22" stroke="#272e3b"/>
+<circle cx="1109" cy="28" r="6" fill="none" stroke="#8b93a3" stroke-width="1.4"/>
+<circle cx="1149" cy="28" r="13" fill="#6366f1"/>
+<text x="1149" y="33" font-size="12" fill="#ffffff" text-anchor="middle" font-weight="600">L</text>
+
+<!-- 审批卡 -->
+<rect x="252" y="80" width="908" height="184" rx="10" fill="#161a22" stroke="#272e3b"/>
+<rect x="272" y="100" width="142" height="20" rx="6" fill="#2e2712" stroke="#57431a"/>
+<text x="343" y="114" font-size="11" fill="#fbbf24" text-anchor="middle">等待批准 · 问诊升级</text>
+<text x="272" y="150" font-size="19" fill="#e6e8ee" font-weight="600">滚动回滚 Deployment 到 v1.4.2</text>
+<text x="272" y="178" font-size="12" fill="#c9cdd4" font-family="Consolas, Menlo, monospace">kubectl rollout undo deployment/api-gateway -n payments --to-revision=7</text>
+<text x="272" y="202" font-size="12.5" fill="#8b93a3">来源：zhang.min 问诊 #s-418 升级 · 运行身份 platform-exec · 目标 prod / payments · 预计 30s</text>
+<text x="272" y="224" font-size="12.5" fill="#8b93a3">完成条件：Pod 全部 Ready，观察 15 分钟 5xx 比例回到基线以下后提交复核结论</text>
+<text x="272" y="246" font-size="11.5" fill="#5b6372">批准绑定参数、目标、镜像摘要与权限版本；输入或权限变化后旧批准失效</text>
+<rect x="1002" y="100" width="92" height="34" rx="8" fill="#6366f1"/>
+<text x="1048" y="122" font-size="12.5" fill="#ffffff" text-anchor="middle" font-weight="600">审阅并决定</text>
+<rect x="1002" y="142" width="92" height="32" rx="8" fill="none" stroke="#272e3b"/>
+<text x="1048" y="163" font-size="12.5" fill="#c9cdd4" text-anchor="middle">转交他人</text>
+
+<!-- 操作与验证 -->
+<rect x="252" y="284" width="440" height="232" rx="10" fill="#161a22" stroke="#272e3b"/>
+<text x="272" y="318" font-size="14" fill="#e6e8ee" font-weight="600">操作与验证</text>
+<text x="272" y="352" font-size="12.5" fill="#34d399">已完成</text>
+<text x="326" y="352" font-size="12.5" fill="#c9cdd4">已附带问诊证据与快照（v1.4.3 OOM）</text>
+<text x="272" y="388" font-size="12.5" fill="#fbbf24">待批准</text>
+<text x="326" y="388" font-size="12.5" fill="#c9cdd4">回滚镜像到 v1.4.2（需 li.wei 批准）</text>
+<text x="272" y="424" font-size="12.5" fill="#5b6372">待执行</text>
+<text x="326" y="424" font-size="12.5" fill="#8b93a3">回读 Pod Ready 与 15m 5xx 趋势</text>
+<text x="272" y="460" font-size="12.5" fill="#5b6372">待复核</text>
+<text x="326" y="460" font-size="12.5" fill="#8b93a3">人工确认业务指标恢复并签字结案</text>
+<text x="272" y="496" font-size="11.5" fill="#5b6372">时间线：提议 → 批准 → 启动 → 回执 → 观测 → 结案</text>
+
+<!-- 任务讨论 -->
+<rect x="712" y="284" width="448" height="232" rx="10" fill="#161a22" stroke="#272e3b"/>
+<text x="732" y="318" font-size="14" fill="#e6e8ee" font-weight="600">协同讨论与追问</text>
+<text x="732" y="352" font-size="12.5" fill="#c9cdd4">zhang.min：问诊定位为 v1.4.3 内存泄漏，申请审批回滚。</text>
+<text x="732" y="376" font-size="11.5" fill="#5b6372">已关联原问诊 #s-418 与 execution ID，关闭右栏不影响执行</text>
+<text x="732" y="424" font-size="12.5" fill="#c9cdd4">li.wei：批准后 Agent 盯住 15m 错误率，异常自动标待核对。</text>
+<text x="732" y="496" font-size="12" fill="#818cf8">向 Agent 追问此步骤 →</text>
 </svg>
