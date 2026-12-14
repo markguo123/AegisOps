@@ -139,6 +139,93 @@ func TestSmartShellNotBypassedBySkipPermissions(t *testing.T) {
 	})
 }
 
+// preparedAutoStub 模拟命中人工只读租约的 exec_pod：非只读、高风险、
+// 结构上仍要求真人确认，但准备阶段返回 AllowsPreparedAuto。
+type preparedAutoStub struct {
+	executed *int
+	allow    bool
+}
+
+func (s *preparedAutoStub) Name() string                    { return "exec_pod" }
+func (s *preparedAutoStub) Description() string             { return "prepared auto stub" }
+func (s *preparedAutoStub) InputSchema() any                { return map[string]any{"type": "object"} }
+func (s *preparedAutoStub) IsReadOnly(json.RawMessage) bool { return false }
+func (s *preparedAutoStub) Risk(json.RawMessage) model.RiskLevel {
+	return model.RiskHigh
+}
+func (s *preparedAutoStub) RequiresHumanApproval(json.RawMessage) bool { return true }
+func (s *preparedAutoStub) AllowsPreparedAuto(context.Context, json.RawMessage) bool {
+	return s.allow
+}
+func (s *preparedAutoStub) Execute(_ context.Context, _ json.RawMessage) (tools.ToolResult, error) {
+	*s.executed++
+	return tools.ToolResult{Data: map[string]any{"ok": true}}, nil
+}
+
+func TestPreparedLeaseAutoApprovesWithoutPrompt(t *testing.T) {
+	executed := 0
+	reg := tools.NewRegistry()
+	if err := reg.Register(&preparedAutoStub{executed: &executed, allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	fl := &fakeLLM{responses: []*llm.ChatResponse{
+		toolCallResp(call("c1", "exec_pod", `{"namespace":"team","pod":"api","argv":["ls","-R","/app"]}`)),
+		{Content: "done"},
+	}}
+	approver := &stubApprover{choices: []string{ChoiceNo}}
+	ag := New(Options{
+		LLM:            fl,
+		Tools:          reg,
+		Session:        &session.Session{ID: "lease"},
+		Approver:       approver,
+		ApprovalPolicy: &approval.Policy{Mode: approval.ModeStrict, RequireApproval: true},
+		MaxIterations:  5,
+		MaxToolCalls:   10,
+		Timeout:        0,
+	})
+	if _, _, err := ag.Chat(context.Background(), "inspect"); err != nil {
+		t.Fatal(err)
+	}
+	if executed != 1 {
+		t.Fatalf("lease-covered diagnostic executed %d times, want 1", executed)
+	}
+	if approver.calls != 0 {
+		t.Fatalf("lease-covered diagnostic prompted %d times, want 0", approver.calls)
+	}
+}
+
+func TestPreparedLeaseStillPromptsWithoutLease(t *testing.T) {
+	executed := 0
+	reg := tools.NewRegistry()
+	if err := reg.Register(&preparedAutoStub{executed: &executed, allow: false}); err != nil {
+		t.Fatal(err)
+	}
+	fl := &fakeLLM{responses: []*llm.ChatResponse{
+		toolCallResp(call("c1", "exec_pod", `{"namespace":"team","pod":"api","argv":["ls","-R","/app"]}`)),
+		{Content: "done"},
+	}}
+	approver := &stubApprover{choices: []string{ChoiceNo}}
+	ag := New(Options{
+		LLM:            fl,
+		Tools:          reg,
+		Session:        &session.Session{ID: "no-lease"},
+		Approver:       approver,
+		ApprovalPolicy: &approval.Policy{Mode: approval.ModeStrict, RequireApproval: true},
+		MaxIterations:  5,
+		MaxToolCalls:   10,
+		Timeout:        0,
+	})
+	if _, _, err := ag.Chat(context.Background(), "inspect"); err != nil {
+		t.Fatal(err)
+	}
+	if executed != 0 {
+		t.Fatal("diagnostic without a lease must not execute after a human refusal")
+	}
+	if approver.calls != 1 {
+		t.Fatalf("approver calls = %d, want 1", approver.calls)
+	}
+}
+
 func TestApprovalDecisionAuditIncludesContext(t *testing.T) {
 	executed := 0
 	reg := tools.NewRegistry()

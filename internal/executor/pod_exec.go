@@ -62,6 +62,10 @@ type podExecPermit struct {
 	// disclosureApproval 表示目标容器存在非敏感 hostPath 挂载（V4 P1 隔离分级）：
 	// 不拒绝，但即使 argv 可证明只读也进入审批并逐项披露。
 	disclosureApproval bool
+	// lease 表示本次调用命中人工签发且仍有效的只读租约；
+	// leaseHit 为 true 时不再要求逐次审批，但仍完整重跑只读证明与目标绑定。
+	lease    *ReadOnlyGrant
+	leaseHit bool
 }
 
 func execDigest(r cmdplan.PodExecRequest) [32]byte {
@@ -124,6 +128,8 @@ func (r *Runner) PreparePodExec(ctx context.Context, req cmdplan.PodExecRequest,
 	// Positive/negative SAR is advisory; the actual exec request remains the RBAC boundary.
 	allowed, e := r.CanI(ctx, "create", "", "pods/exec", req.Namespace, req.Pod)
 	if e == nil && !allowed {
+		// 权限变化使既有租约失效：下一次同类诊断必须重新审批。
+		r.execLease.revokeTarget(req.Namespace, req.Pod)
 		return ctx, fmt.Errorf("RBAC_DENIED: POD_EXEC_FORBIDDEN")
 	}
 	if session == "" {
@@ -160,6 +166,14 @@ func (r *Runner) PreparePodExec(ctx context.Context, req cmdplan.PodExecRequest,
 	permit.rbacStatus = "unknown"
 	if e == nil && allowed {
 		permit.rbacStatus = "passed"
+	}
+	// 只读租约只在"结构合法但证明不了只读"时命中；目标 Pod UID/容器/快照、
+	// 权限与次数在执行前仍会重新校验，命中不豁免任何硬拒绝。
+	if leaseEligible(req) {
+		if g, ok := r.execLease.lookup(session, user, r.targetID, req.Namespace, req.Pod, string(p.UID), req.Container, leaseProgram(req), snapshot, time.Now()); ok {
+			permit.lease = &g
+			permit.leaseHit = true
+		}
 	}
 	return context.WithValue(ctx, podExecKey{}, permit), nil
 }
@@ -211,12 +225,48 @@ func (r *Runner) PodExecAutoApproved(req cmdplan.PodExecRequest) bool {
 }
 
 // PodExecRequiresApproval 报告准备后的许可是否仍需真人审批（含证明降级）。
+// 命中有效只读租约时不再逐次审批；证明与目标绑定仍在执行前完整复核。
 func (r *Runner) PodExecRequiresApproval(ctx context.Context) bool {
 	p, ok := ctx.Value(podExecKey{}).(*podExecPermit)
 	if !ok || p.runner != r {
 		return false
 	}
+	if p.leaseHit {
+		return false
+	}
 	return p.forceApproval || p.disclosureApproval || !r.PodExecAutoApproved(p.request)
+}
+
+// PodExecLeaseAllows 供 Agent 审批策略在准备阶段把"命中只读租约"降级为自动执行。
+// 租约本身仍由执行器在每条命令上复核目标、权限、次数与硬拒绝。
+func (r *Runner) PodExecLeaseAllows(ctx context.Context) bool {
+	p, ok := ctx.Value(podExecKey{}).(*podExecPermit)
+	return ok && p.runner == r && p.leaseHit
+}
+
+// PodExecLeaseDisclosure 返回审批卡片必须披露的租约范围：
+// 命中时说明剩余次数，未命中但本次批准将签发时说明目标/命令族/窗口/上限。
+func (r *Runner) PodExecLeaseDisclosure(ctx context.Context) string {
+	p, ok := ctx.Value(podExecKey{}).(*podExecPermit)
+	if !ok || p.runner != r {
+		return ""
+	}
+	if p.leaseHit && p.lease != nil {
+		return fmt.Sprintf("命中人工签发的只读租约 %s：窗口内剩余 %d 次，程序族 %s；目标 Pod 重建、撤权、审批撤销或次数用尽即失效。", p.lease.ID, p.lease.RemainingCalls, p.lease.Program)
+	}
+	if !leaseEligible(p.request) || r.PodExecAutoApproved(p.request) {
+		return ""
+	}
+	return fmt.Sprintf("批准后签发只读租约：目标 %s/%s 容器 %s，命令族 %s，有效期 %s、最多 %d 次、单次输出 ≤%dKiB；写命令、解释器、脚本、敏感路径与目标隔离失败永不适用；目标 Pod 重建、撤权或审批撤销即失效。",
+		p.request.Namespace, p.request.Pod, p.request.Container, leaseProgram(p.request), r.execLease.ttl, r.execLease.maxCalls, r.execLease.maxOutputBytes/1024)
+}
+
+// RevokePodExecLeases 撤销某会话的全部只读租约（审批被拒绝或显式取消时调用）。
+func (r *Runner) RevokePodExecLeases(session string) int {
+	if session == "" {
+		return 0
+	}
+	return r.execLease.revokeSession(session)
 }
 
 // PodExecProofNotes 返回审批卡片必须披露的证明结论副本。
@@ -379,13 +429,13 @@ func (r *Runner) ExecPod(ctx context.Context, req cmdplan.PodExecRequest) (Resul
 		return Result{}, fmt.Errorf("TOOL_UNAVAILABLE: EXEC_DISABLED")
 	}
 	p, ok := ctx.Value(podExecKey{}).(*podExecPermit)
-	if !ok || p.runner != r || !p.approved.Load() && !r.PodExecAutoApproved(p.request) {
+	if !ok || p.runner != r || !p.approved.Load() && p.lease == nil && !r.PodExecAutoApproved(p.request) {
 		return Result{}, fmt.Errorf("POLICY_DENIED: Pod exec requires a prepared permit and consent for reviewed diagnostics")
 	}
-	if p.forceApproval && !p.approved.Load() {
+	if p.forceApproval && !p.approved.Load() && p.lease == nil {
 		return Result{}, fmt.Errorf("POLICY_DENIED: 只读性证明不完整（路径规范化不可用），本次诊断需要逐次真人审批")
 	}
-	if p.disclosureApproval && !p.approved.Load() {
+	if p.disclosureApproval && !p.approved.Load() && p.lease == nil {
 		return Result{}, fmt.Errorf("POLICY_DENIED: 目标容器存在 hostPath 挂载，本次诊断需要逐次真人审批")
 	}
 	if req.Container == "" {
@@ -422,6 +472,18 @@ func (r *Runner) ExecPod(ctx context.Context, req cmdplan.PodExecRequest) (Resul
 	if snapshot != p.snapshot {
 		return Result{}, fmt.Errorf("CONFLICT: POD_OR_CONTAINER_CHANGED")
 	}
+	maxOutputBytes := min(r.execPod.MaxOutputBytes, r.maxBytes)
+	// 命中租约的调用在真正执行前扣减一次额度，并再次确认租约未被替换/撤销/过期。
+	// 扣减放在目标与快照校验之后，避免目标已变化时白白消耗额度。
+	var leased *ReadOnlyGrant
+	if p.lease != nil {
+		g, ok := r.execLease.consume(p.lease, time.Now())
+		if !ok {
+			return Result{}, fmt.Errorf("POLICY_DENIED: EXEC_LEASE_EXPIRED: 只读租约已失效（到期、次数用尽、目标变化或已撤销），本次诊断需要重新审批")
+		}
+		leased = &g
+		maxOutputBytes = min(maxOutputBytes, g.MaxOutputBytes)
+	}
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutSeconds)*time.Second)
 	defer cancel()
 	// Resolve every explicit path before traversing it. Failure never falls back
@@ -449,9 +511,13 @@ func (r *Runner) ExecPod(ctx context.Context, req cmdplan.PodExecRequest) (Resul
 		}
 	}
 	started := time.Now()
-	stdout, stderr, code, runErr := r.streamPodExec(runCtx, req, argv, min(r.execPod.MaxOutputBytes, r.maxBytes))
+	stdout, stderr, code, runErr := r.streamPodExec(runCtx, req, argv, maxOutputBytes)
 	res := Result{Command: fmt.Sprintf("exec_pod %s/%s container=%s argv=%q", req.Namespace, req.Pod, req.Container, req.Argv), Stdout: redactor.Redact(stdout), Stderr: redactor.Redact(stderr), ExitCode: code, ExecutionLocation: "pod", DiagnosticRule: cmdplan.PodExecPolicyVersion + "/" + req.Argv[0]}
 	res.PlanFingerprint = fmt.Sprintf("%x", p.digest)
+	if leased != nil {
+		res.LeaseID = leased.ID
+		res.LeaseRemainingCalls = leased.RemainingCalls
+	}
 	res.PodTarget = &PodExecTarget{Namespace: req.Namespace, Pod: req.Pod, PodUID: string(pod.UID), Container: req.Container}
 	for _, status := range pod.Status.ContainerStatuses {
 		if status.Name == req.Container {
@@ -471,6 +537,25 @@ func (r *Runner) ExecPod(ctx context.Context, req cmdplan.PodExecRequest) (Resul
 	// 不报红、不诱发同义重试（V4 P1 §3.3）。
 	if runErr == nil && (code == 126 || code == 127) {
 		return res, fmt.Errorf("UNSUPPORTED: EXEC_COMMAND_MISSING: 容器内没有 %s 这个命令（exit %d）。这不是平台故障；请改用容器内已有的工具，或使用平台预批准诊断镜像（netshoot/busybox/curl）在目标 namespace 另行验证。不要同义重试。", req.Argv[0], code)
+	}
+	// 人工批准且成功执行的"证明不了只读"诊断签发只读租约；命中租约的执行不再重复签发，
+	// 失败的执行也不签发（避免把不可用目标固化成长期自动执行面）。
+	if runErr == nil && code == 0 && p.lease == nil && p.approved.Load() && leaseEligible(p.request) {
+		g := r.execLease.issue(&ReadOnlyGrant{
+			Cluster:            r.targetID,
+			Namespace:          req.Namespace,
+			Pod:                req.Pod,
+			PodUID:             string(pod.UID),
+			Container:          req.Container,
+			Snapshot:           snapshot,
+			Program:            leaseProgram(req),
+			PayloadRuleVersion: cmdplan.PodExecPolicyVersion,
+			Approver:           p.user,
+			Session:            p.session,
+			User:               p.user,
+		})
+		res.LeaseID = g.ID
+		res.LeaseRemainingCalls = g.RemainingCalls
 	}
 	return res, runErr
 }

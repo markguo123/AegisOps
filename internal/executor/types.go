@@ -27,6 +27,9 @@ type Result struct {
 	TimedOut                   bool                `json:"timedOut,omitempty"`
 	RemoteTerminationConfirmed bool                `json:"remoteTerminationConfirmed"`
 	PlanFingerprint            string              `json:"planFingerprint,omitempty"`
+	// LeaseID 表示本次容器内诊断由人工签发的只读租约覆盖（命中或新签发）。
+	LeaseID             string `json:"leaseId,omitempty"`
+	LeaseRemainingCalls int    `json:"leaseRemainingCalls,omitempty"`
 	DurationMs                 int64               `json:"durationMs,omitempty"`
 	Command                    string              `json:"command"`
 	Stdout                     string              `json:"stdout,omitempty"`
