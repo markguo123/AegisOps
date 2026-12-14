@@ -80,7 +80,29 @@ v5 采用上游 Receptor 可执行程序作为远程作业后端，固定交付�
 
 首版使用原生 Kubernetes Job，复用超时、配额和结束后清理机制。Runner 只接受批准的模板字段，禁止用户直接提交 PodSpec。专用 namespace 强制非特权、非 root、只读根文件系统、禁止提权、宿主机挂载和运行时 socket。禁用默认 ServiceAccount token 自动挂载。工作目录按次分配，CPU、内存、临时存储和运行时间有上限。运行不受信脚本的节点应提供经过验证的隔离 RuntimeClass，例如 gVisor。运行时或网络隔离能力缺失时，平台显示脚本执行不可用。
 
-默认拒绝出站；允许访问 Gateway 和明确批准的外部目的地。**域名放行的落地选型**：NetworkPolicy 无法表达域名，首版用专用出站代理（Envoy 或等价物，按 SNI/HTTP Host 白名单放行）+ NetworkPolicy 只允许访问代理与 Gateway；具备 FQDN 能力的 CNI 可作为替代实现，但预检必须实测拒绝未登记域名后才接收脚本。仅向任务注入本次所需的短期凭据。用户代码可以变换并输出凭据，因此持有敏感凭据的脚本默认仅展示批准的结构化结果和退出状态；原始 stdout/stderr 不进入聊天、持久化或 Kubernetes 容器日志。执行包装器在源头截获输出。
+**执行 namespace**：用户脚本固定落在**目标集群内**的专用 namespace，默认 `aegisops-sandbox`，由安装器创建并允许通过 `platform.sandbox.namespace` 覆盖；不按用户或执行再拆 namespace，隔离由每次 Job 的 securityContext、标签、NetworkPolicy、ResourceQuota 承担。该 namespace 的 Pod Security 采用 `restricted`；Runner 使用专用 ServiceAccount，Role 仅限该 namespace 内 `jobs`、`configmaps`、`pods`、`pods/log` 的 create/get/list/watch/delete，不授予集群级权限；清理按标签而非跨 namespace ownerReference。目标业务 namespace 的例外仅用于后续 `builtin-diagnostic` 只读探针，用户脚本不得使用。
+
+### 判定边界与能力档位
+
+Sandbox 的安全边界是**隔离、凭据作用域与网络出口**，不是命令白名单。判定对象是“一次 Job”（模板/镜像摘要、目标、网络目的地、凭据引用、运行身份、输出策略），沙箱内**不做 argv 只读证明、不设程序白名单、不适用 Pod exec 的只读租约**。业务 Pod exec 的三层证明与租约只服务“直接在业务容器内执行”的场景。
+
+能力按载荷分级，不按命令逐条限制：
+
+| 载荷 | 运行身份与能力 | 说明 |
+|---|---|---|
+| `builtin-diagnostic` | 允许 root 与 `NET_RAW` | 固定镜像摘要、60s 一次性 Job，`tcpdump`/`ping`/`iperf` 可用；仍受下文目的地与 NetworkPolicy 约束 |
+| `user-script` | 非 root、无 capabilities、只读根 + 可写 `/tmp` | 允许任意命令，由隔离与网络策略兜底 |
+| `credentialed` | 同 `user-script` | 额外注入短期凭据，输出按 `outputPolicy` 处理 |
+
+### 凭据注入
+
+- **登记**：`credentialRef {type, ref, key, scope}`，只存引用；审批绑定凭据版本与摘要，输入或权限变化时旧批准不扩大范围。
+- **注入**：Runner 创建 Job 前解析短期值，写入 Job 环境变量或内存 tmpfs 文件（`/run/aegisops/creds/*`，0600，Job 级卷，不落盘）。绝不进入 argv、镜像、ConfigMap 或平台日志。
+- **销毁**：Job 结束、取消或 TTL 到期即回收临时资产；后端凭据本身带短 TTL（数据库临时账号、Kubernetes `TokenRequest`、STS）。
+- **审计**：只记录 `credentialRef`、版本、SHA-256 指纹与注入载体，不记录值。
+- **输出策略**：无凭据任务默认原样输出，仅对注入值做精确脱敏；`outputPolicy=sensitive` 的任务默认只交付批准的结构化结果与退出码，原始 stdout/stderr 不落库、不进模型；放宽 `outputPolicy` 必须重新审批（诊断重跑）。
+
+默认拒绝出站；允许访问 Gateway 和明确批准的外部目的地。**域名放行的落地选型**：NetworkPolicy 无法表达域名，首版用专用出站代理（Envoy 或等价物，按 SNI/HTTP Host 白名单放行）+ NetworkPolicy 只允许访问代理与 Gateway；具备 FQDN 能力的 CNI 可作为替代实现，但预检必须实测拒绝未登记域名后才接收脚本。仅向任务注入本次所需的短期凭据。普通任务默认原样输出并对注入值精确脱敏；`outputPolicy=sensitive` 的任务默认仅交付结构化结果与退出状态，原始 stdout/stderr 不进入聊天、持久化或 Kubernetes 容器日志。执行包装器在源头截获输出。
 
 **失败排障路径**　敏感脚本原始明文永不落盘。执行失败且结构化结果不足以定位时，提供“诊断重跑”：生成新提议，显式放宽 outputPolicy（仍经精确值脱敏，不得改为 raw 明文），逐次真人批准后以同一冻结内容重跑。诊断重跑是新的 execution，同样消费一次性许可；不提供绕过审批的原始输出查看通道。
 
@@ -136,7 +158,7 @@ Sandbox 承载两类载荷：**用户脚本**（上文）与**平台内置诊断
 
 **只读与写入定性**：连通性探测、TLS 握手、DNS 解析、只读 GET 属只读诊断；**上传、写入、提交类测试本质是写操作**，按写操作逐次真人审批，执行后必须回读目标状态验证，副作用进入任务核对结论。不得以「验证」名义把写操作降级为只读。
 
-**凭据与输出**：探针默认不注入任何目标凭据，SA token 自动挂载关闭（探针不需要 API 访问）。需要读取 Kubernetes 资源时经 Gateway 逐用户校验授权。确需注入短期凭据的模板，默认只交付批准的结构化结果与退出状态，原始 stdout/stderr 不进聊天、持久化与容器日志；失败排障沿用上文「诊断重跑」，不提供绕过审批的原始输出通道。
+**凭据与输出**：探针默认不注入任何目标凭据，SA token 自动挂载关闭（探针不需要 API 访问）。需要读取 Kubernetes 资源时经 Gateway 逐用户校验授权。确需注入短期凭据的模板按 `outputPolicy` 输出：默认原样 + 精确脱敏，声明 `sensitive` 时只交付批准的结构化结果与退出状态，原始 stdout/stderr 不进聊天、持久化与容器日志；失败排障沿用上文「诊断重跑」，不提供绕过审批的原始输出通道。
 
 **回收**：结束、取消或超时即撤销租约并回收 Job；TTL 到期强制回收；Runner 重启按执行记录对账清理孤立探针 Job。探针不得常驻，不引入预热池与容量调度。
 
