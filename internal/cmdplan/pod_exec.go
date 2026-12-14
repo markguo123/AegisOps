@@ -66,7 +66,10 @@ func NormalizePodExec(r PodExecRequest) (PodExecRequest, error) {
 	total := 0
 	for _, v := range r.Argv {
 		total += len(v)
-		if len(v) > 2048 || strings.IndexFunc(v, unicode.IsControl) >= 0 || strings.ContainsAny(v, "|&;<>$`\\*?[]{}()") {
+		// Pod exec 全程受控 argv、不经过 shell，因此 argv 元素里的 shell 元字符
+		// 没有展开语义。这里只拒绝控制字符与超长参数；命令语义由后续
+		// 程序参数表与 payload 只读证明判定，避免误杀 SELECT * 这类合法只读查询。
+		if len(v) > 2048 || strings.IndexFunc(v, unicode.IsControl) >= 0 {
 			return r, fmt.Errorf("POLICY_DENIED: unsupported exec argument construct")
 		}
 	}
@@ -83,6 +86,11 @@ func NormalizePodExec(r PodExecRequest) (PodExecRequest, error) {
 	}
 	if reason := denyPodExecPrimitives(base, args); reason != "" {
 		return r, fmt.Errorf("POLICY_DENIED: EXEC_DANGEROUS_ARGUMENT: %s", reason)
+	}
+	// 数据库客户端按 payload 语法做只读证明；可证明写入或多语句在这里硬拒，
+	// 证明不了的保持 APPROVAL 层。
+	if proof, reason := PodExecReadOnlyProof(r); proof == PodExecProofDenied {
+		return r, fmt.Errorf("POLICY_DENIED: EXEC_READONLY_DENIED: %s", reason)
 	}
 	// 未知程序的绝对路径参数同样做敏感路径硬拒；白名单程序沿用各自的参数表校验。
 	if !knownPodExecProgram(r.Argv[0]) {
@@ -361,6 +369,9 @@ func ParsePodExec(command string) (r PodExecRequest, matched bool, err error) {
 func PodExecAutoReadOnly(r PodExecRequest) bool {
 	if _, err := NormalizePodExec(r); err != nil {
 		return false
+	}
+	if proof, _ := PodExecReadOnlyProof(r); proof == PodExecProofReadOnly {
+		return true
 	}
 	switch r.Argv[0] {
 	case "hostname", "uptime", "id", "pwd":

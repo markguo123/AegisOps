@@ -25,6 +25,19 @@ func (s *secretValueReaderStub) GetSecretValues(_ context.Context, namespace, na
 	return s.values, nil
 }
 
+func TestSecretValueToolReadRequiresExplicitModelExposure(t *testing.T) {
+	tool := &secretValueTool{reader: &secretValueReaderStub{values: map[string][]byte{"password": []byte("x")}}}
+	result, err := tool.Execute(context.Background(), json.RawMessage(`{
+		"namespace":"prod","name":"db-secret","operation":"read","keys":["password"],"reason":"test"
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ErrorCode != tools.ErrorInvalidArgument {
+		t.Fatalf("errorCode = %q, want %q", result.ErrorCode, tools.ErrorInvalidArgument)
+	}
+}
+
 func TestSecretValueToolSeparatesModelAndSafeData(t *testing.T) {
 	const plain = "db-password-42"
 	reader := &secretValueReaderStub{values: map[string][]byte{"password": []byte(plain)}}
@@ -42,7 +55,7 @@ func TestSecretValueToolSeparatesModelAndSafeData(t *testing.T) {
 	result, err := tool.Execute(context.Background(), json.RawMessage(`{
 		"namespace":"prod",
 		"name":"db-secret",
-		"operation":"read","keys":["password"],
+		"operation":"read","expose_to_model":true,"keys":["password"],
 		"reason":"验证应用使用的数据库口令是否为旧值"
 	}`))
 	if err != nil {
@@ -106,7 +119,7 @@ func TestSecretValueToolApprovalPlanHasReasonAndNoValue(t *testing.T) {
 	plan := tool.PreviewApproval(json.RawMessage(`{
 		"namespace":"prod",
 		"name":"db-secret",
-		"operation":"read","keys":["password","username"],
+		"operation":"read","expose_to_model":true,"keys":["password","username"],
 		"reason":"核对数据库认证配置"
 	}`))
 	if plan.Title != "读取 Secret 值" || plan.Target.Namespace != "prod" || plan.Target.Name != "db-secret" {
@@ -125,7 +138,7 @@ func TestSecretValueToolRejectsTooManyKeys(t *testing.T) {
 	result, err := tool.Execute(context.Background(), json.RawMessage(`{
 		"namespace":"prod",
 		"name":"db-secret",
-		"operation":"read","keys":["a","b","c","d","e","f"],
+		"operation":"read","expose_to_model":true,"keys":["a","b","c","d","e","f"],
 		"reason":"test"
 	}`))
 	if err != nil {
@@ -141,7 +154,7 @@ func TestSecretValueToolRejectsOversizedValue(t *testing.T) {
 		"password": bytes.Repeat([]byte("x"), maxSecretValueBytes+1),
 	}}}
 	result, err := tool.Execute(context.Background(), json.RawMessage(`{
-		"namespace":"prod","name":"db-secret","operation":"read","keys":["password"],"reason":"test"
+		"namespace":"prod","name":"db-secret","operation":"read","expose_to_model":true,"keys":["password"],"reason":"test"
 	}`))
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +171,7 @@ func TestSecretValueToolRejectsOversizedBatch(t *testing.T) {
 		"c": []byte("z"),
 	}}}
 	result, err := tool.Execute(context.Background(), json.RawMessage(`{
-		"namespace":"prod","name":"db-secret","operation":"read","keys":["a","b","c"],"reason":"test"
+		"namespace":"prod","name":"db-secret","operation":"read","expose_to_model":true,"keys":["a","b","c"],"reason":"test"
 	}`))
 	if err != nil {
 		t.Fatal(err)

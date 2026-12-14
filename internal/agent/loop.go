@@ -955,15 +955,27 @@ func (a *Agent) matchedGrant(t tools.Tool, args json.RawMessage) *approval.Grant
 // Authorization Grant 命中判断：仅当策略要求审批且会话中有匹配授权时
 // 才降级为 auto。Shell / HIGH / CRITICAL 永不匹配授权。
 func (a *Agent) approvalDecisionDetail(ctx context.Context, t tools.Tool, args json.RawMessage) approvalDetail {
+	// 命中人工签发的只读租约时不再逐次审批：租约由执行器在每条命令上复核目标、
+	// 权限、次数与硬拒绝，这里不放宽任何写入门禁与 Code Guard。
+	preparedAuto := false
+	if pa, ok := t.(tools.PreparedAutoApproval); ok {
+		preparedAuto = pa.AllowsPreparedAuto(ctx, args)
+	}
 	in := approval.Input{ReadOnly: t.IsReadOnly(args), Risk: t.Risk(args)}
 	if a.toolHasShell(t, args) {
 		in.Shell = true
 	}
-	if mandatory, ok := t.(tools.MandatoryHumanApproval); ok {
+	if mandatory, ok := t.(tools.MandatoryHumanApproval); ok && !preparedAuto {
 		in.RequireHuman = mandatory.RequiresHumanApproval(args)
 	}
-	if prepared, ok := t.(tools.PreparedHumanApproval); ok && prepared.RequiresHumanApprovalPrepared(ctx, args) {
-		in.RequireHuman = true
+	if !preparedAuto {
+		if prepared, ok := t.(tools.PreparedHumanApproval); ok && prepared.RequiresHumanApprovalPrepared(ctx, args) {
+			in.RequireHuman = true
+		}
+	}
+	if preparedAuto {
+		in.ReadOnly = true
+		in.RequireHuman = false
 	}
 	// 敏感读取的显式配置授权（agent.secret.read_approval=auto）：仍然是敏感读取，
 	// 只是不需要逐次真人审批；它单独走 DecisionSensitiveAuto，不混进普通只读。
@@ -979,9 +991,12 @@ func (a *Agent) approvalDecisionDetail(ctx context.Context, t tools.Tool, args j
 	}
 	d := approvalDetail{decision: a.ApprovalPolicy.Evaluate(in), guard: guard}
 	if d.decision != approval.DecisionRequireApproval {
-		if d.decision == approval.DecisionSensitiveAuto {
+		switch {
+		case preparedAuto && d.decision == approval.DecisionAuto:
+			d.matchReason = "readonly_lease"
+		case d.decision == approval.DecisionSensitiveAuto:
 			d.matchReason = "policy_sensitive_auto"
-		} else {
+		default:
 			d.matchReason = "policy_not_require"
 		}
 		return d
@@ -1388,6 +1403,11 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 				a.completeStep(ctx, approvalStep, false, "declined")
 				total := a.Session.AddDeclined(key)
 				a.Session.RemoveGrantMatching(a.grantRequestFor(t, call.Arguments))
+				// 审批被拒绝视为对既有自动执行面的撤回：撤销本会话的只读租约，
+				// 后续同类诊断必须重新获得真人批准。
+				if revoker, ok := t.(tools.ExecutionLeaseRevoker); ok {
+					revoker.RevokeExecLeases(a.Session.ID)
+				}
 				a.audit(ctx, audit.ActionApprovalDenied, map[string]any{
 					"name": call.Name, "choice": choice, "declineCount": total,
 				})
@@ -1412,12 +1432,18 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 		}
 	}
 	if preparer, ok := t.(tools.ExecutionContextPreparer); ok {
+		preparedAuto := false
+		if pa, ok := t.(tools.PreparedAutoApproval); ok {
+			preparedAuto = pa.AllowsPreparedAuto(execCtx, call.Arguments)
+		}
 		requiresHuman := false
-		if mandatory, ok := t.(tools.MandatoryHumanApproval); ok {
+		if mandatory, ok := t.(tools.MandatoryHumanApproval); ok && !preparedAuto {
 			requiresHuman = mandatory.RequiresHumanApproval(call.Arguments)
 		}
-		if prepared, ok := t.(tools.PreparedHumanApproval); ok && prepared.RequiresHumanApprovalPrepared(execCtx, call.Arguments) {
-			requiresHuman = true
+		if !preparedAuto {
+			if prepared, ok := t.(tools.PreparedHumanApproval); ok && prepared.RequiresHumanApprovalPrepared(execCtx, call.Arguments) {
+				requiresHuman = true
+			}
 		}
 		if requiresHuman && !humanConfirmed {
 			return tools.ResultErrorWithCode(tools.ErrorPolicyDenied, "APPROVER_UNAVAILABLE: current call requires explicit human confirmation")
@@ -1470,6 +1496,10 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 		responseAudit["remote_termination_confirmed"] = result.RemoteTerminationConfirmed
 		responseAudit["target"] = result.PodTarget
 		responseAudit["cluster_id"] = a.Session.Cluster
+		if result.LeaseID != "" {
+			responseAudit["lease_id"] = result.LeaseID
+			responseAudit["lease_remaining_calls"] = result.LeaseRemainingCalls
+		}
 	}
 	a.audit(ctx, audit.ActionToolCallResponse, responseAudit)
 	if touches := tools.SecretTouchesFromData(tr.Data); len(touches) > 0 {

@@ -44,6 +44,7 @@ type secretValueArgs struct {
 	Name          string   `json:"name"`
 	Keys          []string `json:"keys"`
 	Reason        string   `json:"reason"`
+	ExposeToModel bool     `json:"expose_to_model,omitempty"`
 }
 
 type modelSecretValue struct {
@@ -56,7 +57,8 @@ func (t *secretValueTool) Name() string { return "get_secret_value" }
 
 func (t *secretValueTool) Description() string {
 	approval := "每次调用都会请求用户审批"
-	return "按 key 诊断 Kubernetes Secret。判断非空用 check_nonempty；比较同一 Pod 容器引用的 ConfigMap data 字段用 compare_config，后者绑定已观测的 Pod、ConfigMap 版本和单个 Secret key。需要明文时才选择 read。" +
+	return "按 key 诊断 Kubernetes Secret。判断非空用 check_nonempty；比较同一 Pod 容器引用的 ConfigMap data 字段用 compare_config，后者绑定已观测的 Pod、ConfigMap 版本和单个 Secret key。" +
+		"read 必须显式设置 expose_to_model=true，表示本次明文进入当前轮模型上下文；不设置时请改用 check_nonempty。该工具不是执行凭据来源：数据库、中间件与容器内诊断所需的凭据由平台在执行层注入，模型默认不见明文。" +
 		"必须填写具体原因；" + approval + "。返回值只进入当前一轮模型上下文，" +
 		"不会写入会话、审计、SSE 或最终回答。禁止一次读取整个 Secret，单次最多 5 个 key。"
 }
@@ -67,15 +69,16 @@ func (t *secretValueTool) SchemaMetadata() string {
 
 func (t *secretValueTool) InputSchema() any {
 	return objSchema(map[string]any{
-		"namespace":      strProp("Secret 所在命名空间"),
-		"operation":      map[string]any{"type": "string", "enum": []string{"read", "check_nonempty", "compare_config"}},
-		"pod":            strProp("引用双方的 Pod"),
-		"container":      strProp("引用双方的容器"),
-		"configmap":      strProp("比较目标 ConfigMap"),
-		"config_key":     strProp("比较目标 ConfigMap data key"),
-		"pod_version":    strProp("已观察到的 Pod resourceVersion"),
-		"config_version": strProp("已观察到的 ConfigMap resourceVersion"),
-		"name":           strProp("Secret 名称"),
+		"namespace":       strProp("Secret 所在命名空间"),
+		"operation":       map[string]any{"type": "string", "enum": []string{"read", "check_nonempty", "compare_config"}},
+		"expose_to_model": map[string]any{"type": "boolean", "description": "read 时必填 true：确认本次明文进入当前轮模型上下文"},
+		"pod":             strProp("引用双方的 Pod"),
+		"container":       strProp("引用双方的容器"),
+		"configmap":       strProp("比较目标 ConfigMap"),
+		"config_key":      strProp("比较目标 ConfigMap data key"),
+		"pod_version":     strProp("已观察到的 Pod resourceVersion"),
+		"config_version":  strProp("已观察到的 ConfigMap resourceVersion"),
+		"name":            strProp("Secret 名称"),
 		"keys": map[string]any{
 			"type":        "array",
 			"description": "需要读取的 Secret key，单次最多 5 个",
@@ -242,6 +245,9 @@ func parseSecretValueArgs(input json.RawMessage) (secretValueArgs, error) {
 	}
 	if args.Reason == "" {
 		return secretValueArgs{}, fmt.Errorf("reason is required so the user can decide whether to reveal the value")
+	}
+	if args.Operation == "read" && !args.ExposeToModel {
+		return secretValueArgs{}, fmt.Errorf("operation=read 需要显式设置 expose_to_model=true；仅需判断是否为空请使用 check_nonempty")
 	}
 	seen := make(map[string]bool, len(args.Keys))
 	keys := make([]string, 0, len(args.Keys))
