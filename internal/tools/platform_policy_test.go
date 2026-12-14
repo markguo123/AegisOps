@@ -50,7 +50,7 @@ func TestPlatformAdminExecAndSecretRequireDedicatedTool(t *testing.T) {
 		allowed     bool
 	}{
 		{"kubectl", `{"command":"kubectl exec pod/p -n team -- id"}`, true},
-		{"get_secret_value", `{"namespace":"team","name":"db","keys":["password"],"reason":"diagnose"}`, true},
+		{"get_secret_value", `{"namespace":"team","name":"db","keys":["password"],"operation":"read","expose_to_model":true,"reason":"diagnose"}`, true},
 		{"kubectl", `{"command":"kubectl get secret db -n team"}`, false},
 	} {
 		err := scope.Check(tc.name, json.RawMessage(tc.input))
@@ -81,11 +81,11 @@ func TestPlatformSecretInfoUsesOrdinaryRead(t *testing.T) {
 		}
 	}
 	// namespace read 赋予范围内 Secret 读取资格；真人确认由 Agent 强制执行。
-	err := scope.Check("get_secret_value", json.RawMessage(`{"namespace":"team","name":"db","keys":["password"],"reason":"diagnose"}`))
+	err := scope.Check("get_secret_value", json.RawMessage(`{"namespace":"team","name":"db","keys":["password"],"operation":"read","expose_to_model":true,"reason":"diagnose"}`))
 	if err != nil {
 		t.Fatalf("授权 namespace 内应允许发起 Secret 读取: %v", err)
 	}
-	if scope.Check("get_secret_value", json.RawMessage(`{"namespace":"other","name":"db","keys":["password"],"reason":"diagnose"}`)) == nil {
+	if scope.Check("get_secret_value", json.RawMessage(`{"namespace":"other","name":"db","keys":["password"],"operation":"read","expose_to_model":true,"reason":"diagnose"}`)) == nil {
 		t.Fatal("范围外 Secret 不得读取")
 	}
 }
