@@ -135,11 +135,11 @@ Sandbox 承载两类载荷：**用户脚本**（上文）与**平台内置诊断
 
 #### 执行位置
 
-- 探针 Job 落在**目标业务 namespace**（namespace 由调用方传入），继承该 namespace 的 NetworkPolicy，取得与目标 Pod 同等的网络语义。出站 NetworkPolicy 须应用到每一个可能运行诊断的 namespace。
+- 探针 Job 落在**目标业务 namespace**（namespace 由调用方传入），仅受实际选中探针的策略约束，不自动取得业务 Pod 网络语义。出站 NetworkPolicy 须应用到每一个可能运行诊断的 namespace。
 - **对上文「专用 namespace」规则的显式例外**：上文专用 namespace 约束适用于**用户脚本**；`payloadKind=builtin-diagnostic` 的只读探测模板允许落在目标业务 namespace，条件是——服务端注入的加固字段全部生效、镜像摘要绑定、目的地登记进 `specDigest`、一次性启动许可、TTL 回收、孤立 Job 对账、执行 namespace 已具备出站策略。**用户脚本不得使用该例外。**
 - 与源无关的验证（服务是否应答、TLS 证书与握手、DNS 记录存在性）可在专用隔离 namespace 执行，结论限定为「目标服务自身行为」。
 
-**网络语义等价**：同 namespace 只保证继承 namespace 级策略，**不继承目标 Pod 的 label 级 NetworkPolicy、mesh sidecar 身份与 ServiceAccount**（探针不复制目标 labels/SA）。因此结论分级表述：namespace 级策略放行的可达性可断言；依赖 Pod label 选择器或 mesh mTLS 身份的可达性只能标注「待验证」并说明差异来源，优先用流观测 policy-verdict 回答。节点侧执行结果一律不得表述为业务 Pod 视角结论。
+**网络语义等价**：同 namespace 只说明命名空间相同，**不继承目标 Pod 的 label 级 NetworkPolicy、mesh sidecar 身份与 ServiceAccount**（探针不复制目标 labels/SA）。因此结论分级表述：探针实测可达仅能直接证明探针自身视角；依赖 Pod label 选择器或 mesh mTLS 身份的可达性只能标注「待验证」并说明差异来源，优先用流观测 policy-verdict 回答。节点侧执行结果一律不得表述为业务 Pod 视角结论。
 
 **为什么不能用主机执行替代**：Host Executor 在节点 host network namespace 执行——宿主 resolv.conf 与 search domain 不同于 kubelet 注入的 cluster DNS；多数 CNI 的 NetworkPolicy 不作用于 host namespace 流量；流量不经业务 sidecar；源 IP 为节点 IP 而非 Pod IP；出站 SNAT 路径不同。节点侧结论回答的是「节点能不能通」。授权边界同样不成立：namespace 授权不产生主机授权，为验证单 namespace 服务而授予节点执行权会把爆炸半径扩大到整节点及其他租户；且 2.2 前置 Receptor PoC 未完成，不可变宿主镜像（Bottlerocket/Flatcar/COS）自身也缺少诊断工具。
 
@@ -184,3 +184,9 @@ Sandbox 承载两类载荷：**用户脚本**（上文）与**平台内置诊断
 先上线无凭据文件处理，再验证带 mysql 客户端镜像的只读数据库脚本、出站拒绝和凭据撤销；用隔离测试库核验权限与输出。节点执行按登记与吊销、只读诊断、逐次批准的维护操作、脚本快照四步推进。用单个测试节点验证内容替换、重复派发、断线补报、取消、升级回滚、卸载。最后演练总纲中的跨集群与主机维护任务，并保留部分失败证据。
 
 借鉴 IssuePilot 的设备身份、宿主进程回执和冻结制品流程，适配 AegisOps 独立部署及逐目标授权。AWS Systems Manager 的受管主机和 Run Command 可作为远程操作语义参考。[AWS Run Command](https://docs.aws.amazon.com/systems-manager/latest/userguide/run-command.html)
+
+## 2.1 交付次序与业务验收
+
+先验证隔离、实际出站与清理，再交付受控内置诊断及登记脚本，最后扩展带依赖载荷。探针仅在显式启用且隔离验收通过的范围开放。镜像执行按审批绑定的 digest 拉取，tag 仅作登记与展示。写入型模板走专用隔离 namespace，不适用业务 namespace 只读例外。
+
+以“应用连不上数据库，容器缺工具”为验收。被动证据不足后申请指定目的地探测。构造同 namespace 下探针成功而业务 Pod 被不同策略限制的对照，必须显示“探针可达，业务 Pod 待验证”。[Kubernetes NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/) 的允许范围可叠加，不能仅凭已创建限制策略判定隔离有效。预检现有选择器、其他放行规则、CNI 执行能力与实际拒绝效果；无法证明出站边界时停止调度。另验未授权、目标替换、重定向、取消与孤立 Job 回收。

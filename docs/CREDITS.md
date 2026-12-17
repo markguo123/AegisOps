@@ -77,3 +77,18 @@
 - preapproved_exec_argv_reason、validate_read_path、_resolve_symlink_in_container → Go 诊断参数与路径门禁：参考环境泄露、敏感路径、符号链接与解析失败拒绝；本期不提供文件内容读取。
 - 上游 test_kubernetes_remediation.py 的风险类别用于设计 Go 负向测试；测试代码独立编写，不宣称直接移植或运行了上游 Python 测试。
 - 未复制上游 Python 源码，未引入 MCP 服务、宽权限服务账号、自动批准、诊断镜像或 Python 运行时。client-go remotecommand 复用项目锁定 v0.36.3 的官方实现。
+
+## V5 目标推进、验证与跨域诊断（2026-12-17）
+
+仅借鉴公开文档的设计语义，未复制代码或新增运行依赖。内部复用 V4 update_plan 展示经验、Skill、Evidence、执行账与检查点。
+
+- [LangGraph Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) 中断恢复时重查外部事实与副作用幂等，落在 07、12 的 API 与 Worker 协议；不引入图运行时。
+- [Argo Rollouts Analysis](https://argo-rollouts.readthedocs.io/en/stable/features/analysis/) 采样、失败和无法判定的区分，落在 13 的完成条件；不安装控制器，业务证据与人工复核由平台管理。
+- [Kubernetes NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/) 策略叠加语义用于 03 出站验收；仍需实测部署环境与 CNI。
+
+## V5 Chat 过程交互（专题 15）
+
+- [ChatGPT Deep Research](https://help.openai.com/en/articles/10500283-deep-research-in-chatgpt) 借鉴可查看进度、途中调整范围及结果溯源。日常问诊只在必要时澄清，不增加统一的计划批准步骤。
+- [Codex App Server](https://developers.openai.com/codex/app-server/) 借鉴回合、条目与增量分离。复用已有 SSE v2 和执行身份，未复制协议实现。
+- [Claude 流式消息](https://platform.claude.com/docs/en/build-with-claude/streaming) 借鉴增量块与完整工具输入分离。只显示平台验证后的操作内容。
+- DSH 体验沿用本仓库 V4 ProcessGroup、ProcessStep、TaskStatusBar 与 PlanChecklist，按目标聚合调用。上述外部资料只借鉴交互机制，不引入运行时依赖。
