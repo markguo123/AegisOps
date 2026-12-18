@@ -50,7 +50,7 @@ const auth = useAuthStore()
 type SectionKey = 'users' | 'roles' | 'grants' | 'enterprise'
 const SECTION_META: Array<{ key: SectionKey; title: string; desc: string }> = [
   { key: 'users', title: '用户管理', desc: '账号、角色与状态' },
-  { key: 'roles', title: '角色与权限', desc: '两角色权限矩阵' },
+  { key: 'roles', title: '角色与权限', desc: '三种角色及其授权范围' },
   { key: 'grants', title: '授权委派', desc: 'namespace 授权与销毁委派' },
   { key: 'enterprise', title: '企业登录', desc: 'OIDC 单点登录与准入' },
 ]
@@ -694,28 +694,43 @@ async function handleRevokeGrant(target: AuthzGrant): Promise<void> {
             <div class="row panel-head">
               <div class="grow">
                 <div class="sub strong">角色与权限矩阵</div>
-                <div class="muted small">角色决定平台管理能力。操作任何集群都需要单独的资源授权。</div>
+                <div class="muted small">平台角色负责全局功能，集群管理员通过指定集群的绑定获得运维权限。</div>
               </div>
             </div>
             <div v-if="loading" class="muted center-hint">加载中…</div>
-            <div v-else-if="roles.length === 0" class="muted center-hint">暂无角色数据。</div>
             <div v-else class="role-list">
-              <div v-for="role in roles" :key="role.id" class="role-card">
+              <div class="role-card">
                 <div class="row role-head">
-                  <span class="t mono">{{ role.id }}</span>
-                  <span class="pill role">{{ role.name }}</span>
+                  <span class="t">平台管理员</span>
+                  <span class="pill role">admin</span>
                 </div>
-                <p v-if="role.description" class="muted small role-desc">{{ role.description }}</p>
+                <p class="muted small role-desc">管理平台配置、用户、授权和已接入的集群。</p>
                 <div class="perm-list">
-                  <span
-                    v-for="permission in role.permissions"
-                    :key="permission"
-                    class="pill perm"
-                    :class="{ wildcard: permission === '*' }"
-                  >
-                    {{ permission === '*' ? '全量权限 *' : permission }}
-                  </span>
-                  <span v-if="role.permissions.length === 0" class="faint small">无显式权限</span>
+                  <span class="pill perm wildcard">平台功能全量权限 *</span>
+                </div>
+              </div>
+              <div class="role-card">
+                <div class="row role-head">
+                  <span class="t">集群管理员</span>
+                  <span class="pill role">cluster_admin</span>
+                </div>
+                <p class="muted small role-desc">管理指定集群的集群级资源和全部命名空间，包括后续新增的命名空间。销毁权限需单独授权。</p>
+                <div class="perm-list">
+                  <span class="pill perm">按集群绑定</span>
+                  <span class="pill perm">受限委派需单独启用</span>
+                </div>
+                <el-button text @click="activeSection = 'users'">前往用户列表分配</el-button>
+                <p class="muted small">在普通用户一行点击「管理集群」，选择该用户负责的集群。</p>
+              </div>
+              <div class="role-card">
+                <div class="row role-head">
+                  <span class="t">普通用户</span>
+                  <span class="pill role">user</span>
+                </div>
+                <p class="muted small role-desc">在已授权的集群和资源范围内问诊、巡检或执行操作。</p>
+                <div class="perm-list">
+                  <span v-for="permission in roles.find(role => role.name === 'user')?.permissions ?? []"
+                    :key="permission" class="pill perm">{{ permission }}</span>
                 </div>
               </div>
             </div>
