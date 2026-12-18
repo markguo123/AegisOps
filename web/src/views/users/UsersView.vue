@@ -127,7 +127,6 @@ const SOURCE_LABELS: Record<string, string> = {
   oidc: '企业SSO',
   portal: '效能平台',
   'local+oidc': '本地+SSO',
-  portal: '效能平台',
 }
 
 function sourceLabel(source?: string): string {
