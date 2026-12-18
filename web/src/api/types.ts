@@ -60,11 +60,13 @@ export const ErrorCode = {
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode]
 
 /** 账号来源（对应后端 store.UserSource*）：本地口令 / 企业 OIDC / 两者并存。 */
-export type AuthUserSource = 'local' | 'oidc' | 'local+oidc'
+export type AuthUserSource = 'portal' | 'local' | 'oidc' | 'local+oidc'
 
 /** 认证端点（auth.go / store.User 结构化字段，PasswordHash 永不外泄）。 */
 export interface AuthUser {
   isBuiltin?: boolean
+  legacyProtected?: boolean
+  managedClusters?: string[]
   displayRole?: 'admin' | 'user' | 'cluster_admin'
   id: string
   username: string
@@ -359,7 +361,14 @@ export type GrantPermission = '*' | 'destroy' | string
 export type TokenStatus = 'active' | 'revoked' | 'disabled' | string
 
 /** POST /api/v1/users 请求体（auth.CreateUserRequest；PasswordHash 由 json:"-" 挡掉）。 */
+export interface AccountBindings {
+  expectedRevision: number
+  reason: string
+  upsert: Omit<import('./users').ClusterRoleBinding, 'id'>[]
+  removeBindingIds: string[]
+}
 export interface CreateUserRequest {
+  clusterBindings?: AccountBindings
   username: string
   displayName?: string
   password: string
@@ -369,6 +378,7 @@ export interface CreateUserRequest {
 
 /** PATCH /api/v1/users/{id} 部分更新请求体（auth.UpdateUserRequest）。 */
 export interface UpdateUserRequest {
+  clusterBindings?: AccountBindings
   displayName?: string
   password?: string
   roleId?: string

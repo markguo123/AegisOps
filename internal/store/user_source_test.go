@@ -95,3 +95,35 @@ func runUserSource(t *testing.T, s Store) {
 func TestUserSourceSQLite(t *testing.T) {
 	runUserSource(t, newTestStore(t))
 }
+
+func TestLegacyGuardDuringUpgrade(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	if err := s.Roles().Create(ctx, &Role{ID: "owner-role", Name: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"admin", "another", "backup"} {
+		if err := s.Users().Create(ctx, &User{ID: id, Username: id, PasswordHash: "hash", RoleID: "owner-role", Status: "active"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := GuardLegacyAdmin(ctx, s, ""); err != nil {
+		t.Fatal(err)
+	}
+	u, err := s.Users().Get(ctx, "admin")
+	if err != nil || !u.LegacyProtected || u.IsBuiltin {
+		t.Fatalf("unexpected legacy status %v", err)
+	}
+	u.Status = "deleted"
+	if err = s.Users().Update(ctx, u); err != ErrBuiltinUser {
+		t.Fatalf("legacy deletion: %v", err)
+	}
+	if err = s.Users().Delete(ctx, u.ID); err != ErrBuiltinUser {
+		t.Fatal(err)
+	}
+	other, _ := s.Users().Get(ctx, "another")
+	other.Status = "disabled"
+	if err = s.Users().Update(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+}

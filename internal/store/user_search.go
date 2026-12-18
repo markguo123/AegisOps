@@ -6,10 +6,10 @@ import (
 )
 
 type UserSearch struct {
-	Terms                         []string
-	Username, RoleKeyword, Status string
-	Roles                         []string
-	Page, PageSize                int
+	Terms                                 []string
+	Username, RoleKeyword, Status, Source string
+	Roles                                 []string
+	Page, PageSize                        int
 }
 
 type UserPage struct {
@@ -30,9 +30,9 @@ func (st *userStore) SearchUsers(ctx context.Context, filter UserSearch) (UserPa
 		return "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(term)) + "%"
 	}
 	for _, term := range filter.Terms {
-		conditions = append(conditions, "(LOWER(u.username) LIKE ? ESCAPE '!' OR LOWER("+role+") LIKE ? ESCAPE '!' OR ("+label+") LIKE ? ESCAPE '!')")
+		conditions = append(conditions, "(LOWER(u.username) LIKE ? ESCAPE '!' OR LOWER(u.display_name) LIKE ? ESCAPE '!' OR LOWER(u.email) LIKE ? ESCAPE '!' OR LOWER("+role+") LIKE ? ESCAPE '!' OR ("+label+") LIKE ? ESCAPE '!')")
 		value := like(term)
-		args = append(args, value, value, value)
+		args = append(args, value, value, value, value, value)
 	}
 	if filter.Username != "" {
 		conditions = append(conditions, "LOWER(u.username) LIKE ? ESCAPE '!'")
@@ -50,6 +50,12 @@ func (st *userStore) SearchUsers(ctx context.Context, filter UserSearch) (UserPa
 			args = append(args, r)
 		}
 		conditions = append(conditions, role+" IN ("+strings.Join(placeholders, ",")+")")
+	}
+	if filter.Source != "" {
+		conditions = append(conditions, `(CASE WHEN NOT EXISTS(SELECT 1 FROM user_identities i WHERE i.user_id=u.id) THEN 'local'
+ WHEN (SELECT MIN(i.issuer) FROM user_identities i WHERE i.user_id=u.id) LIKE 'portal:%' THEN 'portal'
+ WHEN u.password_hash='' THEN 'oidc' ELSE 'local+oidc' END)=?`)
+		args = append(args, filter.Source)
 	}
 	if filter.Status != "" {
 		conditions = append(conditions, "u.status=?")
@@ -72,6 +78,35 @@ func (st *userStore) SearchUsers(ctx context.Context, filter UserSearch) (UserPa
 	}
 	if page.Items == nil {
 		page.Items = []*User{}
+	}
+	var ids []any
+	byID := map[string]*User{}
+	for _, u := range page.Items {
+		u.LegacyProtected = u.ID == st.s.legacyGuard
+		if u.DisplayRole == "cluster_admin" {
+			ids = append(ids, u.ID)
+			byID[u.ID] = u
+		}
+	}
+	if len(ids) > 0 {
+		rows, e := tx.QueryContext(ctx, `SELECT b.user_id,c.name FROM cluster_role_bindings b JOIN clusters c ON c.id=b.cluster_id
+ WHERE (b.expires_at IS NULL OR b.expires_at>CURRENT_TIMESTAMP) AND b.user_id IN (`+strings.Repeat("?,", len(ids)-1)+`?) ORDER BY c.name`, ids...)
+		if e != nil {
+			return page, e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, name string
+			if e = rows.Scan(&id, &name); e != nil {
+				return page, e
+			}
+			if u := byID[id]; u != nil {
+				u.ManagedClusters = append(u.ManagedClusters, name)
+			}
+		}
+		if e = rows.Err(); e != nil {
+			return page, e
+		}
 	}
 	return page, tx.Commit()
 }

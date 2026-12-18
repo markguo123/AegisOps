@@ -86,6 +86,7 @@ function installFetch(): void {
     makeUser('u-admin', 'admin', 'admin'),
     makeUser('u-alice', 'alice', 'user'),
     ssoUser,
+    { ...makeUser('u-portal','portal-EXTERNAL','user'), source: 'portal', displayName: '', email: 'portal@example.org' },
   ]
   const operatorRole = makeRole('operator', 'operator', [])
   operatorRole.permissions = null
@@ -94,11 +95,12 @@ function installFetch(): void {
     operatorRole,
     makeRole('user', 'user', []),
   ]
-  const grants = [makeGrant('g-1', 'alice')]
+  const grants = [makeGrant('g-1', 'u-alice')]
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
+      if (url.endsWith('/accounts-with-bindings')) return envelopeResponse(201, users[1])
       if (url.endsWith('/roles')) {
         return envelopeResponse(200, roles)
       }
@@ -164,10 +166,17 @@ describe('UsersView 用户与权限（P3.12）', () => {
       await flushPromises()
       await vi.waitFor(() => expect(wrapper.findAll('.rail-item')).toHaveLength(4))
 
-      // 只有 OIDC 建档的账号带 sso 标记，本地口令账号一律回落为「本地」。
-      expect(wrapper.findAll('.pill.sso')).toHaveLength(1)
+      // OIDC 和 Portal 建档的账号带 sso 标记，本地口令账号一律回落为「本地」。
+      expect(wrapper.findAll('.pill.sso')).toHaveLength(2)
+      expect(wrapper.text()).toContain('效能平台')
+      expect(wrapper.text()).not.toContain('portal-EXTERNAL')
       expect(wrapper.text()).toContain('企业SSO')
       expect(wrapper.text()).toContain('ext@example.com')
+      expect(wrapper.text()).not.toContain('oidc-SRCOIDC')
+      expect(wrapper.findAll('.account-title').map(item => item.text())).toEqual(['admin','alice','外部用户','portal@example.org'])
+      await wrapper.findAll('.account-title')[2]!.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('oidc-SRCOIDC')
       expect(wrapper.text()).toContain('本地')
     })
 
@@ -187,14 +196,14 @@ describe('UsersView 用户与权限（P3.12）', () => {
       expect(clusterRole.text()).toContain('cluster_admin')
       await clusterRole.find('button').trigger('click')
       const user = wrapper.findAll('.list-item').find((item) => item.text().includes('alice'))!
-      await user.findAll('button').find((button) => button.text() === '管理集群')!.trigger('click')
+      await user.findAll('button').find((button) => button.text() === '编辑')!.trigger('click')
       await flushPromises()
       expect(wrapper.findAllComponents({ name: 'ElDialog' }).some(
-        (dialog) => dialog.props('title') === '集群管理员绑定' && dialog.props('modelValue') === true,
+        (dialog) => dialog.props('title') === '编辑用户' && dialog.props('modelValue') === true,
       )).toBe(true)
     })
 
-    it('创建用户的全局角色值为 user 或 admin，默认 user', async () => {
+    it('创建用户统一提供三种角色，默认普通用户', async () => {
       const wrapper = mount(UsersView)
       await flushPromises()
       await vi.waitFor(() => expect(wrapper.findAll('.rail-item')).toHaveLength(4))
@@ -215,7 +224,60 @@ describe('UsersView 用户与权限（P3.12）', () => {
       const labels = Array.from(document.querySelectorAll('.el-select-dropdown__item'))
         .map((item) => item.textContent?.trim() ?? '')
         .filter(Boolean)
-      expect(labels).toEqual(expect.arrayContaining(['user', 'admin']))
+      expect(labels).toEqual(expect.arrayContaining(['普通用户', '平台管理员', '集群管理员']))
+    })
+
+    it('集群管理员必须选集群，单次提交账号和绑定，默认不委派', async () => {
+      const wrapper = mount(UsersView)
+      await flushPromises()
+      await wrapper.findAll('button').find(b => b.text().includes('创建用户'))!.trigger('click')
+      await flushPromises()
+      const select = (placeholder: string) => wrapper.findAllComponents({ name: 'ElSelect' })
+        .find(c => c.props('placeholder') === placeholder)!
+      select('选择角色').vm.$emit('update:modelValue', 'cluster_admin')
+      await flushPromises()
+      await wrapper.get('input[placeholder="登录账号"]').setValue('test-manager')
+      await wrapper.get('input[placeholder="至少 8 位"]').setValue('test-password')
+      const save = wrapper.findAll('button').find(b => b.text() === '保存')!
+      const writes = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/accounts-with-bindings'))
+      await save.trigger('click')
+      expect(writes()).toHaveLength(0)
+      select('选择一个或多个集群').vm.$emit('update:modelValue', ['prod-a'])
+      await flushPromises()
+      expect(wrapper.text()).toContain('仅本人管理')
+      await wrapper.get('input[placeholder="填写授权变更原因"]').setValue('运维交接')
+      await save.trigger('click')
+      await flushPromises()
+      expect(writes()).toHaveLength(1)
+      expect(JSON.parse(String(writes()[0]![1]?.body))).toMatchObject({
+        roleId: 'user', clusterBindings: { expectedRevision: 0, reason: '运维交接',
+          upsert: [{clusterId: 'prod-a', delegationPolicy: null}], removeBindingIds: [] },
+      })
+    })
+
+    it('编辑已绑定用户时还原集群与委派范围，不再展示独立管理按钮', async () => {
+      const original = fetch
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/users/u-alice/cluster-bindings')) return envelopeResponse(200, {
+          revision: 4, items: [{id: 'binding-4', clusterId: 'prod-a', expiresAt: null,
+            delegationPolicy: { namespaces: ['orders'], actions: ['read'], maxDays: 7 } }],
+        })
+        return original(input, init)
+      }))
+      const wrapper = mount(UsersView)
+      await flushPromises()
+      const row = wrapper.findAll('.list-item').find(item => item.text().includes('alice'))!
+      expect(row.text()).not.toContain('管理集群')
+      await row.findAll('button').find(b => b.text() === '编辑')!.trigger('click')
+      await flushPromises()
+      const role = wrapper.findAllComponents({ name: 'ElSelect' }).find(c => c.props('placeholder') === '选择角色')!
+      expect(role.props('modelValue')).toBe('cluster_admin')
+      expect(wrapper.text()).toContain('不影响本人管理范围')
+      expect(wrapper.text()).toContain('orders')
+      expect(wrapper.find('input[placeholder="填写授权变更原因"]').exists()).toBe(false)
+      role.vm.$emit('update:modelValue', 'user')
+      await flushPromises()
+      expect(wrapper.find('input[placeholder="填写授权变更原因"]').exists()).toBe(true)
     })
 
     it('切换到授权委派分区展示委派列表与有效期', async () => {

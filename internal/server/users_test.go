@@ -170,7 +170,7 @@ func TestUsersPermissionDenied(t *testing.T) {
 	}
 }
 
-// TestUsersProtectedAdmin 验证本地管理员生命周期：保留其他可用管理员时可以调整首个账号；
+// TestUsersProtectedAdmin 验证即使存在其他管理员，内置管理员仍受保护。
 // 登录用户禁止停用或降级自己的账号。
 func TestUsersProtectedAdmin(t *testing.T) {
 	p := newPlatformServer(t)
@@ -291,11 +291,15 @@ func TestUsersListMarksSource(t *testing.T) {
 func TestUserSearchMatchesRoleAndUsername(t *testing.T) {
 	p := newPlatformServer(t)
 	token := p.tokenAs(t, "admin", "admin-pw")
+	if err := p.store.Users().Create(context.Background(), &store.User{ID: "external", Username: "oidc-random", DisplayName: "测试姓名", Email: "Example_123@example.org", RoleID: roleIDByName(t, p.store, "user"), Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
 	for _, example := range []struct {
 		query string
 		want  int
 	}{
 		{"q=ADMiN&page=1", 1},
+		{"q=测试姓", 1}, {"q=example_12", 1}, {"q=EXAMPLE.ORG&roles=user", 1}, {"q=测试姓&roles=admin", 0},
 		{"q=%E7%AE%A1%E7%90%86%E5%91%98", 1},
 		{"q=%25", 0},
 		{"roles=user&q=admin", 0},
@@ -376,5 +380,72 @@ func TestClusterDelegationHTTPRequiresBinding(t *testing.T) {
 	}
 	if response, raw = p.do(t, http.MethodDelete, path+"/"+result.Data.ID, token, ""); response.StatusCode != http.StatusOK {
 		t.Fatalf("revoke: %d %s", response.StatusCode, raw)
+	}
+}
+
+func TestAccountBindingsAtomic(t *testing.T) {
+	p := newPlatformServer(t)
+	ctx := context.Background()
+	token := p.tokenAs(t, "admin", "admin-pw")
+	if err := p.store.Clusters().Create(ctx, &store.Cluster{ID: "prod", Name: "prod"}); err != nil {
+		t.Fatal(err)
+	}
+	role := roleIDByName(t, p.store, "user")
+	create := fmt.Sprintf(`{"username":"newmanager","password":"password-test","roleId":%q,"clusterBindings":{"expectedRevision":0,"reason":"test","upsert":[{"clusterId":"missing"}]}}`, role)
+	res, _ := p.do(t, "POST", "/api/v1/accounts-with-bindings", token, `{"username":"incomplete","password":"password-test"}`)
+	if res.StatusCode != 400 {
+		t.Fatal(res.StatusCode)
+	}
+	res, _ = p.do(t, "POST", "/api/v1/accounts-with-bindings", token, create)
+	if res.StatusCode != 404 {
+		t.Fatal(res.StatusCode)
+	}
+	if u, _ := p.store.Users().GetByUsername(ctx, "newmanager"); u != nil {
+		t.Fatal("partial creation")
+	}
+	res, raw := p.do(t, "POST", "/api/v1/accounts-with-bindings", token, strings.Replace(create, "missing", "prod", 1))
+	if res.StatusCode != 201 {
+		t.Fatal(raw)
+	}
+	u, err := p.store.Users().GetByUsername(ctx, "newmanager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/accounts-with-bindings/" + u.ID
+	ordinary := p.tokenAs(t, "newmanager", "password-test")
+	for _, endpoint := range []string{"/api/v1/clusters/prod/delegation-namespaces", "/api/v1/users"} {
+		if response, _ := p.do(t, "GET", endpoint, ordinary, ""); response.StatusCode != 403 {
+			t.Fatalf("cluster manager cannot access %s: %d", endpoint, response.StatusCode)
+		}
+	}
+	if response, _ := p.do(t, "PATCH", path, ordinary, create); response.StatusCode != 403 {
+		t.Fatal(response.StatusCode)
+	}
+	res, raw = p.do(t, "GET", "/api/v1/users?q=newmanager&roles=cluster_admin", token, "")
+	if !strings.Contains(raw, `"managedClusters":["prod"]`) {
+		t.Fatal(raw)
+	}
+	b, err := p.store.ClusterRoleBindings().List(ctx, u.ID)
+	if err != nil || len(b) != 1 {
+		t.Fatal(err)
+	}
+	patch := fmt.Sprintf(`{"displayName":"changed","clusterBindings":{"expectedRevision":1,"reason":"test","removeBindingIds":[%q],"upsert":[{"clusterId":"missing"}]}}`, b[0].ID)
+	res, _ = p.do(t, "PATCH", path, token, patch)
+	if res.StatusCode != 404 {
+		t.Fatal(res.StatusCode)
+	}
+	after, _ := p.store.Users().Get(ctx, u.ID)
+	b, _ = p.store.ClusterRoleBindings().List(ctx, u.ID)
+	if after.DisplayName == "changed" || len(b) != 1 {
+		t.Fatal("partial edit")
+	}
+	patch = strings.Replace(patch, `,"upsert":[{"clusterId":"missing"}]`, "", 1)
+	res, raw = p.do(t, "PATCH", path, token, patch)
+	if res.StatusCode != 200 {
+		t.Fatal(raw)
+	}
+	res, _ = p.do(t, "PATCH", path, token, patch)
+	if res.StatusCode != 409 {
+		t.Fatal(res.StatusCode)
 	}
 }
