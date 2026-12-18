@@ -903,7 +903,7 @@ func normalize(def Definition, raw json.RawMessage) (string, error) {
 			decoder := json.NewDecoder(strings.NewReader(trimmed))
 			decoder.DisallowUnknownFields()
 			if err := decoder.Decode(&models); err != nil || models == nil {
-				return "", fmt.Errorf("问诊模型目录必须是包含 id 和 context_window 的数组")
+				return "", fmt.Errorf("AI 助手模型目录必须是包含 id 和 context_window 的数组")
 			}
 			if err := config.ValidateChatModels(models); err != nil {
 				return "", err

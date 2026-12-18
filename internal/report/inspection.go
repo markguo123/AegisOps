@@ -9,7 +9,7 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/model"
 )
 
-// 统一体检报告的派生区块（需求 §7 / 方案 18 §7）。
+// 统一巡检报告的派生区块（需求 §7 / 方案 18 §7）。
 //
 // 这一层的输入全是已经算出来的事实（findings / incidents / diagnoses / collection），
 // 输出是「结论、资源健康、处置清单」。它一次 LLM 都不调：结论区一旦由模型自由发挥，
@@ -33,7 +33,7 @@ func ComputeHealthScoreWithQuality(findings []model.Finding, q *model.Collection
 	hs.Coverage = q.Coverage
 	switch q.Integrity {
 	case model.IntegrityInsufficient:
-		capScore(&hs, 60, "本次体检范围内的关键数据采集不完整")
+		capScore(&hs, 60, "本次巡检范围内的关键数据采集不完整")
 	case model.IntegrityPartial:
 		capScore(&hs, 85, "部分资源类型采集失败，报告范围不完整")
 	}
@@ -86,7 +86,7 @@ func BuildConclusion(r *model.ScanResult) *model.Conclusion {
 			continue
 		}
 		// 链内症状不单独计数，但故障链的根因必须计入：否则一次所有异常都归进了
-		// 同一条故障链的体检，会被读成「本次体检未发现异常」。
+		// 同一条故障链的巡检，会被读成「本次巡检未发现异常」。
 		if memberIDs[f.ID] && !rootIDs[f.ID] {
 			continue
 		}
@@ -131,7 +131,7 @@ func BuildConclusion(r *model.ScanResult) *model.Conclusion {
 	}
 
 	var parts []string
-	parts = append(parts, "体检目标："+inspectionTarget(r.Meta), fmt.Sprintf("健康评分 %d/%d", r.HealthScore.Score, r.HealthScore.Max))
+	parts = append(parts, "巡检目标："+inspectionTarget(r.Meta), fmt.Sprintf("健康评分 %d/%d", r.HealthScore.Score, r.HealthScore.Max))
 	if r.Meta.Pod != "" {
 		parts = append(parts, "资源汇总包含用于关联分析的命名空间上下文，结论仅针对目标 Pod 及其关联资源")
 	}
@@ -298,7 +298,7 @@ func dataCaveats(r *model.ScanResult) []string {
 	return dedup
 }
 
-// domainMapping 把资源 Kind 归入体检域（需求 §7.6）。
+// domainMapping 把资源 Kind 归入巡检域（需求 §7.6）。
 var domainMapping = map[string]string{
 	"Pod": "计算", "Node": "节点",
 	"Deployment": "工作负载与弹性", "ReplicaSet": "工作负载与弹性",

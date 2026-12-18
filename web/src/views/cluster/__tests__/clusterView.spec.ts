@@ -9,7 +9,7 @@ import ClusterView from '@/views/cluster/ClusterView.vue'
  * P12.4 集群工作台回归：
  *  1. 统计与列表来自 workspace 端点，展示检查时间/状态，不把“未检查”画成健康；
  *  2. 搜索按名称/Context 过滤；
- *  3. 无 cluster.manage 的角色看不到接入/更新/删除，但保留自己有权目标的问诊入口；
+ *  3. 无 cluster.manage 的角色看不到接入/更新/删除，但保留自己有权目标的AI 助手入口；
  *  4. 凭据明文不进入页面文本。
  */
 
@@ -130,8 +130,8 @@ describe('ClusterView（P12.4 多集群工作台）', () => {
     expect(buttonTexts.some((text) => text.includes('接入集群'))).toBe(false)
     expect(buttonTexts).not.toContain('更新凭据')
     expect(buttonTexts).not.toContain('删除')
-    // 仍有自己有权目标的问诊/报告入口。
-    expect(buttonTexts).toContain('问诊')
+    // 仍有自己有权目标的AI 助手/报告入口。
+    expect(buttonTexts).toContain('集群对话')
     expect(buttonTexts).toContain('报告')
   })
 })

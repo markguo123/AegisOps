@@ -107,7 +107,7 @@ func ValidateModelProfiles(profiles []ModelProfile) error {
 
 func ValidateChatModels(models []ChatModel) error {
 	if len(models) > 50 {
-		return fmt.Errorf("最多配置 50 个问诊模型")
+		return fmt.Errorf("最多配置 50 个AI 助手模型")
 	}
 	seen := make(map[string]bool, len(models))
 	for _, entry := range models {

@@ -217,7 +217,7 @@ describe('ChatView 全链路冒烟（协议 v2）', () => {
     const wrapper = mount(ChatView, { attachTo: document.body })
     await vi.waitFor(() => expect(wrapper.find('.session-item').exists()).toBe(true))
     wrapper.getComponent(ConversationList).vm.$emit('create')
-    await vi.waitFor(() => expect(document.body.textContent).toContain('选择问诊集群'))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('选择对话集群'))
     const option = [...document.querySelectorAll<HTMLButtonElement>('.cluster-dialog-option')].find(
       (el) => el.textContent?.includes('验收云'),
     )

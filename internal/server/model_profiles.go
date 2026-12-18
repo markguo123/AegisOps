@@ -78,7 +78,7 @@ func (s *Server) handleModelProfiles(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodDelete {
 		if id == cfg.LLM.DefaultChatModel || id == cfg.LLM.ScanModel {
-			writeError(w, r, http.StatusBadRequest, codeInvalidArgument, "请先调整默认问诊或体检模型")
+			writeError(w, r, http.StatusBadRequest, codeInvalidArgument, "请先调整默认AI 助手或巡检模型")
 			return
 		}
 		profiles = append(profiles[:index], profiles[index+1:]...)

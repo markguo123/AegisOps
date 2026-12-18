@@ -43,6 +43,11 @@ func (m *Manager) NewBoundSession(id, userID, cluster, namespace, model string, 
 		CreatedAt:    now,
 		LastModified: now,
 	}
+	// Only an explicitly bound platform session gets a platform mode here.
+	// Unbound legacy/CLI creation must never imply general mode.
+	if userID != "" && cluster != "" && len(coverage) > 0 {
+		s.Mode = ModeCluster
+	}
 	if err := m.store.Create(s); err != nil {
 		return nil, err
 	}

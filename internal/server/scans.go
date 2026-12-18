@@ -13,17 +13,17 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
 
-// 页面发起体检的三档预设（方案 17 §5）。
+// 页面发起巡检的三档预设（方案 17 §5）。
 //
 // 它们是**行为预设**而不是现场调参项，所以锁在代码常量表里并进测试，不进配置中心：
-// 一旦变成配置键，「快速体检为什么这次跑了 5 分钟」就没有确定答案了。
+// 一旦变成配置键，「快速巡检为什么这次跑了 5 分钟」就没有确定答案了。
 const (
 	scanPresetQuick    = "quick"
 	scanPresetStandard = "standard"
 	scanPresetDeep     = "deep"
 )
 
-// defaultScanPreset 是缺省档位：标准体检。
+// defaultScanPreset 是缺省档位：标准巡检。
 const defaultScanPreset = scanPresetStandard
 
 // scanPresetSpec 是一个档位对 model.ScanOptions 的映射。
@@ -56,8 +56,8 @@ type scanRequest struct {
 	Pod       string `json:"pod"`
 	Preset    string `json:"preset"`
 	ClusterID string `json:"clusterId"`
-	// Format 是报告产物格式（P9.13）：json | markdown，空 = json。一次体检只留选中的
-	// 那一份，不再同时归档两份——报告列表里「一次体检两份产物」是用户反馈的第一现场。
+	// Format 是报告产物格式（P9.13）：json | markdown，空 = json。一次巡检只留选中的
+	// 那一份，不再同时归档两份——报告列表里「一次巡检两份产物」是用户反馈的第一现场。
 	Format string `json:"format"`
 }
 
@@ -79,7 +79,7 @@ func scanInvalid(message string) *scanGateError {
 }
 
 // scanBaselineFunc 提供连接类与模型类参数的基线（由组合根构造，见 cli/server.go：
-// 配置中心优先、静态文件兜底）。每次发起现取，配置中心改完下一次体检即生效。
+// 配置中心优先、静态文件兜底）。每次发起现取，配置中心改完下一次巡检即生效。
 type scanBaselineFunc func(ctx context.Context) model.ScanOptions
 
 // WithScanBaseline 注入连接类参数基线（P8.13）。链式可选；未注入时用零值
@@ -96,7 +96,7 @@ func (s *Server) baselineOptions(ctx context.Context) model.ScanOptions {
 	return s.scanBaseline(ctx)
 }
 
-// handleCreateScan 发起一次页面体检：白名单校验 → 授权闸门 → 档位映射 → 异步任务。
+// handleCreateScan 发起一次页面巡检：白名单校验 → 授权闸门 → 档位映射 → 异步任务。
 //
 // 归属（谁触发的、扫的是什么范围）一律由服务端决定，不接受请求体值：请求方若能指定
 // actor，就能把报告挂到别人名下；若能指定 cluster_id，就能借「系统报告按集群授权可见」
@@ -128,7 +128,7 @@ func (s *Server) handleCreateScan(w http.ResponseWriter, r *http.Request) {
 	if s.platform != nil {
 		bound, e := s.bindScan(r, u, &opts)
 		if e != nil {
-			writeError(w, r, 403, codeForbidden, "所选集群或体检范围未获授权")
+			writeError(w, r, 403, codeForbidden, "所选集群或巡检范围未获授权")
 			return
 		}
 		cleanup = bound.Close
@@ -172,7 +172,7 @@ func (s *Server) handleCreateScan(w http.ResponseWriter, r *http.Request) {
 	accepted := *job
 	s.mu.Unlock()
 
-	// 阶段账回调：扫描跑到哪一步，页面上一次轮询就能看到，不用等整次体检结束。
+	// 阶段账回调：扫描跑到哪一步，页面上一次轮询就能看到，不用等整次巡检结束。
 	opts.Progress = scanStageSink{srv: s, job: job}
 	go func() {
 		if cleanup != nil {
@@ -210,7 +210,7 @@ func (s *Server) buildScanOptions(r *http.Request, u *store.User, role *store.Ro
 	if s.platform == nil && req.ClusterID != "" {
 		// 多集群本期只留口不实现连通（方案 17 §6）：宁可现在拒绝，也不能让请求体里一个
 		// clusterId 把扫描打到平台之外的集群上。
-		return model.ScanOptions{}, scanInvalid("该集群尚未接入扫描：本期体检目标固定为平台自身集群（clusterId 必须为空）")
+		return model.ScanOptions{}, scanInvalid("该集群尚未接入扫描：本期巡检目标固定为平台自身集群（clusterId 必须为空）")
 	}
 
 	var scopeKind, scopeValue, targetNS string
@@ -224,7 +224,7 @@ func (s *Server) buildScanOptions(r *http.Request, u *store.User, role *store.Ro
 			scopeValue = ns + "/" + pod
 		}
 		if scope == model.ScopeCluster && ns != "" || scope != model.ScopePod && pod != "" || len(scanCoverage(req.ClusterID, scope, scopeValue, 2).Targets) == 0 {
-			gateErr = scanInvalid("需要有效的集群与明确的体检目标")
+			gateErr = scanInvalid("需要有效的集群与明确的巡检目标")
 		}
 	}
 	if gateErr != nil {
@@ -235,8 +235,8 @@ func (s *Server) buildScanOptions(r *http.Request, u *store.User, role *store.Ro
 	opts.Namespace = targetNS
 	opts.PodTarget = pod
 	opts.FailOn = ""
-	// 页面体检不写容器本地副本：页面下载走对象存储，容器里再落一份文件没有消费方，
-	// 还会把「PVC 没挂上」这类部署问题变成整次体检失败（Run 写本地副本失败是硬错误）。
+	// 页面巡检不写容器本地副本：页面下载走对象存储，容器里再落一份文件没有消费方，
+	// 还会把「PVC 没挂上」这类部署问题变成整次巡检失败（Run 写本地副本失败是硬错误）。
 	// CLI 的 report.directory 语义一字未动，见方案 17 §7.3。
 	opts.ReportMode = ""
 	opts.ReportDirectory = ""
@@ -246,8 +246,8 @@ func (s *Server) buildScanOptions(r *http.Request, u *store.User, role *store.Ro
 		Actor: u.ID, ClusterID: req.ClusterID,
 		ScopeKind:  scopeKind,
 		ScopeValue: scopeValue,
-		// 页面一次体检只留一份产物（P9.13）。opts.ReportFormat 不动：它管的是
-		// report.directory 的本地落盘格式，而页面体检的 ReportMode 为空、根本不落盘。
+		// 页面一次巡检只留一份产物（P9.13）。opts.ReportFormat 不动：它管的是
+		// report.directory 的本地落盘格式，而页面巡检的 ReportMode 为空、根本不落盘。
 		ReportArtifact: artifact,
 	}
 	return opts, nil
@@ -269,7 +269,7 @@ func scanArtifactOf(raw string) (string, *scanGateError) {
 	}
 }
 
-// resolveScanScope 校验体检范围并给出实际扫描的 namespace（方案 17 §4）。
+// resolveScanScope 校验巡检范围并给出实际扫描的 namespace（方案 17 §4）。
 //
 // 返回的 scopeKind/scopeValue 是落 reports 的两列；targetNS 是传给扫描器的命名空间
 // （全集群时为空串，扫描器把空串理解为「全部命名空间」）。
@@ -277,9 +277,9 @@ func (s *Server) resolveScanScope(ctx context.Context, u *store.User, role *stor
 	switch scope {
 	case model.ScopeCluster:
 		if !serverRoleIsAdmin(role) {
-			// 集群体检会读全命名空间的清单、事件与日志，超出 namespace 授权模型的表达力，
+			// 集群巡检会读全命名空间的清单、事件与日志，超出 namespace 授权模型的表达力，
 			// 只能由 admin 发起。
-			return "", "", "", scanDenied("scope=cluster 仅管理员可发起：集群体检超出 namespace 授权范围")
+			return "", "", "", scanDenied("scope=cluster 仅管理员可发起：集群巡检超出 namespace 授权范围")
 		}
 		return model.ScopeCluster, "", "", nil
 	case model.ScopeNamespace:
@@ -306,14 +306,14 @@ func (s *Server) resolveScanScope(ctx context.Context, u *store.User, role *stor
 // requireNamespaceAccess 判定非 admin 调用者能否扫指定命名空间。
 //
 // 越权一律 403 并点名是哪个 ns，**绝不静默裁剪成授权子集**：静默裁剪会让人以为扫了全量，
-// 而体检结论的价值恰恰在于「我知道我扫了什么」。
+// 而巡检结论的价值恰恰在于「我知道我扫了什么」。
 func (s *Server) requireNamespaceAccess(ctx context.Context, u *store.User, role *store.Role, ns string) *scanGateError {
 	if serverRoleIsAdmin(role) {
 		return nil
 	}
 	if s.authzSvc == nil || role == nil {
 		// 判定不了就是不允许：这里默认放行等于把 namespace 授权当成装饰。
-		return scanDenied("无法校验 namespace 授权（授权服务未装配），拒绝发起体检")
+		return scanDenied("无法校验 namespace 授权（授权服务未装配），拒绝发起巡检")
 	}
 	es, err := s.authzSvc.EffectiveScope(ctx, u, role, "")
 	if err != nil {
@@ -323,7 +323,7 @@ func (s *Server) requireNamespaceAccess(ctx context.Context, u *store.User, role
 			message: "校验 namespace 授权失败，请稍后重试"}
 	}
 	if es == nil {
-		return scanDenied("无法校验 namespace 授权，拒绝发起体检")
+		return scanDenied("无法校验 namespace 授权，拒绝发起巡检")
 	}
 	if es.ClusterScoped || es.IsAdmin {
 		return nil
@@ -333,7 +333,7 @@ func (s *Server) requireNamespaceAccess(ctx context.Context, u *store.User, role
 			return nil
 		}
 	}
-	return scanDenied("命名空间 " + ns + " 不在你的授权范围内，未发起体检（不会自动改扫已授权的命名空间）")
+	return scanDenied("命名空间 " + ns + " 不在你的授权范围内，未发起巡检（不会自动改扫已授权的命名空间）")
 }
 
 // serverRoleIsAdmin 判定角色是否持全域权限（与报告面 reportScopeFor 同一判据）。
@@ -346,10 +346,10 @@ func serverRoleIsAdmin(role *store.Role) bool {
 // 两条刻意的取舍：
 //
 //  1. 档位只能**关掉** LLM，不能凭空打开。opts.LLM.Enabled 来自部署配置，没有凭据时
-//     把它置真是把部署问题变成用户面前的体检失败；「无 LLM 配置时快速体检仍出结论」
+//     把它置真是把部署问题变成用户面前的巡检失败；「无 LLM 配置时快速巡检仍出结论」
 //     这条验收靠的就是这里不无中生有。
 //  2. Timeout 取档位封顶与配置上限的较小者。两个方向都不能单独生效：只看档位会让现场
-//     的 scan.timeout=30s 形同虚设，只看配置会让「快速体检」跑成十分钟。
+//     的 scan.timeout=30s 形同虚设，只看配置会让「快速巡检」跑成十分钟。
 func applyScanPreset(opts *model.ScanOptions, p scanPresetSpec) {
 	opts.CollectEvents = p.events
 	opts.CollectLogs = p.logs
@@ -395,7 +395,7 @@ func (s *Server) runJob(job *ScanJob, ctx context.Context, opts model.ScanOption
 	switch {
 	case job.Status == StatusCancelled:
 		// 发起人已经按过停止：状态与文案以停止时写下的为准，别让 context canceled
-		// 冒充成一次体检失败（P9.11）。
+		// 冒充成一次巡检失败（P9.11）。
 	case err != nil:
 		job.Status = StatusFailed
 		job.Error = err.Error()

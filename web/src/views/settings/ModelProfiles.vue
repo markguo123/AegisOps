@@ -52,7 +52,7 @@ onMounted(load)
   <section class="model-profiles">
     <header>
       <div>
-        <strong>问诊模型</strong>
+        <strong>AI 助手模型</strong>
         <p>每个模型单独配置接口与凭据，保存后可在 Chat 中切换。</p>
       </div>
       <el-button v-if="canWrite" type="primary" @click="open()">添加模型</el-button>

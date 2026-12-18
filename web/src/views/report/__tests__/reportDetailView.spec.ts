@@ -193,7 +193,7 @@ function fullReport(): Record<string, unknown> {
           name: 'llm',
           title: '大模型增强诊断',
           status: 'skipped',
-          detail: '本次体检未启用大模型',
+          detail: '本次巡检未启用大模型',
           millis: 0,
         },
       ],
@@ -257,7 +257,7 @@ function installFetch(payload: unknown): ReturnType<typeof vi.fn> {
     const url = String(input)
     // 导出 Markdown 是二进制附件，绝不能套进 JSON 信封，否则下载下来是一层壳。
     if (url.endsWith('/export')) {
-      return new Response('# 集群体检报告\n', {
+      return new Response('# 集群巡检报告\n', {
         status: 200,
         headers: {
           'Content-Type': 'text/markdown; charset=utf-8',
@@ -385,7 +385,7 @@ describe('ReportDetailView（P9 报告详情页）', () => {
     const skipped = wrapper.find('.stage.skipped')
     expect(skipped.exists()).toBe(true)
     expect(skipped.text()).toContain('未执行')
-    expect(skipped.text()).toContain('本次体检未启用大模型')
+    expect(skipped.text()).toContain('本次巡检未启用大模型')
     // 禁止伪造进度：页面里不许出现「完成 60%」这类百分比。
     expect(wrapper.find('.stage-card').text()).not.toMatch(/\d+%/)
   })

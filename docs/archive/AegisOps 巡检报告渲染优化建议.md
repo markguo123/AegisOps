@@ -108,7 +108,7 @@ Namespace： agentops
 
 ## 1. 总体巡检结论
 
-# ![image-20261104201433667](C:\Users\Administrator\AppData\Roaming\Typora\typora-user-images\image-20261104201433667.png)
+> 历史截图仅存在于原作者本机，未随仓库归档。
 
 核心结论：
 

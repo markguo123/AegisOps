@@ -768,7 +768,7 @@ async function handleRevokeGrant(target: AuthzGrant): Promise<void> {
                   <span class="t">普通用户</span>
                   <span class="pill role">user</span>
                 </div>
-                <p class="muted small role-desc">在已授权的集群和资源范围内问诊、巡检或执行操作。</p>
+                <p class="muted small role-desc">在已授权的集群和资源范围内发起集群对话、巡检或执行操作。</p>
                 <div class="perm-list">
                   <span v-for="permission in roles.find(role => role.name === 'user')?.permissions ?? []"
                     :key="permission" class="pill perm">{{ permission }}</span>

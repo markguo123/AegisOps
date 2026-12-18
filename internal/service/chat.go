@@ -793,7 +793,7 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 						}
 					}
 				}
-				return fmt.Errorf("MCP 已关闭或服务器配置已变更，请重新发起问诊")
+				return fmt.Errorf("MCP 已关闭或服务器配置已变更，请重新发起对话")
 			})
 			if err != nil {
 				slog.Warn("external MCP discovery failed", "error", err)

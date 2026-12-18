@@ -715,12 +715,12 @@ watch(
 
 <template>
   <section class="chat-page" :class="{ 'ctx-collapsed': conversationsCollapsed }">
-    <el-dialog v-model="showClusterPicker" title="选择问诊集群" width="420px" append-to-body>
+    <el-dialog v-model="showClusterPicker" title="选择对话集群" width="420px" append-to-body>
       <p class="cluster-dialog-hint">选择后创建新会话，已有会话仍绑定原集群。</p>
       <el-input v-model="clusterQuery" placeholder="搜索集群" clearable aria-label="搜索集群" />
       <div class="cluster-dialog-list">
         <button v-for="cluster in matchingClusters" :key="cluster.id" class="cluster-dialog-option" type="button" :disabled="creatingSession" @click="createForCluster(cluster.id)">
-          {{ cluster.name }} <span>开始问诊 ›</span>
+          {{ cluster.name }} <span>开始集群对话 ›</span>
         </button>
         <p v-if="!matchingClusters.length">没有匹配的集群</p>
       </div>

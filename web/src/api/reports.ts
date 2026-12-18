@@ -33,10 +33,10 @@ export interface ReportListOptions {
   pageSize?: number
   clusterId?: string
   kind?: string
-  /** 只看某次体检产出的产物；这是筛选条件，不是授权条件，越权判定仍由后端做。 */
+  /** 只看某次巡检产出的产物；这是筛选条件，不是授权条件，越权判定仍由后端做。 */
   scanId?: string
   /**
-   * 报告类别（cluster | business | other）：集群体检 / 业务体检 / 范围未记录。
+   * 报告类别（cluster | business | other）：集群巡检 / 业务巡检 / 范围未记录。
    * 与顶部总览共用后端的同一条分组口径，非法取值后端按「不筛」处理。
    */
   scopeCategory?: string
@@ -114,7 +114,7 @@ async function fetchAndSave(id: string, suffix: string): Promise<string> {
   return filename
 }
 
-/** 流式下载归档里的原文（Markdown 或 JSON，取决于发起体检时选的那一种）。 */
+/** 流式下载归档里的原文（Markdown 或 JSON，取决于发起巡检时选的那一种）。 */
 export async function downloadReport(id: string): Promise<string> {
   return fetchAndSave(id, '/content?mode=stream')
 }
@@ -122,7 +122,7 @@ export async function downloadReport(id: string): Promise<string> {
 /**
  * 按需导出一份 Markdown（P9.10）。
  *
- * 一次体检只归档一种产物，想要另一种格式时由后端用同一份正文当场渲染：归档里只有
+ * 一次巡检只归档一种产物，想要另一种格式时由后端用同一份正文当场渲染：归档里只有
  * 一个事实源，页面上也就不会出现「哪份才是最新的」这种问题。
  */
 export async function exportReportMarkdown(id: string): Promise<string> {
@@ -157,13 +157,13 @@ export async function getReportDownloadUrl(id: string): Promise<ReportDownloadTi
 }
 
 /**
- * 读结构化体检报告（P9 报告详情页数据源）。
+ * 读结构化巡检报告（P9 报告详情页数据源）。
  *
  * 与 downloadReport 是两条用途不同的通道，不能互相顶替：/content 强制附件下载且禁
  * MIME 嗅探，浏览器里拿不到正文；/report 走普通 JSON 信封，专门给页面渲染。两者的
  * 可见性判定复用后端同一条 scope 谓词，详情页因此不是第二条越权读取通道。
  *
- * 后端会顺着同一轮体检去找 JSON 产物（列表里点开的往往是 Markdown 那一行），前端
+ * 后端会顺着同一轮巡检去找 JSON 产物（列表里点开的往往是 Markdown 那一行），前端
  * 不需要知道哪一行是 latest-json；真的没有结构化形态时回 415，由 describeReportError
  * 翻译成「请使用原文下载」。
  */
@@ -191,7 +191,7 @@ export async function getStorageHealth(): Promise<StorageHealth> {
  * 报告列表顶部的类别总览（P9.13）。
  *
  * 统计口径是「你看得见的全部报告」，与分页无关，因此翻页不需要重算；但它和列表共用
- * 同一条归属与筛选谓词，所以筛「业务体检」时这里的数字会跟着一起变。
+ * 同一条归属与筛选谓词，所以筛「业务巡检」时这里的数字会跟着一起变。
  */
 export async function getReportSummary(opts: ReportListOptions = {}): Promise<ReportOverview> {
   const env = await apiGet<ReportOverview>(

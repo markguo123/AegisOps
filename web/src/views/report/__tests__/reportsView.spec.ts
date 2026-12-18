@@ -17,15 +17,15 @@ import ReportsView from '@/views/report/ReportsView.vue'
  *  3. 跨 owner 的行要提示"下载将记入审计"，这是追责链条在前端唯一的可见信号。
  *
  * P8.13 / P8.14 追加的口径：
- *  4. 「开始体检」只对持 scan.execute 的角色出现，请求体只有白名单五项；
- *  5. 每条产物都要看得出是哪种体检（集群 / 业务）扫出来的，范围留痕之前的历史行标「未记录」；
+ *  4. 「开始巡检」只对持 scan.execute 的角色出现，请求体只有白名单五项；
+ *  5. 每条产物都要看得出是哪种巡检（集群 / 业务）扫出来的，范围留痕之前的历史行标「未记录」；
  *  6. 清理只删业务引用，且以后端返回的 deleted 为准更新界面，skipped 不假装成功。
  *
- * P9.13 追加的口径（术语统一到「体检」，功能面扩到四件事）：
- *  7. 行标题统一叫「体检报告」，格式只在旁边用小字标 JSON / Markdown；
+ * P9.13 追加的口径（术语统一到「巡检」，功能面扩到四件事）：
+ *  7. 行标题统一叫「巡检报告」，格式只在旁边用小字标 JSON / Markdown；
  *  8. 顶部统计的是可见报告的类别分布，不是「当前第几页」，且与筛选同源；
- *  9. 体检进行中必须有阶段进度，并且随时可以「停止体检」；
- * 10. 一次体检只归档所选那一种格式，另一种走「导出 Markdown」按需生成；
+ *  9. 巡检进行中必须有阶段进度，并且随时可以「停止巡检」；
+ * 10. 一次巡检只归档所选那一种格式，另一种走「导出 Markdown」按需生成；
  */
 
 const REPORTS = [
@@ -70,7 +70,7 @@ const JSON_REPORT = {
   createdAt: '2026-11-03T02:00:00Z',
 }
 
-/** 后端阶段账的样式：一次标准体检的十个阶段里，跑到一半的样子。 */
+/** 后端阶段账的样式：一次标准巡检的十个阶段里，跑到一半的样子。 */
 const RUNNING_STAGES = [
   {
     name: 'collect',
@@ -119,7 +119,7 @@ interface FetchOptions {
   store?: { reports: unknown[] }
   /** GET /auth/scope 的返回；默认给两个命名空间，单个时会触发"唯一候选自动填"。 */
   scope?: Record<string, unknown>
-  /** 体检任务状态序列：每次 GET /scans/{id} 取下一个，取完重复最后一个。 */
+  /** 巡检任务状态序列：每次 GET /scans/{id} 取下一个，取完重复最后一个。 */
   scanStatuses?: Record<string, unknown>[]
   /** 非 2xx 响应：{ 路径前缀: [状态码, 错误码, 文案] }。 */
   fail?: { path: string; status: number; code: string; message: string }
@@ -173,7 +173,7 @@ function installFetch(opts: FetchOptions = {}): ReturnType<typeof vi.fn> {
     }
     // 报告正文是二进制附件：/content?mode=stream 与 /export 都必须绕开 JSON 信封。
     if (url.includes('/content?mode=stream') || url.endsWith('/export')) {
-      return new Response('# Kubernetes 集群体检报告\n', {
+      return new Response('# Kubernetes 集群巡检报告\n', {
         status: 200,
         headers: {
           'Content-Type': 'text/markdown; charset=utf-8',
@@ -265,7 +265,7 @@ function findButtonByText(root: VueWrapper | DOMWrapper<Element>, text: string) 
 /**
  * 页头主按钮。
  *
- * 页头和体检弹窗的确认按钮现在都叫「开始体检」，在整个组件里按文案找会先命中页头那个，
+ * 页头和巡检弹窗的确认按钮现在都叫「开始巡检」，在整个组件里按文案找会先命中页头那个，
  * 于是"点确认"变成"又开一次弹窗"，所以这两处必须各自限定作用域。
  */
 function findHeadButton(wrapper: VueWrapper, text: string) {
@@ -317,7 +317,7 @@ function pollCount(fetchMock: ReturnType<typeof vi.fn>): number {
   ).length
 }
 
-/** 每个用例都从干净会话开始：sessionStorage 里的体检标记会跨用例把横幅带进来。 */
+/** 每个用例都从干净会话开始：sessionStorage 里的巡检标记会跨用例把横幅带进来。 */
 function loginAs(role: string): void {
   localStorage.clear()
   window.sessionStorage.clear()
@@ -345,7 +345,7 @@ describe('ReportsView（P8.11 报告页）', () => {
     expect(wrapper.text()).toContain('对象存储 S3 就绪')
     expect(wrapper.text()).toContain('prod-a')
     // 大字标题只有一种：格式是这份报告的存档形态，不是另一种报告。
-    expect(wrapper.text()).toContain('体检报告')
+    expect(wrapper.text()).toContain('巡检报告')
     expect(wrapper.findAll('.report-item')[0].text()).toContain('Markdown')
     expect(wrapper.text()).toContain('2.0 KiB')
   })
@@ -419,7 +419,7 @@ describe('ReportsView（P8.11 报告页）', () => {
     await vi.waitFor(() => expect(wrapper.find('.tech-empty').exists()).toBe(true))
     expect(wrapper.text()).toContain('暂无可见报告')
     // 空态文案指的是页面上真实存在的那个按钮名字。
-    expect(wrapper.text()).toContain('开始体检')
+    expect(wrapper.text()).toContain('开始巡检')
   })
 
   it('顶部给可见报告的类别分布，不再展示「当前页」这种没有信息量的数字', async () => {
@@ -433,8 +433,8 @@ describe('ReportsView（P8.11 报告页）', () => {
     }))
     expect(stats.map((item) => item.label)).toEqual([
       '可见报告',
-      '集群体检',
-      '业务体检',
+      '集群巡检',
+      '业务巡检',
       '范围未记录',
       '归档对象',
     ])
@@ -455,7 +455,7 @@ describe('ReportsView（P8.11 报告页）', () => {
     await vi.waitFor(() => expect(wrapper.findAll('.report-item')).toHaveLength(1))
 
     const row = wrapper.findAll('.report-item')[0]
-    expect(row.text()).toContain('体检报告')
+    expect(row.text()).toContain('巡检报告')
     expect(row.text()).toContain('JSON')
     expect(row.text()).toContain('发起人：zhangsan')
     expect(findButtonByText(row, '导出 Markdown')).toBeTruthy()
@@ -478,7 +478,7 @@ describe('ReportsView（P8.11 报告页）', () => {
   })
 })
 
-describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
+describe('ReportsView（P8.13 开始巡检 / P8.14 清单清理）', () => {
   // el-dialog / ElMessageBox 都传送到 body，上一用例留下的节点会污染 textContent 断言。
   beforeEach(() => {
     document.body.innerHTML = ''
@@ -495,22 +495,22 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
     canDestroy: false,
   }
 
-  it('开始体检入口只对持 scan.execute 的角色出现', async () => {
+  it('开始巡检入口只对持 scan.execute 的角色出现', async () => {
     loginAs('user')
     installFetch()
     const wrapper = mount(ReportsView)
     await flushPromises()
-    expect(findHeadButton(wrapper, '开始体检')).toBeTruthy()
+    expect(findHeadButton(wrapper, '开始巡检')).toBeTruthy()
     wrapper.unmount()
 
     loginAs('user')
     const userWrapper = mount(ReportsView)
     await flushPromises()
     // 按钮藏起来只是体验；真正的判定在后端 scan.execute。
-    expect(findHeadButton(userWrapper, '开始体检')).toBeTruthy()
+    expect(findHeadButton(userWrapper, '开始巡检')).toBeTruthy()
   })
 
-  it('每行标出体检类别，范围留痕之前的历史行标「未记录」', async () => {
+  it('每行标出巡检类别，范围留痕之前的历史行标「未记录」', async () => {
     loginAs('admin')
     installFetch()
     const wrapper = mount(ReportsView)
@@ -518,7 +518,7 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
     await vi.waitFor(() => expect(wrapper.findAll('.report-item')).toHaveLength(2))
 
     const rows = wrapper.findAll('.report-item')
-    expect(rows[0].text()).toContain('业务体检')
+    expect(rows[0].text()).toContain('业务巡检')
     expect(rows[0].text()).toContain('命名空间 arc')
     expect(rows[1].text()).toContain('范围未记录')
   })
@@ -548,10 +548,10 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
     await vi.waitFor(() => expect(wrapper.findAll('.report-item')).toHaveLength(1))
 
     const row = wrapper.findAll('.report-item')[0]
-    // 类别与范围各占一枚徽标：类别只说集群体检 / 业务体检，范围才说命名空间或 Pod。
-    expect(row.text()).toContain('业务体检')
+    // 类别与范围各占一枚徽标：类别只说集群巡检 / 业务巡检，范围才说命名空间或 Pod。
+    expect(row.text()).toContain('业务巡检')
     expect(row.text()).toContain('单 Pod web-7d9')
-    // 页面体检不绑定已登记集群，没有集群身份就什么都不显示，不拿「平台集群」占位。
+    // 页面巡检不绑定已登记集群，没有集群身份就什么都不显示，不拿「平台集群」占位。
     expect(row.text()).not.toContain('平台集群')
     expect(row.text()).toContain('发起人：zhangsan')
   })
@@ -572,9 +572,9 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
     const labels = Array.from(document.querySelectorAll('.el-select-dropdown__item'))
       .map((item) => item.textContent?.trim() ?? '')
       .filter(Boolean)
-    // 只有「系统体检」不在里面：那是针对 K8s 系统组件与节点的预留类别，本期没有实现。
-    expect(labels).toEqual(expect.arrayContaining(['集群体检', '业务体检', '范围未记录']))
-    expect(labels).not.toContain('系统体检')
+    // 只有「系统巡检」不在里面：那是针对 K8s 系统组件与节点的预留类别，本期没有实现。
+    expect(labels).toEqual(expect.arrayContaining(['集群巡检', '业务巡检', '范围未记录']))
+    expect(labels).not.toContain('系统巡检')
 
     categorySelect!.vm.$emit('update:modelValue', 'business')
     categorySelect!.vm.$emit('change', 'business')
@@ -585,7 +585,7 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
         fetchMock.mock.calls.some(([url]) => String(url).includes('scopeCategory=business')),
       ).toBe(true),
     )
-    // 总览跟着筛选走：否则同一屏里「业务体检 1」和总览「2」会互相打脸。
+    // 总览跟着筛选走：否则同一屏里「业务巡检 1」和总览「2」会互相打脸。
     expect(
       fetchMock.mock.calls
         .map(([url]) => String(url))
@@ -664,17 +664,17 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
     expect(wrapper.findAll('.report-item')).toHaveLength(2)
   })
 
-  it('提交体检只发白名单五项，并进入进度横幅', async () => {
+  it('提交巡检只发白名单五项，并进入进度横幅', async () => {
     loginAs('user')
     const fetchMock = installFetch({ scope: ONLY_ARC })
     const wrapper = mount(ReportsView)
     await flushPromises()
 
     // 唯一授权命名空间会自动填上，省掉一次下拉操作。
-    await clickButtonByText(wrapper.find('.head-actions'), '开始体检')
+    await clickButtonByText(wrapper.find('.head-actions'), '开始巡检')
     await vi.waitFor(() => expect(wrapper.find('.scan-form').exists()).toBe(true))
-    await vi.waitFor(() => expect(wrapper.find('.el-dialog__title').text()).toContain('开始体检'))
-    await findDialogButton(wrapper, '开始体检')!.trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('.el-dialog__title').text()).toContain('开始巡检'))
+    await findDialogButton(wrapper, '开始巡检')!.trigger('click')
     await flushPromises()
 
     await vi.waitFor(() =>
@@ -698,7 +698,7 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
     const wrapper = mount(ReportsView)
     await flushPromises()
 
-    await clickButtonByText(wrapper.find('.head-actions'), '开始体检')
+    await clickButtonByText(wrapper.find('.head-actions'), '开始巡检')
     await vi.waitFor(() => expect(wrapper.find('.scan-form').exists()).toBe(true))
     // 格式与档位都是单选组：文案里含「Markdown」的那一项才是格式选择。
     const formatInput = wrapper
@@ -706,7 +706,7 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
       .find((node) => node.text().includes('Markdown'))
     expect(formatInput, '弹窗里要能选报告格式').toBeDefined()
     await formatInput!.find('input').setValue(true)
-    await findDialogButton(wrapper, '开始体检')!.trigger('click')
+    await findDialogButton(wrapper, '开始巡检')!.trigger('click')
 
     await vi.waitFor(() =>
       expect(fetchMock.mock.calls.some(([url]) => String(url) === '/api/v1/scans')).toBe(true),
@@ -714,7 +714,7 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
     expect(bodyOf(fetchMock, '/api/v1/scans').format).toBe('markdown')
   })
 
-  it('体检进行中铺开阶段进度，阶段名与报告里的诊断信息同源', async () => {
+  it('巡检进行中铺开阶段进度，阶段名与报告里的诊断信息同源', async () => {
     loginAs('user')
     installFetch({
       scope: ONLY_ARC,
@@ -730,9 +730,9 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
     const wrapper = mount(ReportsView)
     await flushPromises()
 
-    await clickButtonByText(wrapper.find('.head-actions'), '开始体检')
+    await clickButtonByText(wrapper.find('.head-actions'), '开始巡检')
     await vi.waitFor(() => expect(wrapper.find('.scan-form').exists()).toBe(true))
-    await findDialogButton(wrapper, '开始体检')!.trigger('click')
+    await findDialogButton(wrapper, '开始巡检')!.trigger('click')
     await vi.waitFor(() => expect(wrapper.findAll('.stage')).toHaveLength(RUNNING_STAGES.length))
 
     const stages = wrapper.findAll('.stage').map((node) => node.text())
@@ -746,7 +746,7 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
     expect(wrapper.text()).toContain('3 / 4 阶段')
   })
 
-  it('停止体检：确认后打 cancel 端点，横幅落到「已停止」且不再轮询', async () => {
+  it('停止巡检：确认后打 cancel 端点，横幅落到「已停止」且不再轮询', async () => {
     loginAs('user')
     const fetchMock = installFetch({
       scope: ONLY_ARC,
@@ -762,15 +762,15 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
     const wrapper = mount(ReportsView)
     await flushPromises()
 
-    await clickButtonByText(wrapper.find('.head-actions'), '开始体检')
+    await clickButtonByText(wrapper.find('.head-actions'), '开始巡检')
     await vi.waitFor(() => expect(wrapper.find('.scan-form').exists()).toBe(true))
-    await findDialogButton(wrapper, '开始体检')!.trigger('click')
-    await vi.waitFor(() => expect(findButtonByText(wrapper, '停止体检')).toBeTruthy())
+    await findDialogButton(wrapper, '开始巡检')!.trigger('click')
+    await vi.waitFor(() => expect(findButtonByText(wrapper, '停止巡检')).toBeTruthy())
 
     const confirm = vi
       .spyOn(ElMessageBox, 'confirm')
       .mockResolvedValue({ value: '', action: 'confirm' } as never)
-    await findButtonByText(wrapper, '停止体检')!.trigger('click')
+    await findButtonByText(wrapper, '停止巡检')!.trigger('click')
 
     await vi.waitFor(() =>
       expect(
@@ -792,7 +792,7 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
     expect(window.sessionStorage.getItem('aegisops.activeScan')).toBeNull()
   })
 
-  it('确认框取消时不停止体检', async () => {
+  it('确认框取消时不停止巡检', async () => {
     loginAs('user')
     const fetchMock = installFetch({
       scope: ONLY_ARC,
@@ -807,19 +807,19 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
     const wrapper = mount(ReportsView)
     await flushPromises()
 
-    await clickButtonByText(wrapper.find('.head-actions'), '开始体检')
+    await clickButtonByText(wrapper.find('.head-actions'), '开始巡检')
     await vi.waitFor(() => expect(wrapper.find('.scan-form').exists()).toBe(true))
-    await findDialogButton(wrapper, '开始体检')!.trigger('click')
-    await vi.waitFor(() => expect(findButtonByText(wrapper, '停止体检')).toBeTruthy())
+    await findDialogButton(wrapper, '开始巡检')!.trigger('click')
+    await vi.waitFor(() => expect(findButtonByText(wrapper, '停止巡检')).toBeTruthy())
 
     vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue(new Error('cancel'))
-    await findButtonByText(wrapper, '停止体检')!.trigger('click')
+    await findButtonByText(wrapper, '停止巡检')!.trigger('click')
     await flushPromises()
 
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/cancel'))).toBe(false)
   })
 
-  it('刷新后进度横幅重新挂上：进行中的体检不因一次刷新消失', async () => {
+  it('刷新后进度横幅重新挂上：进行中的巡检不因一次刷新消失', async () => {
     loginAs('user')
     const fetchMock = installFetch({
       scope: ONLY_ARC,
@@ -834,7 +834,7 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
         },
       ],
     })
-    // 模拟「上一趟点过开始体检，然后按了 F5」：id 与档位记在 sessionStorage 里。
+    // 模拟「上一趟点过开始巡检，然后按了 F5」：id 与档位记在 sessionStorage 里。
     window.sessionStorage.setItem(
       'aegisops.activeScan',
       JSON.stringify({ id: 'job-9', preset: 'quick' }),
@@ -845,8 +845,8 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
 
     await vi.waitFor(() => expect(wrapper.findAll('.stage')).toHaveLength(RUNNING_STAGES.length))
     expect(wrapper.text()).toContain('执行中 · 命名空间 arc')
-    expect(wrapper.text()).toContain('快速体检')
-    expect(findButtonByText(wrapper, '停止体检')).toBeTruthy()
+    expect(wrapper.text()).toContain('快速巡检')
+    expect(findButtonByText(wrapper, '停止巡检')).toBeTruthy()
     expect(
       fetchMock.mock.calls.some(
         ([url, init]) =>
@@ -863,7 +863,7 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
         path: '/api/v1/scans/job-9',
         status: 404,
         code: 'not_found',
-        message: '体检任务不存在或已被回收',
+        message: '巡检任务不存在或已被回收',
       },
     })
     window.sessionStorage.setItem(
@@ -892,14 +892,14 @@ describe('ReportsView（P8.13 开始体检 / P8.14 清单清理）', () => {
     const wrapper = mount(ReportsView)
     await flushPromises()
 
-    await clickButtonByText(wrapper.find('.head-actions'), '开始体检')
+    await clickButtonByText(wrapper.find('.head-actions'), '开始巡检')
     await vi.waitFor(() => expect(wrapper.find('.scan-form').exists()).toBe(true))
-    await findDialogButton(wrapper, '开始体检')!.trigger('click')
+    await findDialogButton(wrapper, '开始巡检')!.trigger('click')
 
     await vi.waitFor(() =>
       expect(document.body.textContent).toContain('你没有命名空间 arc 的访问权限'),
     )
-    // 被拒之后不留横幅：否则用户会以为有一次体检在跑。
+    // 被拒之后不留横幅：否则用户会以为有一次巡检在跑。
     expect(wrapper.find('.scan-banner').exists()).toBe(false)
   })
 })

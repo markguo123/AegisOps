@@ -263,7 +263,7 @@ type sessionStore struct{ s *dbStore }
 // 条数与标题来自写入时固化的镜像列，语义见 session.Session.DisplayTitle。
 //
 // session_index_test.go 会逐列断言这里没有 data，改语句时别把正文列加回来。
-const sessionListColumns = `id, user_id, name, cluster_id, namespace, model, state, created_at, last_modified, pinned, message_count, title`
+const sessionListColumns = `id, user_id, name, cluster_id, namespace, model, state, created_at, last_modified, pinned, message_count, title, mode`
 
 // sessionWrite 是一次会话写入的落库载荷。索引列（name/message_count/title）与 data 一律
 // 取自同一份脱敏副本，避免可检索列绕过脱敏留下明文；副本只读，不改调用方内存中的会话。
@@ -312,10 +312,10 @@ func insertSession(ctx context.Context, db interface {
 		return err
 	}
 	_, err = db.ExecContext(ctx, `
-		INSERT INTO sessions (id, user_id, name, cluster_id, namespace, model, state, data, created_at, last_modified, pinned, message_count, title, data_size)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO sessions (id, user_id, name, cluster_id, namespace, model, state, data, created_at, last_modified, pinned, message_count, title, data_size, mode)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sess.ID, sess.UserID, w.row.Name, w.row.Cluster, w.row.Namespace, w.row.Model, w.row.State,
-		w.data, sess.CreatedAt, sess.LastModified, boolInt(w.row.Pinned), w.row.MessageCount, w.row.Title, w.size)
+		w.data, sess.CreatedAt, sess.LastModified, boolInt(w.row.Pinned), w.row.MessageCount, w.row.Title, w.size, w.row.Mode)
 	return mapErr(err, "create session")
 }
 
@@ -360,10 +360,10 @@ func updateSession(ctx context.Context, ex execer, sess *session.Session, limit 
 		return rep, err
 	}
 	res, err := ex.ExecContext(ctx, `
-		UPDATE sessions SET user_id=?, name=?, cluster_id=?, namespace=?, model=?, state=?, data=?, last_modified=?, pinned=?, message_count=?, title=?, data_size=?
+		UPDATE sessions SET user_id=?, name=?, cluster_id=?, namespace=?, model=?, state=?, data=?, last_modified=?, pinned=?, message_count=?, title=?, data_size=?, mode=?
 		WHERE id=?`,
 		sess.UserID, w.row.Name, w.row.Cluster, w.row.Namespace, w.row.Model, w.row.State,
-		w.data, sess.LastModified, boolInt(w.row.Pinned), w.row.MessageCount, w.row.Title, w.size, sess.ID)
+		w.data, sess.LastModified, boolInt(w.row.Pinned), w.row.MessageCount, w.row.Title, w.size, w.row.Mode, sess.ID)
 	if err != nil {
 		return rep, fmt.Errorf("update session: %w", err)
 	}
@@ -395,7 +395,7 @@ func (st *sessionStore) List(ctx context.Context) ([]*session.Session, error) {
 		)
 		if err := rows.Scan(&sess.ID, &sess.UserID, &sess.Name, &sess.Cluster, &sess.Namespace,
 			&sess.Model, &sess.State, &sess.CreatedAt, &sess.LastModified,
-			&pinned, &messageCount, &sess.Title); err != nil {
+			&pinned, &messageCount, &sess.Title, &sess.Mode); err != nil {
 			return nil, fmt.Errorf("scan session: %w", err)
 		}
 		sess.Pinned = pinned != 0

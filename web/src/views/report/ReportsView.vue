@@ -74,7 +74,7 @@ const overview = ref<ReportOverview | null>(null)
 // 免得「清理选中 12 条」里有 10 条是用户在第三页勾的。
 const selected = ref<string[]>([])
 
-// 只看某次体检的产物：体检完成后默认打开，也可手动取消。
+// 只看某次巡检的产物：巡检完成后默认打开，也可手动取消。
 const filterScanId = ref('')
 
 const filterKind = ref('')
@@ -95,14 +95,14 @@ const {clusters:targets,target,rules,refresh:refreshTargets}=useClusterAccess()
 const canClusterScope=computed(()=>rules.value.some(r=>r.scopeType==='cluster'&&r.actions.includes('read'))&&['read','logs'].every(a=>rules.value.some(r=>r.namespaces?.includes('*')&&r.actions.includes(a))))
 
 const KIND_LABELS: Record<string, string> = {
-  'latest-md': '体检报告',
-  'latest-json': '体检报告',
+  'latest-md': '巡检报告',
+  'latest-json': '巡检报告',
 }
 
 /**
  * 产物格式的小字标识。
  *
- * 大字标题统一叫「体检报告」——用户发起一次体检就得到一份报告，格式只是这份报告的
+ * 大字标题统一叫「巡检报告」——用户发起一次巡检就得到一份报告，格式只是这份报告的
  * 存档形态，不该在标题位上长成两个看起来像不同东西的名字。
  */
 function artifactLabel(kind: string): string {
@@ -172,7 +172,7 @@ const clusterName = computed<Record<string, string>>(() => {
  *
  * 直接报用户名比「我的报告 / 他人报告」有用：多人共用一套平台时，「别人的」这个信息
  * 得靠用户自己在心里补一步。后端把用户 ID 换成名字，账号删了就是空串，退回显示 ID。
- * 「系统自动」是定时体检这类没有真人发起的产物。
+ * 「系统自动」是定时巡检这类没有真人发起的产物。
  */
 function ownerLabel(row: ReportView): string {
   if (!row.createdBy || row.createdBy === 'system') return '发起人：系统自动'
@@ -203,17 +203,17 @@ const SCOPE_TONES: Record<string, string> = {
 /**
  * 报告类别徽标（P9.13 口径）。
  *
- * 类别只有两种是现在就存在的：全集群 = 集群体检，命名空间/单 Pod = 业务体检。
- * 「系统体检」（K8s 系统组件与节点）是预留词，本期没有对应实现，因此这里刻意不占用它，
+ * 类别只有两种是现在就存在的：全集群 = 集群巡检，命名空间/单 Pod = 业务巡检。
+ * 「系统巡检」（K8s 系统组件与节点）是预留词，本期没有对应实现，因此这里刻意不占用它，
  * 免得用户以为点了就有东西。
  */
 function scopeCategoryLabel(row: ReportView): string {
   switch (row.scopeKind) {
     case 'cluster':
-      return '集群体检'
+      return '集群巡检'
     case 'namespace':
     case 'pod':
-      return '业务体检'
+      return '业务巡检'
     default:
       return '范围未记录'
   }
@@ -235,7 +235,7 @@ function scopeTone(row: ReportView): string {
 }
 
 function scopeTextOf(kind?: string, value?: string): string {
-  if (!kind) return '体检'
+  if (!kind) return '巡检'
   const label = SCAN_SCOPE_LABELS[kind as ScanScope] ?? kind
   return value ? `${label} ${value}` : label
 }
@@ -243,8 +243,8 @@ function scopeTextOf(kind?: string, value?: string): string {
 /** 空态文案跟着权限走：没有发起入口的人，不该被指着点一个不存在的按钮。 */
 const emptyHint = computed(() =>
   canScan.value
-    ? '点击右上角「开始体检」生成报告；他人的报告需要你拥有对应集群的授权。'
-    : '报告由具备体检权限的成员生成；他人的报告需要你拥有对应集群的授权。',
+    ? '点击右上角「开始巡检」生成报告；他人的报告需要你拥有对应集群的授权。'
+    : '报告由具备巡检权限的成员生成；他人的报告需要你拥有对应集群的授权。',
 )
 
 // ------------------------------------------------------------- 勾选与清理
@@ -315,7 +315,7 @@ async function confirmCleanupSelected(): Promise<void> {
 async function confirmCleanupRow(row: ReportView): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      `确定清理「${scopeCategoryLabel(row)} · ${artifactLabel(row.kind)} 体检报告」？${CLEANUP_WARNING}`,
+      `确定清理「${scopeCategoryLabel(row)} · ${artifactLabel(row.kind)} 巡检报告」？${CLEANUP_WARNING}`,
       '清理报告',
       { type: 'warning', confirmButtonText: '确定清理', cancelButtonText: '取消' },
     )
@@ -438,7 +438,7 @@ async function handleDownload(row: ReportView): Promise<void> {
 /**
  * 按需导出一份 Markdown（P9.13）。
  *
- * 一次体检只归档发起时选中的那一种格式，另一种不落对象存储：列表里也就永远不会长出
+ * 一次巡检只归档发起时选中的那一种格式，另一种不落对象存储：列表里也就永远不会长出
  * 两条几乎相同的行。想要另一种格式时由后端用同一份正文当场渲染，两边不会互相过期。
  */
 async function handleExportMarkdown(row: ReportView): Promise<void> {
@@ -494,7 +494,7 @@ async function copyPresign(): Promise<void> {
 /** 只有 s3 后端有直连能力；其余后端不显示这个按钮，省得点了才知道不支持。 */
 const canPresign = computed(() => false)
 
-// ------------------------------------------------------- 发起体检（P8.13）
+// ------------------------------------------------------- 发起巡检（P8.13）
 
 const scanOpen = ref(false)
 const scanSubmitting = ref(false)
@@ -502,7 +502,7 @@ const scanScope = ref<ScanScope>('namespace')
 const scanNamespace = ref('')
 const scanPod = ref('')
 const scanPreset = ref<ScanPreset>('standard')
-/** 报告格式：一次体检只归档这一种，另一种走「导出 Markdown」按需生成。 */
+/** 报告格式：一次巡检只归档这一种，另一种走「导出 Markdown」按需生成。 */
 const scanFormat = ref<ScanFormat>('json')
 
 /** 自己的授权范围只用来填下拉候选；真正的判定在后端，拉不到也不该拦住发起。 */
@@ -515,7 +515,7 @@ const lastScanId = ref('')
 let pollTimer: number | undefined
 
 /**
- * 进行中体检的 id 记在 sessionStorage 里（P9.14）。
+ * 进行中巡检的 id 记在 sessionStorage 里（P9.14）。
  *
  * 任务是后端在跑的，前端没有任何理由因为一次刷新就把它忘掉：挂载时按这里记的 id 取一次
  * 状态，就能把进度横幅重新挂上。用 sessionStorage 而不是 localStorage——换一张标签页
@@ -542,7 +542,7 @@ function storeActiveScan(id: string, preset: string): void {
   try {
     window.sessionStorage.setItem(ACTIVE_SCAN_KEY, JSON.stringify({ id, preset }))
   } catch {
-    // 隐私模式写不进去：代价只是刷新后看不到进度，发起体检本身不受影响。
+    // 隐私模式写不进去：代价只是刷新后看不到进度，发起巡检本身不受影响。
   }
 }
 
@@ -602,7 +602,7 @@ const activeScanDetail = computed(() => {
         : ''
     return `发现 ${findings} 条问题${scoreText}，产物已归档到报告列表`
   }
-  return '体检正在执行，完成后产物会自动出现在下面的列表里'
+  return '巡检正在执行，完成后产物会自动出现在下面的列表里'
 })
 
 /** 阶段账快照。排队中的任务还没有阶段，页面据此显示"等待开始"。 */
@@ -649,11 +649,11 @@ function submitScan(): void {
   const ns = scanNamespace.value.trim()
   const pod = scanPod.value.trim()
   if (scanScope.value !== 'cluster' && !ns) {
-    ElMessage.warning('请选择要体检的命名空间')
+    ElMessage.warning('请选择要巡检的命名空间')
     return
   }
   if (scanScope.value === 'pod' && !pod) {
-    ElMessage.warning('单 Pod 体检还需要填 Pod 名称')
+    ElMessage.warning('单 Pod 巡检还需要填 Pod 名称')
     return
   }
   scanSubmitting.value = true
@@ -691,17 +691,17 @@ function startPolling(id: string): void {
       stopPolling()
       clearStoredScan()
       if (job.status === 'failed') {
-        ElMessage.error(`体检失败：${job.error || '未知原因'}`)
+        ElMessage.error(`巡检失败：${job.error || '未知原因'}`)
         return
       }
       if (job.status === 'cancelled') {
         // 停止是自己按的，用 warning 而不是 error，也别去筛一个不会存在的产物。
-        ElMessage.warning('该次体检已停止，本次不产出报告')
+        ElMessage.warning('该次巡检已停止，本次不产出报告')
         return
       }
       lastScanId.value = job.id
       filterScanId.value = job.id
-      ElMessage.success(`体检完成，发现 ${job.result?.findings?.length ?? 0} 条问题`)
+      ElMessage.success(`巡检完成，发现 ${job.result?.findings?.length ?? 0} 条问题`)
       await Promise.all([loadReports(), loadOverview()])
     } catch (error) {
       stopPolling()
@@ -717,7 +717,7 @@ function dismissScanBanner(): void {
 }
 
 /**
- * 停止体检（P9.11）。
+ * 停止巡检（P9.11）。
  *
  * 后端在返回前就把状态写成 cancelled 并取消扫描的 context，已完成的那几个阶段不会再发
  * 网络请求；这里拿到返回值直接覆盖任务，页面立刻停轮询，不等采集 goroutine 退出。
@@ -731,8 +731,8 @@ async function confirmStopScan(): Promise<void> {
   if (!job) return
   try {
     await ElMessageBox.confirm(
-      '确定停止这次体检？停止后本次不产出报告，已经采到的数据不会归档，可以重新发起。',
-      '停止体检',
+      '确定停止这次巡检？停止后本次不产出报告，已经采到的数据不会归档，可以重新发起。',
+      '停止巡检',
       { type: 'warning', confirmButtonText: '确定停止', cancelButtonText: '再等等' },
     )
   } catch {
@@ -744,7 +744,7 @@ async function confirmStopScan(): Promise<void> {
     activeJob.value = cancelled
     stopPolling()
     clearStoredScan()
-    ElMessage.success('已停止该次体检')
+    ElMessage.success('已停止该次巡检')
   } catch (error) {
     ElMessage.error(describeCancelError(error))
   } finally {
@@ -753,7 +753,7 @@ async function confirmStopScan(): Promise<void> {
 }
 
 /**
- * 刷新或切页回来时重新挂上进行中的体检（P9.14）。
+ * 刷新或切页回来时重新挂上进行中的巡检（P9.14）。
  *
  * 已经跑到终态就只把终态横幅画出来，不再续轮询；读不到（任务已被回收、或这份记录属于
  * 别人）就清掉标记，下一次挂载不再白跑一趟。
@@ -791,7 +791,7 @@ function clearScanFilter(): void {
 /**
  * P12.4 集群工作台入口：
  *  - `?cluster=<id>` 按该目标筛选报告；
- *  - `?cluster=<id>&scan=1` 预选目标并打开体检抽屉。
+ *  - `?cluster=<id>&scan=1` 预选目标并打开巡检抽屉。
  * 目标必须是当前用户可用的集群；不可用时明确提示，不悄悄换成别的目标。
  */
 async function applyClusterEntry(): Promise<void> {
@@ -830,8 +830,8 @@ onBeforeUnmount(stopPolling)
 <template>
   <section class="report-page">
     <div class="page-head">
-      <h2 class="title">智能体检中心</h2>
-      <span class="desc"> 开始体检并查看根因分析、故障关联分析与证据；报告正文按需从对象存储取回 </span>
+      <h2 class="title">智能巡检</h2>
+      <span class="desc"> 开始巡检并查看根因分析、故障关联分析与证据；报告正文按需从对象存储取回 </span>
       <span
         v-if="canSeeStorage && health"
         class="pill"
@@ -849,7 +849,7 @@ onBeforeUnmount(stopPolling)
           :loading="scanBusy"
           @click="openScanDialog"
         >
-          开始体检
+          开始巡检
         </el-button>
         <el-button v-if="auth.user?.role === 'admin'"
           @click="router.push({ name: 'settings', query: { tab: 'retention', clusterId: filterCluster, kind: filterKind } })">
@@ -877,7 +877,7 @@ onBeforeUnmount(stopPolling)
           :loading="stopping"
           @click="confirmStopScan"
         >
-          停止体检
+          停止巡检
         </el-button>
         <el-button
           v-if="lastScanId"
@@ -921,12 +921,12 @@ onBeforeUnmount(stopPolling)
         </span>
       </div>
       <div class="card stat">
-        <div class="l">集群体检</div>
+        <div class="l">集群巡检</div>
         <div class="v mono">{{ overview ? overview.cluster : '—' }}</div>
         <span class="u">全集群范围</span>
       </div>
       <div class="card stat">
-        <div class="l">业务体检</div>
+        <div class="l">业务巡检</div>
         <div class="v mono">{{ overview ? overview.business : '—' }}</div>
         <span class="u">命名空间 / 单 Pod</span>
       </div>
@@ -956,7 +956,7 @@ onBeforeUnmount(stopPolling)
           全选
         </el-checkbox>
         <span v-if="filterScanId" class="pill info">
-          仅本次体检产物
+          仅本次巡检产物
           <button class="pill-x" type="button" title="取消筛选" @click="clearScanFilter">×</button>
         </span>
         <div class="filters">
@@ -968,8 +968,8 @@ onBeforeUnmount(stopPolling)
             @change="applyFilters"
           >
             <el-option label="全部类别" value="" />
-            <el-option label="集群体检" value="cluster" />
-            <el-option label="业务体检" value="business" />
+            <el-option label="集群巡检" value="cluster" />
+            <el-option label="业务巡检" value="business" />
             <el-option label="范围未记录" value="other" />
           </el-select>
           <el-select
@@ -1133,11 +1133,11 @@ onBeforeUnmount(stopPolling)
       </template>
     </el-dialog>
 
-    <el-dialog v-model="scanOpen" title="开始体检" width="540px" top="6vh">
+    <el-dialog v-model="scanOpen" title="开始巡检" width="540px" top="6vh">
       <div class="scan-form">
         <label>目标集群 <el-select v-model="target" @change="scanNamespace='';scanScope='namespace'"><el-option v-for="c in targets" :key="c.id" :value="c.id" :label="c.name"/></el-select></label>
         <div class="field">
-          <span class="field-label">体检维度</span>
+          <span class="field-label">巡检维度</span>
           <el-radio-group v-model="scanScope">
             <el-radio-button value="namespace">命名空间</el-radio-button>
             <el-radio-button value="pod">单 Pod</el-radio-button>
@@ -1175,7 +1175,7 @@ onBeforeUnmount(stopPolling)
         </div>
 
         <div class="field">
-          <span class="field-label">体检档位</span>
+          <span class="field-label">巡检档位</span>
           <el-radio-group v-model="scanPreset" class="preset-group">
             <el-radio v-for="item in SCAN_PRESETS" :key="item.value" :value="item.value">
               {{ item.label }}
@@ -1187,15 +1187,15 @@ onBeforeUnmount(stopPolling)
         <p class="scan-note">
           {{
             canClusterScope
-              ? '体检按你的授权范围执行，同一时间平台只跑一个任务；产物连同维度一起归档到报告列表。'
-              : '集群体检会读取所有命名空间，只有管理员能发起。超出你授权范围的命名空间会被直接拒绝，不会改扫别的。'
+              ? '巡检按你的授权范围执行，同一时间平台只跑一个任务；产物连同维度一起归档到报告列表。'
+              : '集群巡检会读取所有命名空间，只有管理员能发起。超出你授权范围的命名空间会被直接拒绝，不会改扫别的。'
           }}
-          一次体检只归档上面选中的那一种格式，另一种可在报告列表点「导出 Markdown」当场生成。
+          一次巡检只归档上面选中的那一种格式，另一种可在报告列表点「导出 Markdown」当场生成。
         </p>
       </div>
       <template #footer>
         <el-button @click="scanOpen = false">取消</el-button>
-        <el-button type="primary" :loading="scanSubmitting" @click="submitScan">开始体检</el-button>
+        <el-button type="primary" :loading="scanSubmitting" @click="submitScan">开始巡检</el-button>
       </template>
     </el-dialog>
   </section>
@@ -1568,7 +1568,7 @@ onBeforeUnmount(stopPolling)
   padding: 0 0 0 3px;
 }
 
-/* 弹窗自己滚：footer 常驻，否则笔记本/半屏高度下「开始体检」按钮根本点不到。 */
+/* 弹窗自己滚：footer 常驻，否则笔记本/半屏高度下「开始巡检」按钮根本点不到。 */
 .scan-form {
   display: flex;
   flex-direction: column;

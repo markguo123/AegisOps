@@ -852,7 +852,7 @@ func (s *Server) handleChatModels(w http.ResponseWriter, r *http.Request) {
 	}
 	models, err := catalog.ChatModels(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "暂时无法获取问诊模型"})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "暂时无法获取AI 助手模型"})
 		return
 	}
 	writeJSON(w, http.StatusOK, models)

@@ -1,0 +1,116 @@
+<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>AegisOps · V4.1.0 交互原型</title>
+<style>
+*{box-sizing:border-box}body{--bg:#0c0f17;--nav:#10131d;--panel:#141925;--hi:#1c2232;--line:#262d3f;--fg:#eff2fa;--mut:#949fba;--a:#a5a9ff;--t:#53ddd0;--wash:#686aff21;color-scheme:dark;margin:0;background:var(--bg);color:var(--fg);font:14px/1.65 "Segoe UI","Microsoft YaHei",sans-serif}body.light{--bg:#f8f9fd;--nav:#fff;--panel:white;--hi:#edf0fa;--line:#dfe4ef;--fg:#182039;--mut:#606f8b;--a:#5052d9;--t:#007b76;--wash:#6267ff14;color-scheme:light}
+button,input,textarea,select{font:inherit;color:inherit;background:none;border:0;min-width:0}button,summary{cursor:pointer}button,.row,.brand,header{display:flex;align-items:center;gap:9px}button{padding:8px 11px;border-radius:9px;justify-content:center;transition:.16s}button:hover,.selected{background:var(--hi);color:var(--a)}button:disabled{opacity:.45;cursor:default}svg{width:19px;height:19px;flex:none;vertical-align:middle}small,.muted{color:var(--mut);font-size:12px}.grow{flex:1;min-width:0}.primary{background:#6265ed;color:white;font-weight:600}.primary:hover{background:#7577fa;color:white}.outline,input,select,.field{border:1px solid var(--line);border-radius:9px;padding:9px 12px;background:var(--panel)}.link{color:var(--a)}.tag{display:inline-flex;align-items:center;gap:5px;border-radius:7px;background:var(--wash);color:var(--a);padding:3px 9px;font-size:12px}.ok{color:var(--t)}
+#app{height:100dvh;display:flex;overflow:hidden}aside{width:192px;flex:none;background:var(--nav);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:0 13px;overflow:auto}.brand{font-size:20px;letter-spacing:.3px;font-weight:700;padding:19px 7px 24px}.logo{width:32px;height:32px}.cap{font-size:12px;color:var(--mut);margin:20px 12px 8px}aside button,.list button{justify-content:flex-start;width:100%;margin-bottom:4px;gap:12px;padding:11px 13px}aside button.active{background:var(--wash);color:var(--a);font-weight:bold}aside footer{padding:16px 8px;border-top:1px solid var(--line);color:var(--mut);font-size:12px}main,.chat,.work,.list{min-width:0;display:flex;flex-direction:column;flex:1;min-height:0}header{height:65px;flex:none;border-bottom:1px solid var(--line);padding:0 22px;background:var(--nav)}header b{font-size:16px}.avatar{border-radius:50%;background:#6366db;color:white;width:32px;height:32px;display:grid;place-items:center}.work{flex-direction:row}.list{flex:none;width:240px;background:var(--nav);border-right:1px solid var(--line);padding:20px 14px;overflow:auto}.list .primary{justify-content:center}.list input,.list select{width:100%;margin:7px 0}.list .item{display:block;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.item small{display:block}.chat{position:relative;overflow:auto;background:radial-gradient(ellipse 540px 380px at 50% 30%,var(--wash),transparent)}.home{width:min(750px,91%);margin:auto;text-align:center;padding:26px 0}.hero{width:160px;height:94px;display:block;margin:auto;filter:drop-shadow(0 0 22px #576bff60)}h1{font-size:clamp(24px,2.2vw,34px);margin:8px 0 0;letter-spacing:.4px}h2,h3,p{margin:0 0 14px}.sub{color:var(--mut);font-size:16px;margin:6px 0 31px}.box{border-radius:19px;background:var(--panel);border:1px solid color-mix(in srgb,var(--a) 42%,var(--line));box-shadow:0 12px 38px #0001,0 0 0 4px var(--wash);padding:13px;text-align:left}.box:focus-within{border-color:var(--a)}textarea{resize:vertical;width:100%;display:block;padding:6px 8px;outline:none;font-size:16px}.box textarea{height:76px}.box button{font-size:13px}.send{width:38px;height:38px;border-radius:12px}.cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:23px}.cards button,.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:17px;justify-content:flex-start;text-align:left;gap:13px}.cards button:hover{border-color:var(--a);transform:translateY(-2px)}.tile{display:grid;place-items:center;width:38px;height:38px;border-radius:11px;background:color-mix(in srgb,currentColor 12%,transparent);flex:none}.tile svg{width:21px;height:21px}.cards small{display:block;margin-top:3px}.foot{justify-content:center;margin:22px auto 0;flex-wrap:wrap}.foot button{padding:2px;font-size:13px}.page{overflow:auto;flex:1;padding:32px max(5%,(100% - 960px)/2)}.card{margin:14px 0;padding:20px}.card .row,.wrap{flex-wrap:wrap}.timeline{overflow:auto;min-height:0;flex:1}.inner{width:min(850px,92%);margin:auto;padding:20px 0}.bubble{background:var(--wash);padding:12px 17px;margin:0 0 26px auto;border-radius:17px 17px 3px 17px;width:fit-content;max-width:86%;white-space:pre-wrap}.reply{padding:13px 0 28px;line-height:1.9;font-size:15px}.reply p{white-space:pre-line}.bar{padding:12px 4%;border-bottom:1px solid var(--line);flex-wrap:wrap}.dock{padding:10px 0 20px}.dock textarea{height:54px}pre{overflow:auto;white-space:pre;padding:16px;background:#0a1020;color:#b5e5df;border-radius:10px;font:14px/1.65 Consolas,monospace}details{margin:10px 0}summary{color:var(--a)}dialog{padding:22px;border-radius:18px;border:1px solid var(--line);background:var(--nav);color:var(--fg);width:min(500px,95vw);max-height:92dvh;overflow:auto;box-shadow:0 20px 90px #0005}dialog::backdrop{background:#03061595;backdrop-filter:blur(4px)}dialog h3{margin:0}dialog .list{width:auto;border:none;padding:12px 0}.field,dialog input:not([type=checkbox]),dialog select{width:100%;margin:5px 0 10px}label{display:block;margin-top:9px}input[type=checkbox]{accent-color:#6265ed}dialog .primary{margin-top:15px;width:100%}.note{background:var(--wash);border-radius:10px;padding:12px;font-size:13px;margin:12px 0;overflow-wrap:anywhere}.card,.reply,.bubble{overflow-wrap:anywhere}.mobile{display:none}#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#31395a;color:white;padding:10px 17px;border-radius:12px;z-index:8}#toast:empty{display:none}
+@media(max-width:1120px){aside{width:164px}.list{width:208px}.cards button{padding:12px}}
+@media(max-width:1000px){.work>.list{display:none}.history{display:flex!important}}
+@media(max-width:760px){#app>aside,.desktop{display:none}.mobile{display:flex}header{padding:0 9px;gap:3px}header button{padding:7px}.cards{grid-template-columns:1fr;gap:8px}.cards button{padding:10px 13px}.sub{margin-bottom:18px}.hero{height:68px}.box{padding:9px}.box button{padding:7px}.box .row{gap:3px}.home{padding:18px 0}.foot{margin-top:15px}.page{padding:20px 15px}.bar{font-size:12px}.bar b{max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.card{padding:14px}dialog{padding:16px}.dock{padding-bottom:12px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style><body><div id=app></div><dialog id=modal></dialog><div id=toast role=status></div>
+<script>
+const $=id=>document.getElementById(id),esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const paths={chat:'M21 11a9 9 0 0 1-9 9H3l1.5-4A9 9 0 1 1 21 11M8 11h.1M12 11h.1M16 11h.1',cluster:'M9 3h6v6H9zM3 15h6v6H3zM15 15h6v6h-6zM12 9v3H6v3M12 12h6v3',scan:'M3 9V4h5M16 4h5v5M3 15v5h5M16 20h5v-5M2 12h6l2-4 4 8 2-4h6',key:'M21 8a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 12L3 21M5 19l-2-2M8 16l-2-2',cube:'M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10',code:'M7 6l-6 6 6 6M17 6l6 6-6 6M14 3l-4 18',star:'M10 4Q10 13 2 13Q10 13 10 22Q10 13 18 13Q10 13 10 4M19 2v6M16 5h6',plus:'M5 12h14M12 5v14',up:'M12 20V4M5 11l7-7 7 7',menu:'M3 5h18M3 12h18M3 19h18',theme:'M21 14A9 9 0 0 1 10 3 9 9 0 1 0 21 14',down:'M6 9l6 6 6-6',clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2',close:'M5 5l14 14M5 19L19 5',panel:'M3 4h18v16H3zM9 4v16'}
+const icon=k=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[k]+'"/></svg>'
+const logo='<svg class="logo" viewBox="0 0 48 48"><path fill="#6565f2" d="M24 1 44 12v23L24 47 4 35V12Z"/><path d="M12 32 24 10l12 22-12-6z" fill="#fff"/><circle fill="#62f2dc" cx="24" cy="34" r="4"/></svg>'
+const hero='<svg class="hero" viewBox="0 0 160 94"><g fill="none" stroke="#7786fa" stroke-opacity=".42"><ellipse cx="80" cy="47" rx="76" ry="23" transform="rotate(-19 80 47)"/><circle cx="80" cy="47" r="44" stroke-dasharray="2 6"/><circle cx="80" cy="47" r="36"/></g><circle cx="22" cy="76" r="3" fill="#58ebdc"/><circle cx="136" cy="17" r="4" fill="#8585ff"/>'+logo.replace('class="logo"','x="51" y="18" width="58" height="58"')+'</svg>'
+const B=(t,a,k='',cl='')=>'<button type=button class="'+cl+'" onclick="'+a+'" aria-label="'+(t||({menu:'菜单',panel:'会话栏',theme:'切换主题',up:'发送',close:'关闭',clock:'历史',plus:'新建会话'})[k])+'">'+(k?icon(k):'')+t+'</button>'
+const gap='<span class=grow></span>',tag=t=>'<span class=tag>'+esc(t)+'</span>',gen='通用对话',prod='华东生产集群',test='公共测试集群'
+let page=0,env=gen,historyList=[],cur=null,grants=[],req=[],draft='',running=false,collapsed=false,timer,model='标准模型',tab=0
+const options=['创建应用与服务','排查应用故障','编写配置与脚本','了解平台能力'],ideas=['帮我为订单应用创建两个副本和一个内网 Service','帮我排查订单服务反复重启的原因','编写一个 Shell 脚本，统计日志中的错误行数','你能帮我做什么？我目前有哪些权限？']
+function tip(t){$('toast').textContent=t;clearTimeout(timer);timer=setTimeout(()=>$('toast').textContent='',2400)}
+function pop(title,s){$('modal').innerHTML='<div class=row><h3>'+title+'</h3>'+gap+B('','closePop()','close')+'</div>'+s;$('modal').showModal()}
+function closePop(){$('modal').close()}
+function go(p){closePop();if(p!==4)admin=false;page=p;render()}
+function fresh(e=gen,d=''){env=e;cur=null;draft=d;go(0);$('msg').focus()}
+function menu(){return '<div class=cap>工作区</div>'+['AI 助手','集群','智能巡检','我的权限','申请管理'].map((n,i)=>i===4&&!admin?'':B(n,'go('+i+')',['chat','cluster','scan','key','panel'][i],page===i?'active':'')).join('')+'<div class=cap>能力管理</div>'+B('Skill','skills()','cube')}
+let admin=false
+function skills(){pop('Skill · 产品知识','<div class=card>资源创建指南<p class=muted>从镜像、端口到服务可达性验证</p>故障排查指南<p class=muted>先检查事件和日志，再定位异常。</p>'+B('了解平台能力','fresh(gen,ideas[3])','star','outline')+'</div>')}
+function demo(){pop('原型场景','<p class=muted>V4.1.0 · 仅使用本页模拟数据，不连接模型或集群。刷新后重置。</p><div class=list>'+B('新用户 · 重置全部','reset(false)','plus')+B('已有授权 · 载入示例会话','reset(true)','cluster')+B('申请人 · 查看进度','role(false)','key')+B('管理员 · 处理申请','role(true)','panel')+'</div>')}
+function role(a){admin=a;tab=1;go(a?4:3)}
+function reset(auth){admin=false;req=[];grants=auth?[{c:prod,n:'orders',caps:'查看与诊断',days:7},{c:test,n:'sandbox',caps:'查看与诊断、创建与运维',days:30}]:[];historyList=auth?[{env:prod,title:'订单服务重启排查',turns:[{q:ideas[1],kind:1}]},{env:gen,title:'日志统计脚本',turns:[{q:ideas[2],kind:2}]}]:[];fresh(auth?prod:gen)}
+function historyHTML(){return '<div class=list>'+B('新建会话','fresh(env)','plus','primary')+'<input placeholder="搜索会话" oninput="filterList(this)">'+(historyList.length?'<div class=cap>今天</div>':'')+historyList.map((h,i)=>'<button class="item '+(cur===h?'selected':'')+'" onclick="openChat('+i+')">'+esc(h.title)+'<small>'+esc(h.env)+'</small></button>').join('')+'</div>'}
+function filterList(el){for(let x of el.parentNode.querySelectorAll('.item'))x.style.display=x.textContent.includes(el.value)?'block':'none'}
+function openChat(i){cur=historyList[i];draft='';env=cur.env;go(0)}
+function render(){
+$('app').innerHTML='<aside><div class=brand>'+logo+'AegisOps</div>'+menu()+gap+'<footer>V4.1.0　·　离线原型</footer></aside><main><header>'+B('','pop(\'导航\',menu())','menu','mobile')+(!page?B('','collapsed=!collapsed;render()','panel','desktop')+B('','pop(\'会话\',historyHTML())','clock','mobile history')+B('','fresh(env)','plus','mobile history'):'')+'<b>'+['AI 助手','集群','智能巡检','我的权限','申请管理'][page]+'</b>'+gap+B('演示场景','demo()','','tag')+B('','document.body.classList.toggle(\'light\')','theme')+'<button onclick="demo()"><span class=avatar>'+(admin?'管':'D')+'</span><span class=desktop>'+(admin?'管理员视角':'demo-test1')+'</span></button></header>'+(page?other():'<div class=work>'+(!collapsed?historyHTML():'')+'<section class=chat>'+(cur?thread():home())+'</section></div>')+'</main>'
+if($('flow'))$('flow').scrollTop=$('flow').scrollHeight
+}
+function composer(){return '<div class=box><textarea id=msg placeholder="描述你的需求，或粘贴日志、配置和脚本…" oninput="draft=this.value" onkeydown="if(event.key===\'Enter\'&&!event.shiftKey&&!event.isComposing){event.preventDefault();send()}">'+esc(draft)+'</textarea><div class=row>'+B(esc(env)+' ▾','choose()',env===gen?'star':'cluster','selected')+gap+B(model+' ▾','models()','','desktop')+B('','send()','up','primary send')+'</div></div>'}
+function models(){pop('模型偏好 · 模拟','<div class=list>'+['标准模型','推理模型'].map(t=>B(t,"model='"+t+"';go(0)")).join('')+'</div>')}
+function home(){return '<div class=home>'+hero+'<h1>你好，我是 AegisOps</h1><div class=sub>你的云原生 AI 助手</div>'+composer()+'<div class=cards>'+options.map((t,i)=>'<button onclick="fill('+i+')"><span class=tile style="color:'+['var(--a)','var(--t)','#e7a04b','#bb83f5'][i]+'">'+icon(['cube','scan','code','star'][i])+'</span><span><b>'+t+'</b><small>'+['生成部署清单和服务配置','分析日志与工作负载异常','YAML、Shell、Python 等','查看可用功能与权限'][i]+'</small></span></button>').join('')+'</div><div class="row foot muted">'+(grants.length?'已授权 '+grants.length+' 个范围':'需要访问真实环境？')+B(grants.length?'查看我的权限 ↗':'申请权限 ↗',grants.length?'go(3)':'applyForm()','','link')+'</div></div>'}
+function fill(i){draft+=(draft?'\n':'')+ideas[i];$('msg').value=draft;$('msg').focus()}
+function choose(){pop('选择工作环境','<div class=list>'+[gen,...new Set(grants.map(g=>g.c))].map(e=>B(esc(e)+(e===env?'　✓':''),"switchTo("+[gen,prod,test].indexOf(e)+")",e===gen?'star':'cluster',e===env?'selected':'')).join('')+(!grants.length?'<p class=note>当前可使用通用对话。申请授权后可连接真实环境。</p>':'')+B('申请权限','applyForm()','plus','link')+B('我的权限','go(3)','key')+'</div>')}
+function switchTo(i){let e=[gen,prod,test][i];if(e===env)return closePop();if(!cur)return fresh(e,draft);pop('新建会话 · '+e,'<p>原会话保持不变。可编辑下方需求，再带入新草稿。</p><textarea id=summary class=field>'+esc(cur.turns.at(-1).q)+'</textarea>'+B('带入草稿',"fresh('"+e+"',$('summary').value)",'','primary')+B('空白开始',"fresh('"+e+"')"))}
+const samples=[`apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: orders}
+  template:
+    metadata:
+      labels: {app: orders}
+    spec:
+      containers:
+        - name: orders
+          image: example.invalid/orders:v1
+          ports: [{containerPort: 8080}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders
+spec:
+  selector: {app: orders}
+  ports: [{port: 80, targetPort: 8080}]`, '',`#!/bin/sh
+# 用法: sh count-errors.sh app.log
+set -eu
+awk '/ERROR/ {n++} END {print n+0}' "$1"`]
+function send(){if(!draft.trim())return tip('请先输入内容');if(!cur){cur={env,title:draft.trim().slice(0,20),turns:[]};historyList.unshift(cur)}
+let q=draft.trim(),kind=/脚本|shell|日志统计/i.test(q)?2:/重启|故障|异常|排查/.test(q)?1:/部署|创建|yaml|nginx/i.test(q)?0:/申请|权限|能力|能做/.test(q)?3:4
+cur.turns.push({q,kind});draft='';render()}
+function example(k){return '<div class=card><div class=row><b>'+(k?'count-errors.sh':'orders.yaml')+'</b>'+gap+B('复制','copyCode('+k+')','','link')+B('下载','download('+k+')')+B('全屏','zoom('+k+')')+'</div><pre>'+esc(samples[k])+'</pre></div>'}
+async function copyCode(k){try{await navigator.clipboard.writeText(samples[k]);tip('已复制')}catch{zoom(k)}}
+function zoom(k){pop('代码预览','<pre>'+esc(samples[k])+'</pre>');$('modal').style.width='min(1100px,96vw)';$('modal').onclose=()=>{$('modal').style.width=''}}
+function download(k){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([samples[k]],{type:'text/plain'}));a.download=k?'count-errors.sh':'orders.yaml';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+function answer(k){
+if(k===4)return '这是离线交互原型，不会将输入发送给模型。请选择一个示例继续体验。<div class="row wrap">'+options.map((t,i)=>B(t,'fill('+i+')','','outline')).join('')+'</div>'
+let html=k===0?'以订单应用为例，两个副本通过 ClusterIP 服务在集群内提供访问。请替换示例镜像并核对容器端口。'+example(0)+'<small>配置草稿 · 尚未部署</small>':k===2?'以下 Shell 示例统计包含 ERROR 的日志行数。每行最多计一次，脚本尚未运行。'+example(2):k===3?'我可以帮你创建应用和服务、分析故障、编写脚本与配置，也可以解释巡检报告。<p>当前环境为 '+esc(env)+'。你有 '+grants.length+' 个已授权范围。</p>':env===gen?'通用对话无法读取实时状态。可以先检查上一次退出原因、退出码和内存限制。请粘贴脱敏后的事件或申请集群访问。':'<b>示例结论 · 上次退出原因为 OOMKilled</b><details open class=card><summary>已完成 3/3 项检查</summary>✓ 查看 Pod 状态<br>✓ 核对上次退出原因<br>✓ 检查内存限制</details><details><summary>查看证据 · 示例 Pod</summary><pre>lastState.terminated.reason: OOMKilled\nexitCode: 137\nlimits.memory: 512Mi</pre></details>建议对照近期内存曲线再判断是否需要调整限制，当前没有执行变更。'
+return html+(k===2?'':'<div class="row wrap">'+B('申请权限','applyForm()','key','outline')+B(grants.length?'选择环境':'我的申请',grants.length?'choose()':'tab=1;go(3)','','link')+'</div>')}
+function thread(){return '<div class="bar row"><b>'+esc(cur.title)+'</b>'+gap+tag(env)+B('新建','fresh(env)','plus')+'</div><div class=timeline id=flow><div class=inner>'+cur.turns.map(t=>'<div class=bubble>'+esc(t.q)+'</div><div class=row>'+logo+'<b>AegisOps</b><small>示例回复</small></div><div class=reply>'+answer(t.kind)+'</div>').join('')+'</div></div><div class="inner dock">'+composer()+'</div>'}
+function applyForm(){pop('申请资源访问权限',`<form id="form" onsubmit="submitReq(event)">
+<div class=note>申请人　demo-test1　·　仅模拟，不会提交到平台</div>
+<label>目标集群<input id=target list=targets placeholder="搜索、选择或输入集群名称" required></label><datalist id=targets><option value="华东生产集群"><option value="公共测试集群"></datalist>
+<div class=row>${B('华东生产集群',"$('target').value=prod",'','tag')}${B('公共测试集群',"$('target').value=test",'','tag')}</div>
+<label>Namespace<input id=ns placeholder="例如 orders" required pattern="[a-z0-9][a-z0-9-]*"></label>
+<label><input type=checkbox id=unknown onchange="unknownMode()"> 不确定应用所在集群或 Namespace</label>
+<div id=biz hidden><label>应用或业务系统<input id=service placeholder="例如订单中心"></label><label>环境<select id=area><option>生产</option><option>测试</option></select></label><input id=team placeholder="所属团队（选填）"></div>
+<label><b>希望使用的能力</b></label>
+<label><input type=checkbox checked id=read onchange="risk()"> 查看与诊断　<small>资源、日志、事件</small></label>
+<label><input type=checkbox id=operate onchange="if(!this.checked)$('exec').checked=false;risk()"> 创建与运维　<small>部署、修改、扩缩容</small></label>
+<label><input type=checkbox id=exec onchange="if(this.checked)$('operate').checked=true;risk()"> 容器内诊断　<small>同时获得变更能力</small></label>
+<div class=note id=risk></div>
+<label>申请期限<select id=days><option value=7>7 天</option><option value=1>1 天</option><option value=30>30 天</option></select></label>
+<label>用途<textarea class=field id=reason required placeholder="说明业务需要，请勿填写敏感内容"></textarea></label>
+<button class=primary>确认提交申请</button></form>`);risk()}
+function unknownMode(){let u=$('unknown').checked;$('biz').hidden=!u;$('target').required=$('ns').required=!u;$('service').required=u}
+function risk(){let a=['read','operate','exec'].map(x=>$(x).checked);$('risk').innerText=a.some(Boolean)?'实际权限　read'+(a[0]?'、logs':'')+(a[1]?'、operate':'')+(a[2]?'、exec':'')+'\n包含 Secret 诊断读取资格。Agent 每次读取具体内容仍须单独征得同意。':'请选择至少一项能力'}
+function submitReq(ev){ev.preventDefault();let caps=['read','operate','exec'].map((x,i)=>$(x).checked?['查看与诊断','创建与运维','容器内诊断'][i]:'').filter(Boolean).join('、');if(!caps||!$('reason').value.trim()){ $('risk').innerText='请选择能力并填写用途';$('risk').scrollIntoView();return }
+let c=$('target').value.trim(),u=$('unknown').checked,n=$('ns').value.trim();req.unshift({c,n,caps,days:$('days').value,why:$('reason').value,biz:u?[$('service').value,$('area').value,$('team').value].join(' '):'',status:u||![prod,test].includes(c)?'待定位':'待审批'});role(false);tip('申请已提交 · 可切换管理员视角')}
+function act(i,a){let r=req[i];if(a==='resolve'){if(!/^[a-z0-9][a-z0-9-]*$/.test($('resolved').value))return;r.c=$('resolvedC').value;r.n=$('resolved').value;r.status='待本人确认'}
+else if(a==='approve'){r.days=$('limit').value;grants.unshift({...r});r.status='已批准'}
+else{r.status=a;if(a==='已拒绝')r.note=$('note').value||'请核对申请范围'}go(page)}
+function review(i){let r=req[i],loc=r.status==='待定位';pop(loc?'确认目标资源':'审批访问申请',details(r)+(loc?'<select id=resolvedC><option>'+prod+'</option><option>'+test+'</option></select><input id=resolved value="orders">':'<label>批准期限<select id=limit>'+[1,7,30].filter(v=>v<=r.days).map(v=>'<option '+(v==r.days?'selected':'')+' value='+v+'>'+v+' 天</option>').join('')+'</select></label>')+B(loc?'发给申请人确认':'确认批准',"act("+i+",'"+(loc?'resolve':'approve')+"')",'','primary')+'<br><input id=note placeholder="拒绝原因">'+B('拒绝申请',"act("+i+",'已拒绝')"))}
+function details(r){return '<div class=note>'+[r.biz,r.c||'待定位',r.n||'待确认',r.caps,r.days+' 天',r.why,r.note].filter(Boolean).map(esc).join(' · ')+'<br>含 Secret 诊断读取资格，读取内容仍须单独同意。</div>'}
+function other(){let h='<div class=page><div class="row wrap"><h2>'+['','集群','智能巡检','我的权限','申请管理'][page]+'</h2>'+gap+(page===4?B('返回申请人','role(false)','','outline'):B('申请权限','applyForm()','plus','primary'))+'</div>'
+if(page===2)return h+'<div class=card>暂无可查看的巡检报告<p class=muted>巡检与报告资格独立授予，请联系管理员。资源申请不会自动开通报告权限。</p>'+B('返回 AI 助手','go(0)','chat','outline')+'</div></div>'
+if(page===3)h+='<div class="row wrap">'+B('已有权限','tab=0;render()','',!tab?'selected':'')+B('我的申请 · '+req.length,'tab=1;render()','',tab?'selected':'')+'</div>'
+if(page===1||page===3&&!tab)h+=grants.map((g,i)=>'<div class=card><div class=row>'+icon('cluster')+'<b>'+g.c+'</b>'+gap+tag('剩余 '+g.days+' 天')+'</div><p>'+esc(g.n)+'　·　'+g.caps+'</p>'+B('开始集群对话','fresh(grants['+i+'].c)','chat','outline')+'</div>').join('')||'<div class=card>暂无已授权集群<p>可以直接使用 AI 助手编写配置、分析日志或咨询技术问题。</p>'+B('开始通用对话','fresh()','star','outline')+'</div>'
+else {if(!admin)h+=B('切换管理员视角处理申请','role(true)','panel','link')
+h+=req.map((r,i)=>'<div class=card><div class=row><b>申请 #'+(req.length-i)+'　demo-test1</b>'+gap+tag(r.status)+'</div>'+details(r)+'<div class=row>'+(admin?(['待定位','待审批'].includes(r.status)?B('处理申请','review('+i+')','','primary'):''):((r.status==='待本人确认'?B('确认目标',"act("+i+",'待审批')",'','primary'):'')+(r.status.startsWith('待')?B('撤回申请',"act("+i+",'已撤回')"):r.status==='已批准'?B('开始集群对话','fresh(req['+i+'].c)','chat','primary'):B('重新申请','applyForm()'))))+'</div></div>').join('')||'<div class=card>暂无申请记录</div>'}
+return h+'</div>'}
+render()
+</script></body></html>

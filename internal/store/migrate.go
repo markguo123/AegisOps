@@ -14,7 +14,7 @@ import (
 
 // schemaVersion 是统一的逻辑 schema 版本。SQLite/MySQL 共用该版本号，
 // migrations 按版本逐个应用（P0.3/P1.12/P1.3）。只允许追加，禁止回跳。
-const schemaVersion = 22
+const schemaVersion = 23
 
 // migration 是一条单向升级步骤，通过 dialect 适配两个驱动。
 type migration struct {
@@ -79,6 +79,17 @@ var migrations = []migration{
 	{version: 20, name: "protect builtin administrator", up: migrateBuiltinAdministrator},
 	{version: 21, name: "scoped cluster administrator bindings", up: migrateClusterRoleBindings},
 	{version: 22, name: "limited cluster delegation", up: migrateClusterDelegations},
+	{version: 23, name: "session mode index", up: migrateSessionMode},
+}
+
+func migrateSessionMode(ctx context.Context, tx *sql.Tx, d dialect) error {
+	// Empty is deliberately retained for legacy records; missing bindings must
+	// not be promoted to general mode by a database default.
+	c := column{name: "mode", kind: colText, def: "''"}
+	if _, err := tx.ExecContext(ctx, d.addColumn("sessions", c)); err != nil && !d.isDuplicateColumnErr(err) {
+		return err
+	}
+	return nil
 }
 
 // turnWidenedColumnsV19 是 V19 把 turns 上承载 JSON 文本的两列放宽到长文本的目标定义。

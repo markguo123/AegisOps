@@ -21,7 +21,7 @@ const routes: RouteRecordRaw[] = [
         path: 'chat',
         name: 'chat',
         component: () => import('@/views/chat/ChatView.vue'),
-        meta: { title: '问诊' },
+        meta: { title: 'AI 助手' },
       },
       {
         path: 'cluster',
@@ -35,7 +35,7 @@ const routes: RouteRecordRaw[] = [
         path: 'report',
         name: 'report',
         component: () => import('@/views/report/ReportsView.vue'),
-        meta: { title: '智能体检中心' },
+        meta: { title: '智能巡检' },
       },
       {
         // 报告详情（P9）：同样不带 permission。可见性由后端按 owner/集群授权判定，
@@ -43,7 +43,7 @@ const routes: RouteRecordRaw[] = [
         path: 'report/:id',
         name: 'report-detail',
         component: () => import('@/views/report/ReportDetailView.vue'),
-        meta: { title: '体检报告' },
+        meta: { title: '巡检报告' },
       },
       {
         path: 'skill',

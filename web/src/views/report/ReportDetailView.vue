@@ -97,7 +97,7 @@ const diagnosisByIncident = computed(() => {
   return map
 })
 
-/** 一次体检里「谁被判成了根因」：故障链之外的独立异常也要能一眼认出。 */
+/** 一次巡检里「谁被判成了根因」：故障链之外的独立异常也要能一眼认出。 */
 const operationalIncidents = computed(() =>
   (insp.value?.incidents ?? []).filter((incident) => !findingsById.value.get(incident.root.id)?.suggestion),
 )
@@ -226,9 +226,9 @@ const SUMMARY_LABELS: Record<string, string> = {
 }
 
 const SCOPE_LABELS: Record<string, string> = {
-  cluster: '集群体检',
-  namespace: '业务体检 · 命名空间',
-  pod: '业务体检 · Pod',
+  cluster: '集群巡检',
+  namespace: '业务巡检 · 命名空间',
+  pod: '业务巡检 · Pod',
 }
 
 function metaOf(
@@ -366,14 +366,14 @@ const collectionErrors = computed(() => insp.value?.collectionErrors ?? [])
 
 const pageTitle = computed(() => {
   const scan = insp.value?.meta?.scanEndedAt || report.value?.createdAt || ''
-  const kind = report.value?.kind === 'latest-json' ? 'JSON 体检报告' : 'Markdown 体检报告'
+  const kind = report.value?.kind === 'latest-json' ? 'JSON 巡检报告' : 'Markdown 巡检报告'
   return scan ? `${kind} · ${formatTime(scan)}` : kind
 })
 
 const scopeLabel = computed(() => {
   const kind = report.value?.scopeKind ?? ''
   if (!kind) {
-    return '体检范围未记录'
+    return '巡检范围未记录'
   }
   const label = SCOPE_LABELS[kind] ?? kind
   const value = kind === 'cluster' ? '' : report.value?.scopeValue ?? ''
@@ -389,7 +389,7 @@ const clusterLabel = computed(() => {
   if (fromScan) {
     return fromScan
   }
-  // 页面体检不绑定已登记集群：没有集群身份就留空，编一个「平台集群」只会让人以为真有这么个集群。
+  // 页面巡检不绑定已登记集群：没有集群身份就留空，编一个「平台集群」只会让人以为真有这么个集群。
   return ''
 })
 
@@ -469,7 +469,7 @@ async function handleDownloadOriginal(): Promise<void> {
 /**
  * 按需导出一份 Markdown（P9.13）。
  *
- * 一次体检只归档发起时选中的那一种格式，另一种不落对象存储；这里要的是「我正在看这份
+ * 一次巡检只归档发起时选中的那一种格式，另一种不落对象存储；这里要的是「我正在看这份
  * 结论，顺手给我一份能贴进工单的正文」，由后端用同一份数据当场渲染，不产生第二份存档。
  */
 async function handleExportMarkdown(): Promise<void> {
@@ -738,7 +738,7 @@ defineExpose({
     <TechEmptyState
       v-else-if="notStructured"
       title="这份报告只归档了 Markdown 正文"
-      hint="发起体检时选择 Markdown 格式，就只归档这份可读正文，页面因此没有故障链与证据区块。需要页面上展开结论与证据，请在开始体检时选择 JSON 格式。"
+      hint="发起巡检时选择 Markdown 格式，就只归档这份可读正文，页面因此没有故障链与证据区块。需要页面上展开结论与证据，请在开始巡检时选择 JSON 格式。"
     >
       <el-button type="primary" :icon="Download" @click="handleDownloadOriginal">下载原文</el-button>
     </TechEmptyState>
@@ -1246,7 +1246,7 @@ defineExpose({
         <div class="block-head">
           <h3 class="block-title">处置建议 <span class="mono faint">{{ remediation.length }}</span></h3>
           <span class="block-hint faint">
-            体检只读：以下命令都需要你在具备相应 RBAC 的终端里自行执行，平台不会代跑
+            巡检只读：以下命令都需要你在具备相应 RBAC 的终端里自行执行，平台不会代跑
           </span>
         </div>
         <div class="card list-card remedy-card">
@@ -1341,7 +1341,7 @@ defineExpose({
             </ul>
           </div>
           <div v-if="!collectionErrors.length && !degradations.length && !collection" class="hint-inline faint">
-            这份报告没有质量账区块，无法判断采集与诊断是否完整；如需评估，请重新发起一次体检。
+            这份报告没有质量账区块，无法判断采集与诊断是否完整；如需评估，请重新发起一次巡检。
           </div>
         </div>
       </section>
@@ -1375,10 +1375,10 @@ defineExpose({
         </div>
       </section>
 
-      <!-- 9 体检过程：真实阶段状态与耗时，不编造百分比 -->
+      <!-- 9 巡检过程：真实阶段状态与耗时，不编造百分比 -->
       <section v-if="stages.length" class="block">
         <div class="block-head">
-          <h3 class="block-title">体检过程 <span class="mono faint">{{ insp?.meta?.duration || '—' }}</span></h3>
+          <h3 class="block-title">巡检过程 <span class="mono faint">{{ insp?.meta?.duration || '—' }}</span></h3>
           <span class="block-hint faint">只有真实阶段状态与耗时；未执行的阶段会写明原因</span>
         </div>
         <div class="card list-card stage-card">

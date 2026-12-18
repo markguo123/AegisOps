@@ -113,7 +113,7 @@ async function save() {
 async function forget(id?: string) {
   if (!id || busy.value) return
   try {
-    await ElMessageBox.confirm('遗忘后，后续问诊将不再召回这条经验。', '遗忘诊断记忆')
+    await ElMessageBox.confirm('遗忘后，后续AI 助手将不再召回这条经验。', '遗忘诊断记忆')
   } catch {
     return
   }

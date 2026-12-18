@@ -677,7 +677,7 @@ onMounted(loadGroup)
                   <el-select v-if="activeGroup === 'model' && ['default_chat_model', 'scan_model'].includes(item.key)"
                     :model-value="draftAsString(item.key)" :disabled="!canWrite" @visible-change="refreshModels"
                     @update:model-value="(value: string) => setDraft(item.key, value)">
-                    <el-option value="" :label="item.key === 'scan_model' ? '仅规则体检' : '自动选择'" />
+                    <el-option value="" :label="item.key === 'scan_model' ? '仅规则巡检' : '自动选择'" />
                     <el-option v-for="model in modelChoices" :key="model.id" :label="model.name" :value="model.id" />
                   </el-select>
 

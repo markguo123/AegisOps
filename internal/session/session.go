@@ -61,6 +61,7 @@ type BranchOrigin struct {
 
 // Session 是一个对话会话。
 type Session struct {
+	Mode                Mode          `json:"mode,omitempty"`
 	ToolContractVersion string        `json:"toolContractVersion,omitempty"`
 	Branch              *BranchOrigin `json:"branch,omitempty"`
 	ApprovalContext     string        `json:"approvalContext,omitempty"`

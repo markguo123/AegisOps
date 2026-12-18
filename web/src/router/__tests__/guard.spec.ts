@@ -23,7 +23,7 @@ describe('路由守卫（P2.2 未登录不可访问业务页）', () => {
     expect(decodeURIComponent(path)).toContain('/app/audit')
   })
 
-  it('独立审批中心已取消：/app/approval 不再注册，回落问诊页', async () => {
+  it('独立审批中心已取消：/app/approval 不再注册，回落AI 助手页', async () => {
     localStorage.setItem(TOKEN_KEY, 'tok-1')
     localStorage.setItem(USER_KEY, JSON.stringify({ userId: 'u1', username: 'admin', role: 'admin' }))
     setActivePinia(createPinia())
@@ -31,7 +31,7 @@ describe('路由守卫（P2.2 未登录不可访问业务页）', () => {
     expect(await goto('/app/approval')).toBe('/app/chat')
   })
 
-  it('已登录访问 /login 回到问诊页，业务页保持可达', async () => {
+  it('已登录访问 /login 回到AI 助手页，业务页保持可达', async () => {
     localStorage.setItem(TOKEN_KEY, 'tok-1')
     localStorage.setItem(USER_KEY, JSON.stringify({ userId: 'u1', username: 'admin', role: 'admin' }))
     setActivePinia(createPinia())

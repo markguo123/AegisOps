@@ -1,9 +1,16 @@
 # AegisOps 文档中心
 
+## V4.1.0 设计与实施
+
+[体验离线交互原型](assets/V4.1.0.html) · [首页截图](assets/images/v410-home.png)
+
+- [产品、UI/UX 与权限申请统一主方案](architecture/V4.1.0云原生AI助手与自助权限申请体系.md) · [开发计划与验收](project/V4.1.0开发计划与进度.md)
+- 新名称与旧版界面对应关系见主方案第 1.2 节。设计中的通用对话和自助申请尚未上线。
+
 ## 了解产品
 
 - [V4 产品总览](product/V4产品总览.md)
-- [巡检与问诊术语](product/巡检与问诊术语.md)
+- [产品术语与概念](product/产品术语与概念.md)
 
 ## 安装与验收
 
@@ -12,22 +19,22 @@
 ## 开始使用
 
 - [首次巡检与阅读报告](guides/首次巡检与阅读报告.md)
-- [发起问诊与处理审批](guides/发起问诊与处理审批.md)
+- [使用 AI 助手与处理审批](guides/使用AI助手与处理审批.md)
 
 ## V4 全局设计
 
 - [项目总架构](architecture/整体架构.md) · 入口、分层、部署与两条主链路
 - [部署与数据架构](architecture/部署与数据架构.md) · 部署单元、持久化与故障影响
-- [巡检与问诊双引擎](architecture/巡检与问诊双引擎.md) · 两条产品主链路的职责与实现入口
+- [巡检与 AI 助手双引擎](architecture/巡检与AI助手双引擎.md) · 两条产品主链路的职责与实现入口
 - [安全架构](architecture/安全架构.md) · 平台、集群、模型与输出的信任边界
 - [信任边界与执行链路](architecture/信任边界与执行链路.md) · 身份、授权、审批、执行、Secret 与出口的连贯链路
 - [Secret 诊断与明文展示](architecture/Secret诊断与明文展示.md) · 敏感数据读取及流转
 
 文档迁移见 [V4 重构计划](project/V4文档重构计划.md)；写法与验收见 [文档写作规范](project/文档写作规范.md)。
 
-待实施设计提案：[V4 Agent 通用能力优化方案](project/V4Agent通用能力优化方案.md)（回合交付契约、exec 三层、能力边界与数据销毁授权、Skills 与验证、证据完整性、四态语义）。落地前现行页口径不变。
+Agent 技术专题见[V4 Agent 通用能力优化方案](project/V4Agent通用能力优化方案.md)（回合交付契约、exec 三层、能力边界与数据销毁授权、Skills 与验证、证据完整性、四态语义）。实施范围以对应代码和验收记录为准。
 
-AegisOps 是面向 Kubernetes 的智能巡检、故障诊断与自然语言运维 Agent 项目。本文档中心按「面向谁、解决什么」组织文档，正文一律 Markdown，可执行产物与静态素材统一放 `assets/`。
+AegisOps 是云原生 AI 助手与智能运维平台。本文档中心按「面向谁、解决什么」组织文档，正文一律 Markdown，可执行产物与静态素材统一放 `assets/`。
 
 ## 目录导航
 
@@ -36,7 +43,7 @@ AegisOps 是面向 Kubernetes 的智能巡检、故障诊断与自然语言运�
 | [product/](product/V4产品总览.md) | V4 产品能力与术语 |
 | [architecture/](architecture/整体架构.md) | 系统架构与领域设计 |
 | [operations/](operations/安装与部署.md) | 部署、升级、恢复与排障 |
-| [guides/](guides/首次巡检与阅读报告.md) | 巡检、问诊与审批操作 |
+| [guides/](guides/首次巡检与阅读报告.md) | 巡检、AI 助手与审批操作 |
 | [reference/](reference/V4配置入口.md) | 配置、数据模型、平台 API 与 Chat 事件 |
 | [project/](project/V4文档重构计划.md) | 迁移计划与专题处置记录 |
 | [archive/](archive/README.md) | 历史原稿与替代入口 |
