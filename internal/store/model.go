@@ -25,6 +25,8 @@ const (
 
 // User 是产品内用户（D-05：仅作用于 Web/API，不进入 CLI）。
 type User struct {
+	DisplayRole    string    `json:"displayRole,omitempty"`
+	IsBuiltin      bool      `json:"isBuiltin"`
 	ID             string    `json:"id"`
 	Username       string    `json:"username"`
 	DisplayName    string    `json:"displayName,omitempty"`

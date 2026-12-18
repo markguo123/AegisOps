@@ -228,6 +228,16 @@ func (s *Service) Bootstrap(ctx context.Context, adminPassword string) error {
 // 首启判定以 users 表为准（P6.1 / U-09）：库里已有用户就不再要求
 // AEGISOPS_ADMIN_PASSWORD，已有库重启无需口令；只有空库首次引导才要求口令，
 // 缺口令时启动失败（不允许悄悄建一个空口令管理员）。
+func (s *Service) ProtectLegacyAdministrator(ctx context.Context, id string) error {
+	users, ok := s.users.(interface {
+		ProtectLegacyAdministrator(context.Context, string) error
+	})
+	if !ok {
+		return errors.New("store does not support builtin administrator recovery")
+	}
+	return users.ProtectLegacyAdministrator(ctx, id)
+}
+
 func (s *Service) BootstrapWithName(ctx context.Context, adminUsername, adminPassword string) error {
 	if strings.TrimSpace(adminUsername) == "" {
 		adminUsername = DefaultAdminUsername
@@ -284,6 +294,7 @@ func (s *Service) BootstrapWithName(ctx context.Context, adminUsername, adminPas
 		DisplayName:  "Administrator",
 		PasswordHash: adminHash,
 		RoleID:       roleIDs[RoleAdmin],
+		IsBuiltin:    true,
 		Status:       "active",
 		CreatedAt:    now,
 		UpdatedAt:    now,

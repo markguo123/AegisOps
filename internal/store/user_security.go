@@ -9,6 +9,7 @@ import (
 )
 
 var ErrProtectedUser = errors.New("store: at least one active local administrator is required")
+var ErrBuiltinUser = fmt.Errorf("store: builtin administrator is protected: %w", ErrProtectedUser)
 var ErrConcurrentUpdate = errors.New("store: user security state changed; reload and retry")
 
 // updateUser atomically changes security state and its revocation version.
@@ -24,7 +25,9 @@ func (st *userStore) updateUser(ctx context.Context, u *User) error {
 	defer tx.Rollback()
 	var password, roleID, status string
 	var version int64
-	err = tx.QueryRowContext(ctx, `SELECT password_hash, role_id, status, session_version FROM users WHERE id=?`, u.ID).Scan(&password, &roleID, &status, &version)
+	var builtin bool
+	var username string
+	err = tx.QueryRowContext(ctx, `SELECT password_hash, role_id, status, session_version, (builtin_slot IS NOT NULL), username FROM users WHERE id=?`, u.ID).Scan(&password, &roleID, &status, &version, &builtin, &username)
 	if err != nil {
 		return mapErr(err, "get security state")
 	}
@@ -41,6 +44,9 @@ func (st *userStore) updateUser(ctx context.Context, u *User) error {
 		if err := tx.QueryRowContext(ctx, `SELECT name FROM roles WHERE id=?`, u.RoleID).Scan(&newRole); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+	}
+	if builtin && (newRole != "admin" || u.Status != "active" || u.PasswordHash == "" || u.Username != username) {
+		return ErrBuiltinUser
 	}
 	if oldRole == "admin" && status == "active" && password != "" && (newRole != "admin" || u.Status != "active" || u.PasswordHash == "") {
 		var remaining int
@@ -62,6 +68,19 @@ func (st *userStore) updateUser(ctx context.Context, u *User) error {
 	if err := ensureAffected(res, "update user"); err != nil {
 		return err
 	}
+	if u.Status != "active" || oldRole != newRole {
+		if err := revokeDelegations(ctx, tx, "issued_by=? OR user_id=?", u.ID, u.ID); err != nil {
+			return err
+		}
+	}
+	if u.Status == "deleted" || oldRole != newRole {
+		if _, err := tx.ExecContext(ctx, "UPDATE users SET binding_revision=binding_revision+1 WHERE id=?", u.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM cluster_role_bindings WHERE user_id=?", u.ID); err != nil {
+			return err
+		}
+	}
 	if u.Status == "deleted" {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM authz_grants WHERE principal_type='user' AND principal_id=?", u.ID); err != nil {
 			return err
@@ -72,4 +91,36 @@ func (st *userStore) updateUser(ctx context.Context, u *User) error {
 	}
 	u.SessionVersion = version
 	return nil
+}
+
+// ProtectLegacyAdministrator records the operator-verified immutable ID.
+func (st *userStore) ProtectLegacyAdministrator(ctx context.Context, id string) error {
+	st.s.userSecurity.Lock()
+	defer st.s.userSecurity.Unlock()
+	tx, err := st.s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var protected string
+	err = tx.QueryRowContext(ctx, "SELECT id FROM users WHERE builtin_slot=1").Scan(&protected)
+	if err == nil {
+		if protected != id {
+			return ErrBuiltinUser
+		}
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE users SET builtin_slot=1 WHERE id=? AND status='active' AND password_hash<>''
+ AND role_id IN (SELECT id FROM roles WHERE name='admin')
+ AND NOT EXISTS (SELECT 1 FROM user_identities WHERE user_id=?)`, id, id)
+	if err != nil {
+		return err
+	}
+	if err = ensureAffected(res, "protect verified local administrator"); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

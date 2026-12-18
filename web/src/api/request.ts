@@ -233,6 +233,10 @@ export function apiPostFormData<T>(path: string, formData: FormData): Promise<Ap
   return request<T>(path, { method: 'POST', formData })
 }
 
+export function apiPut<T>(path: string, body?: unknown): Promise<ApiResponse<T>> {
+  return request<T>(path, { method: 'PUT', body })
+}
+
 export function apiPatch<T>(path: string, body?: unknown): Promise<ApiResponse<T>> {
   return request<T>(path, { method: 'PATCH', body })
 }

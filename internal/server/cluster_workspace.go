@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"time"
@@ -42,6 +43,7 @@ type clusterWorkspaceItem struct {
 	// Access 是当前用户在该集群的有效授权范围（只读展示，不参与执行判定）。
 	Access []authz.AccessRule `json:"access"`
 	// 操作可见性由权限位过滤；后端每个请求仍逐次核权。
+	CanDelegate    bool `json:"canDelegate"`
 	CanManage      bool `json:"canManage"`
 	CanChat        bool `json:"canChat"`
 	CanScan        bool `json:"canScan"`
@@ -108,6 +110,12 @@ func (s *Server) handleClusterWorkspace(w http.ResponseWriter, r *http.Request) 
 			CanScan:          canScan,
 			CanViewReports:   true,
 			Access:           []authz.AccessRule{},
+		}
+		if svc, ok := s.authzSvc.(interface {
+			DelegationBinding(context.Context, string, string) (store.ClusterRoleBinding, error)
+		}); ok {
+			_, err := svc.DelegationBinding(r.Context(), u.ID, a.ID)
+			item.CanDelegate = err == nil
 		}
 		if a.Access != nil {
 			item.Access = a.Access.Rules

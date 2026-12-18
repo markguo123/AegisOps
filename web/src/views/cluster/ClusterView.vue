@@ -32,6 +32,7 @@ import type {
   ClusterWorkspace,
   ClusterWorkspaceItem,
 } from '@/api/types'
+import ClusterDelegationPanel from './ClusterDelegationPanel.vue'
 import { useAuthStore } from '@/stores/auth'
 import { hasPermission, PERM, permissionsOf } from '@/utils/permission'
 
@@ -613,6 +614,7 @@ onMounted(loadWorkspace)
         <div class="row drawer-actions">
           <el-button :disabled="!detailItem.canChat" @click="goChat(detailItem)">新建问诊会话</el-button>
           <el-button :disabled="!detailItem.canScan" @click="goScan(detailItem)">发起体检</el-button>
+          <ClusterDelegationPanel v-if="detailItem.canDelegate" :key="detailItem.cluster.id" :cluster-id="detailItem.cluster.id" :cluster-name="detailItem.cluster.name" />
           <el-button :disabled="!detailItem.canViewReports" @click="goReports(detailItem)">查看报告</el-button>
         </div>
         <div v-if="canManage" class="row drawer-actions manage">

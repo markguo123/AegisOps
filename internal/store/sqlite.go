@@ -44,10 +44,15 @@ func (st *userStore) Create(ctx context.Context, u *User) error {
 	if u.UpdatedAt.IsZero() {
 		u.UpdatedAt = now
 	}
+	var builtinSlot *int
+	if u.IsBuiltin {
+		slot := 1
+		builtinSlot = &slot
+	}
 	_, err := st.s.db.ExecContext(ctx, `
-		INSERT INTO users (id, username, display_name, password_hash, role_id, status, email, session_version, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		u.ID, u.Username, u.DisplayName, u.PasswordHash, u.RoleID, u.Status, u.Email, u.SessionVersion, u.CreatedAt, u.UpdatedAt)
+		INSERT INTO users (id, username, display_name, password_hash, role_id, status, email, session_version, created_at, updated_at, builtin_slot)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		u.ID, u.Username, u.DisplayName, u.PasswordHash, u.RoleID, u.Status, u.Email, u.SessionVersion, u.CreatedAt, u.UpdatedAt, builtinSlot)
 	return mapErr(err, "create user")
 }
 
@@ -55,10 +60,10 @@ func (st *userStore) Get(ctx context.Context, id string) (*User, error) {
 	u := &User{}
 	var issuer sql.NullString
 	err := st.s.db.QueryRowContext(ctx, `
-		SELECT u.id, u.username, u.display_name, u.password_hash, u.role_id, u.status, u.email, u.session_version, u.created_at, u.updated_at,
+		SELECT u.id, u.username, u.display_name, u.password_hash, u.role_id, u.status, u.email, u.session_version, u.created_at, u.updated_at, (u.builtin_slot IS NOT NULL),
 		       (SELECT MIN(i.issuer) FROM user_identities i WHERE i.user_id = u.id)
 		FROM users u WHERE u.id = ?`, id).
-		Scan(&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &u.RoleID, &u.Status, &u.Email, &u.SessionVersion, &u.CreatedAt, &u.UpdatedAt, &issuer)
+		Scan(&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &u.RoleID, &u.Status, &u.Email, &u.SessionVersion, &u.CreatedAt, &u.UpdatedAt, &u.IsBuiltin, &issuer)
 	if err != nil {
 		return nil, mapErr(err, "get user")
 	}
@@ -85,9 +90,9 @@ func userSourceFrom(issuer sql.NullString, passwordHash string) string {
 func (st *userStore) GetByUsername(ctx context.Context, username string) (*User, error) {
 	u := &User{}
 	err := st.s.db.QueryRowContext(ctx, `
-		SELECT id, username, display_name, password_hash, role_id, status, email, session_version, created_at, updated_at
+		SELECT id, username, display_name, password_hash, role_id, status, email, session_version, created_at, updated_at, (builtin_slot IS NOT NULL)
 		FROM users WHERE username = ?`, username).
-		Scan(&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &u.RoleID, &u.Status, &u.Email, &u.SessionVersion, &u.CreatedAt, &u.UpdatedAt)
+		Scan(&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &u.RoleID, &u.Status, &u.Email, &u.SessionVersion, &u.CreatedAt, &u.UpdatedAt, &u.IsBuiltin)
 	if err != nil {
 		return nil, mapErr(err, "get user by username")
 	}
@@ -99,10 +104,26 @@ func (st *userStore) Update(ctx context.Context, u *User) error {
 }
 
 func (st *userStore) List(ctx context.Context) ([]*User, error) {
-	rows, err := st.s.db.QueryContext(ctx, `
-		SELECT u.id, u.username, u.display_name, u.password_hash, u.role_id, u.status, u.email, u.session_version, u.created_at, u.updated_at,
-		       (SELECT MIN(i.issuer) FROM user_identities i WHERE i.user_id = u.id)
-		FROM users u ORDER BY u.created_at`)
+	return st.list(ctx, "ORDER BY u.created_at", nil)
+}
+
+func (st *userStore) list(ctx context.Context, suffix string, args []any) ([]*User, error) {
+	return queryUsers(ctx, st.s.db, suffix, args)
+}
+
+func queryUsers(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, suffix string, args []any) ([]*User, error) {
+	return queryUsersWithRole(ctx, db, "''", suffix, args)
+}
+
+func queryUsersWithRole(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, role, suffix string, args []any) ([]*User, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT u.id, u.username, u.display_name, u.password_hash, u.role_id, u.status, u.email, u.session_version, u.created_at, u.updated_at, (u.builtin_slot IS NOT NULL),
+		       (SELECT MIN(i.issuer) FROM user_identities i WHERE i.user_id = u.id), `+role+`
+		FROM users u `+suffix, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
 	}
@@ -111,7 +132,7 @@ func (st *userStore) List(ctx context.Context) ([]*User, error) {
 	for rows.Next() {
 		u := &User{}
 		var issuer sql.NullString
-		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &u.RoleID, &u.Status, &u.Email, &u.SessionVersion, &u.CreatedAt, &u.UpdatedAt, &issuer); err != nil {
+		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &u.RoleID, &u.Status, &u.Email, &u.SessionVersion, &u.CreatedAt, &u.UpdatedAt, &u.IsBuiltin, &issuer, &u.DisplayRole); err != nil {
 			return nil, fmt.Errorf("scan user: %w", err)
 		}
 		u.Source = userSourceFrom(issuer, u.PasswordHash)
@@ -121,7 +142,7 @@ func (st *userStore) List(ctx context.Context) ([]*User, error) {
 }
 
 func (st *userStore) Delete(ctx context.Context, id string) error {
-	res, err := st.s.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
+	res, err := st.s.db.ExecContext(ctx, `DELETE FROM users WHERE id = ? AND builtin_slot IS NULL`, id)
 	if err != nil {
 		return fmt.Errorf("delete user: %w", err)
 	}
@@ -1172,11 +1193,31 @@ func (st *clusterStore) List(ctx context.Context) ([]*Cluster, error) {
 }
 
 func (st *clusterStore) Delete(ctx context.Context, id string) error {
-	res, err := st.s.db.ExecContext(ctx, `DELETE FROM clusters WHERE id = ?`, id)
+	st.s.userSecurity.Lock()
+	defer st.s.userSecurity.Unlock()
+	tx, err := st.s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `UPDATE users SET binding_revision=binding_revision+1
+  WHERE id IN (SELECT user_id FROM cluster_role_bindings WHERE cluster_id=?)`, id); err != nil {
+		return err
+	}
+	if err = revokeDelegations(ctx, tx, "cluster_id=?", id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM cluster_role_bindings WHERE cluster_id=?`, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM clusters WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete cluster: %w", err)
 	}
-	return ensureAffected(res, "delete cluster")
+	if err = ensureAffected(res, "delete cluster"); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ---- Credentials ----

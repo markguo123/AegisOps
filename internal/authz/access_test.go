@@ -2,6 +2,7 @@ package authz
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -167,4 +168,158 @@ func TestResourceGrantValidationAndLiveRevocation(t *testing.T) {
 	if err := s.Authorize(ctx, uid, target); err == nil {
 		t.Fatal("disabled user accepted")
 	}
+}
+
+func TestClusterAdministratorBindingIsolation(t *testing.T) {
+	ctx := context.Background()
+	svc, st, userID := newTestService(t)
+	admin, err := st.Users().GetByUsername(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cluster := range []string{"prod-a", "prod-b", "stage"} {
+		if err := st.Clusters().Create(ctx, &store.Cluster{ID: cluster, Name: cluster}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revision := int64(0)
+	change := ClusterRoleBindingChange{ExpectedRevision: &revision, Reason: "test scope", Upsert: []store.ClusterRoleBinding{{ClusterID: "prod-a"}, {ClusterID: "prod-b"}}}
+	if err := svc.ChangeClusterRoleBindings(ctx, userID, admin.ID, change); err != nil {
+		t.Fatal(err)
+	}
+	check := func(cluster string, scoped bool, namespace, action string, want bool) {
+		t.Helper()
+		err := svc.Authorize(ctx, userID, Target{ClusterID: cluster, Namespace: namespace, ClusterScoped: scoped, Actions: []string{action}})
+		if (err == nil) != want {
+			t.Fatalf("%s/%s %s: %v", cluster, namespace, action, err)
+		}
+	}
+	check("prod-a", true, "", ActionOperate, true)
+	check("prod-a", false, "future-namespace", ActionExec, true)
+	check("prod-a", false, "future-namespace", ActionDestroy, false)
+	check("prod-b", false, "orders", ActionRead, true)
+	check("stage", true, "", ActionRead, false)
+	searchable := st.Users().(interface {
+		SearchUsers(context.Context, store.UserSearch) (store.UserPage, error)
+	})
+	page, err := searchable.SearchUsers(ctx, store.UserSearch{Terms: []string{"集群管"}, Roles: []string{"cluster_admin"}, Page: 1, PageSize: 20})
+	if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != userID || page.Items[0].DisplayRole != "cluster_admin" {
+		t.Fatalf("search cluster administrators: %+v %v", page, err)
+	}
+
+	if err := svc.ChangeClusterRoleBindings(ctx, userID, admin.ID, change); !errors.Is(err, store.ErrConcurrentUpdate) {
+		t.Fatalf("stale update: %v", err)
+	}
+	bindings, err := svc.ClusterRoleBindings(ctx, userID)
+	if err != nil || len(bindings.Items) != 2 {
+		t.Fatalf("bindings=%+v err=%v", bindings, err)
+	}
+	if err := svc.ChangeClusterRoleBindings(ctx, userID, admin.ID, ClusterRoleBindingChange{
+		ExpectedRevision: &bindings.Revision, Reason: "remove prod-a", RemoveIDs: []string{bindings.Items[0].ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("prod-a", false, "future-namespace", ActionRead, false)
+	check("prod-b", false, "orders", ActionRead, true)
+}
+
+func TestLimitedDelegationCascadesWithoutTouchingDirectGrant(t *testing.T) {
+	ctx := context.Background()
+	svc, st, actor := newTestService(t)
+	owner, err := st.Users().GetByUsername(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := st.Users().Get(ctx, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipient := &store.User{ID: "recipient", Username: "recipient", RoleID: issuer.RoleID, Status: "active"}
+	if err = st.Users().Create(ctx, recipient); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"prod", "stage"} {
+		if err = st.Clusters().Create(ctx, &store.Cluster{ID: id, Name: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	policy := &store.DelegationPolicy{Namespaces: []string{"orders", "audit"}, Actions: []string{ActionRead, ActionLogs}, MaxDays: 7}
+	revision := int64(0)
+	bind := func(p *store.DelegationPolicy) {
+		t.Helper()
+		if err := svc.ChangeClusterRoleBindings(ctx, actor, owner.ID, ClusterRoleBindingChange{ExpectedRevision: &revision, Reason: "test", Upsert: []store.ClusterRoleBinding{{ClusterID: "prod", Delegation: p}}}); err != nil {
+			t.Fatal(err)
+		}
+		revision++
+	}
+	bind(policy)
+	input := DelegateRequest{Username: "recipient", Namespaces: []string{"orders"}, Actions: []string{ActionRead}, ExpiresAt: time.Now().Add(time.Hour), Reason: "investigation"}
+	reject := func(cluster string, req DelegateRequest) {
+		t.Helper()
+		if _, err := svc.Delegate(ctx, actor, cluster, req); !errors.Is(err, store.ErrDelegationDenied) && !errors.Is(err, ErrInvalid) {
+			t.Fatalf("unexpected result: %v", err)
+		}
+	}
+	reject("stage", input)
+	invalid := input
+	invalid.Namespaces = []string{"*"}
+	reject("prod", invalid)
+	invalid = input
+	invalid.Actions = []string{ActionRead, ActionOperate}
+	reject("prod", invalid)
+	invalid = input
+	invalid.ExpiresAt = time.Now().AddDate(0, 0, 8)
+	reject("prod", invalid)
+	invalid = input
+	invalid.Username = issuer.Username
+	reject("prod", invalid)
+	g, err := svc.Delegate(ctx, actor, "prod", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Delegate(ctx, recipient.ID, "prod", input); !errors.Is(err, store.ErrDelegationDenied) {
+		t.Fatalf("recipient could redelegate: %v", err)
+	}
+	if _, err := svc.CreateResourceGrant(ctx, ResourceGrantRequest{UserID: recipient.ID, ClusterID: "prod", ScopeType: ScopeNamespace, Namespaces: []string{"audit"}, Actions: []string{ActionRead}}, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	check := func(ns string, want bool) {
+		t.Helper()
+		err := svc.Authorize(ctx, recipient.ID, Target{ClusterID: "prod", Namespace: ns, Actions: []string{ActionRead}})
+		if (err == nil) != want {
+			t.Fatalf("%s: %v", ns, err)
+		}
+	}
+	check("orders", true)
+	check("audit", true)
+	if effective, err := st.ClusterDelegations().Effective(ctx, recipient.ID, "prod", g.ExpiresAt); err != nil || len(effective) != 0 {
+		t.Fatalf("delegation must expire at its deadline: %+v %v", effective, err)
+	}
+
+	if err := svc.RevokeDelegatedGrant(ctx, actor, "prod", g.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("orders", false)
+	if _, err = svc.Delegate(ctx, actor, "prod", input); err != nil {
+		t.Fatal(err)
+	}
+	bind(nil)
+	check("orders", false)
+	check("audit", true)
+	bind(policy)
+	check("orders", false)
+	if _, err = svc.Delegate(ctx, actor, "prod", input); err != nil {
+		t.Fatal(err)
+	}
+	issuer.Status = "disabled"
+	if err = st.Users().Update(ctx, issuer); err != nil {
+		t.Fatal(err)
+	}
+	check("orders", false)
+	issuer.Status = "active"
+	if err = st.Users().Update(ctx, issuer); err != nil {
+		t.Fatal(err)
+	}
+	check("orders", false)
+	check("audit", true)
 }
