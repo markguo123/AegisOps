@@ -108,6 +108,11 @@ function installFetch(): void {
       if (url.includes('/users/') && url.endsWith('/tokens')) {
         return envelopeResponse(200, tokens)
       }
+      if (url.includes('/users?')) {
+        return envelopeResponse(200, { items: users, total: users.length, page: 1, pageSize: 20 })
+      }
+      if (url.endsWith('/clusters')) return envelopeResponse(200, [{ id: 'prod-a', name: '生产 A' }])
+      if (url.endsWith('/users/u-alice/cluster-bindings')) return envelopeResponse(200, { items: [], revision: 0 })
       if (url.endsWith('/users')) {
         return envelopeResponse(200, users)
       }
@@ -173,14 +178,23 @@ describe('UsersView 用户与权限（P3.12）', () => {
 
       const roleButton = wrapper.findAll('.rail-item')[1]!
       await roleButton.trigger('click')
-      await vi.waitFor(() => expect(wrapper.findAll('.role-card')).toHaveLength(2))
+      await vi.waitFor(() => expect(wrapper.findAll('.role-card')).toHaveLength(3))
 
       expect(wrapper.text()).toContain('角色与权限矩阵')
-      expect(wrapper.text()).toContain('全量权限 *')
-      expect(wrapper.text()).toContain('无显式权限')
+      expect(wrapper.text()).toContain('平台功能全量权限 *')
+      const clusterRole = wrapper.findAll('.role-card')[1]!
+      expect(clusterRole.text()).toContain('集群管理员')
+      expect(clusterRole.text()).toContain('cluster_admin')
+      await clusterRole.find('button').trigger('click')
+      const user = wrapper.findAll('.list-item').find((item) => item.text().includes('alice'))!
+      await user.findAll('button').find((button) => button.text() === '管理集群')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.findAllComponents({ name: 'ElDialog' }).some(
+        (dialog) => dialog.props('title') === '集群管理员绑定' && dialog.props('modelValue') === true,
+      )).toBe(true)
     })
 
-    it('创建用户下拉固定包含 user/operator/admin，默认 user', async () => {
+    it('创建用户的全局角色值为 user 或 admin，默认 user', async () => {
       const wrapper = mount(UsersView)
       await flushPromises()
       await vi.waitFor(() => expect(wrapper.findAll('.rail-item')).toHaveLength(4))
