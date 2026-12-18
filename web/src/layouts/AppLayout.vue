@@ -84,7 +84,7 @@ const displayName = computed(() => auth.loginName || '未登录')
 const displayRole = computed(() => auth.user?.role ?? 'user')
 const userInitial = computed(() => displayName.value.charAt(0).toUpperCase() || 'K')
 
-const PLATFORM_VERSION = 'v4.0.0'
+const PLATFORM_VERSION = 'v4.0.8'
 
 // P7.1：主题切换（light | dark | system），默认深色，选择持久化到 localStorage。
 const { mode: themeMode, setThemeMode } = useTheme()
