@@ -498,6 +498,14 @@ const grantForm = reactive({
   expiresAt: '',
 })
 const savingGrant = ref(false)
+const grantNamespaces = computed({
+  get: () => splitNamespaces(grantForm.namespacesText),
+  set: (values: string[]) => { grantForm.namespacesText = values.join(', ') },
+})
+function changeGrantCluster() {
+  grantNamespaces.value = []
+}
+
 
 function resetGrantForm(): void {
   grantForm.visible = false
@@ -928,9 +936,14 @@ async function handleRevokeGrant(target: AuthzGrant): Promise<void> {
     >
       <el-form label-position="top" @submit.prevent="submitGrant">
         <el-form-item label="用户"><el-select v-model="grantForm.principalId" filterable :disabled="grantForm.mode==='edit'"><el-option v-for="u in users.filter(u=>u.status==='active' && roleName(u.roleId)!=='admin')" :key="u.id" :value="u.id" :label="userLabel(u)"/></el-select></el-form-item>
-        <el-form-item label="集群"><el-select v-model="grantForm.clusterId" :disabled="grantForm.mode==='edit'"><el-option v-for="c in registered" :key="c.id" :value="c.id" :label="c.name"/></el-select></el-form-item>
+        <el-form-item label="集群"><el-select v-model="grantForm.clusterId" @change="changeGrantCluster" :disabled="grantForm.mode==='edit'"><el-option v-for="c in registered" :key="c.id" :value="c.id" :label="c.name"/></el-select></el-form-item>
         <el-form-item label="资源范围"><el-select v-model="grantForm.scopeType" @change="grantForm.permissions=['read']"><el-option label="命名空间内的资源" value="namespace"/><el-option label="集群级对象（不含命名空间内的资源）" value="cluster"/></el-select></el-form-item>
-        <el-form-item v-if="grantForm.scopeType==='namespace'" label="命名空间"><el-input v-model="grantForm.namespacesText" placeholder="多个名称用逗号分隔；* 包含现在和未来全部命名空间" /></el-form-item>
+        <el-form-item v-if="grantForm.scopeType==='namespace'" label="命名空间"><el-select v-model="grantNamespaces" multiple filterable allow-create default-first-option
+          :disabled="!grantForm.clusterId" placeholder="选择或输入命名空间"
+          @visible-change="(open: boolean) => open && loadNamespaces(grantForm.clusterId)">
+          <el-option label="全部命名空间（包含未来新增）" value="*" />
+          <el-option v-for="ns in namespaceOptions(grantForm.clusterId)" :key="ns" :value="ns" :label="ns" />
+        </el-select></el-form-item>
         <el-form-item label="常用授权"><el-button v-for="(label,n) in ['只读诊断','普通变更','允许删除']" :key="label" @click="grantForm.permissions=['read',...(grantForm.scopeType==='namespace'?['logs']:[]),...(['operate','destroy'].slice(0,n))]">{{label}}</el-button></el-form-item>
         <p v-if="grantForm.scopeType === 'namespace'" class="form-hint">namespace 的 read 授权包含 Secret 读取资格；Agent 每次读取仍须用户确认。</p>
         <el-form-item label="允许的动作"><el-select v-model="grantForm.permissions" multiple><el-option v-for="a in (grantForm.scopeType==='cluster'?['read','operate','destroy','shell']:['read','logs','operate','destroy','exec','secret.read'])" :key="a" :value="a" :label="a"/></el-select></el-form-item>

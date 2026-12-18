@@ -113,6 +113,7 @@ function installFetch(): void {
       if (url.includes('/users?')) {
         return envelopeResponse(200, { items: users, total: users.length, page: 1, pageSize: 20 })
       }
+      if (url.endsWith('/delegation-namespaces')) return envelopeResponse(200, ['orders','payments'])
       if (url.endsWith('/clusters')) return envelopeResponse(200, [{ id: 'prod-a', name: '生产 A' }])
       if (url.endsWith('/users/u-alice/cluster-bindings')) return envelopeResponse(200, { items: [], revision: 0 })
       if (url.endsWith('/users')) {
@@ -292,6 +293,32 @@ describe('UsersView 用户与权限（P3.12）', () => {
       expect(wrapper.text()).toContain('alice')
       expect(wrapper.text()).toContain('ns-a / ns-b')
       expect(wrapper.text()).toContain('撤销')
+    })
+
+    it('委派命名空间按集群加载，多选且切换集群清空选择', async () => {
+      const wrapper = mount(UsersView)
+      await flushPromises()
+      await wrapper.findAll('.rail-item')[2]!.trigger('click')
+      await flushPromises()
+      await wrapper.findAll('button').find(b => b.text() === '新建委派')!.trigger('click')
+      await flushPromises()
+      const find = (placeholder: string) => wrapper.findAllComponents({ name: 'ElSelect' }).find(c => c.props('placeholder') === placeholder)!
+      const ns = find('选择或输入命名空间')
+      expect(ns.props('disabled')).toBe(true)
+      const cluster = wrapper.findAllComponents({ name: 'ElSelect' }).find(c => c.findAllComponents({name:'ElOption'}).some(o => o.props('value') === 'prod-a'))!
+      cluster.vm.$emit('update:modelValue', 'prod-a')
+      cluster.vm.$emit('change', 'prod-a')
+      await flushPromises()
+      expect(ns.props('disabled')).toBe(false)
+      ns.vm.$emit('visible-change', true)
+      await flushPromises()
+      expect(ns.findAllComponents({name:'ElOption'}).map(o => o.props('value'))).toEqual(['*','orders','payments'])
+      ns.vm.$emit('update:modelValue', ['orders','payments'])
+      await flushPromises()
+      expect(ns.props('modelValue')).toEqual(['orders','payments'])
+      cluster.vm.$emit('change', 'other')
+      await flushPromises()
+      expect(ns.props('modelValue')).toEqual([])
     })
 
     it('企业登录页面提供 OIDC 配置',async()=>{
