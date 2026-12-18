@@ -42,13 +42,25 @@ func (s *Service) ClusterRoleBindings(ctx context.Context, userID string) (Clust
 }
 
 func (s *Service) ChangeClusterRoleBindings(ctx context.Context, userID, actorID string, change ClusterRoleBindingChange) error {
-	change.Reason = strings.TrimSpace(change.Reason)
-	if change.ExpectedRevision == nil || *change.ExpectedRevision < 0 || change.Reason == "" || len(change.Reason) > 2048 || len(change.Upsert)+len(change.RemoveIDs) == 0 || len(change.Upsert)+len(change.RemoveIDs) > 100 {
-		return fmt.Errorf("%w: invalid cluster role binding change", ErrInvalid)
-	}
 	current, err := s.ClusterRoleBindings(ctx, userID)
 	if err != nil {
 		return err
+	}
+	if err = PrepareClusterBindings(current, &change); err != nil {
+		return err
+	}
+	if err = s.st.ClusterRoleBindings().Put(ctx, userID, actorID, *change.ExpectedRevision, change.Upsert, change.RemoveIDs); err != nil {
+		return err
+	}
+	InvalidateAuthorization()
+	return nil
+}
+
+// PrepareClusterBindings validates and assigns server-generated IDs before the transactional write.
+func PrepareClusterBindings(current ClusterRoleBindings, change *ClusterRoleBindingChange) error {
+	change.Reason = strings.TrimSpace(change.Reason)
+	if change.ExpectedRevision == nil || *change.ExpectedRevision < 0 || change.Reason == "" || len(change.Reason) > 2048 || len(change.Upsert)+len(change.RemoveIDs) == 0 || len(change.Upsert)+len(change.RemoveIDs) > 100 {
+		return fmt.Errorf("%w: invalid cluster role binding change", ErrInvalid)
 	}
 	if current.Revision != *change.ExpectedRevision {
 		return store.ErrConcurrentUpdate
@@ -80,9 +92,5 @@ func (s *Service) ChangeClusterRoleBindings(ctx context.Context, userID, actorID
 		b.ID = newID()
 		b.Reason = change.Reason
 	}
-	if err = s.st.ClusterRoleBindings().Put(ctx, userID, actorID, *change.ExpectedRevision, change.Upsert, change.RemoveIDs); err != nil {
-		return err
-	}
-	InvalidateAuthorization()
 	return nil
 }

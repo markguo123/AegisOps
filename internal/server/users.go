@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/k8s-ai/k8s-ai/internal/auth"
+	"github.com/k8s-ai/k8s-ai/internal/authz"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
 
@@ -42,7 +43,7 @@ func (s *Server) handleUserSearch(w http.ResponseWriter, r *http.Request) {
 	invalid := func() { writeError(w, r, http.StatusBadRequest, codeInvalidArgument, "用户查询条件无效") }
 	for key := range q {
 		switch key {
-		case "page", "pageSize", "q", "username", "roleKeyword", "roles", "status":
+		case "source", "page", "pageSize", "q", "username", "roleKeyword", "roles", "status":
 		default:
 			invalid()
 			return
@@ -53,6 +54,13 @@ func (s *Server) handleUserSearch(w http.ResponseWriter, r *http.Request) {
 			invalid()
 			return
 		}
+	}
+	filter.Source = q.Get("source")
+	switch filter.Source {
+	case "", "oidc", "portal", "local", "local+oidc":
+	default:
+		invalid()
+		return
 	}
 	if len(filter.Terms) > 8 || (filter.Status != "" && filter.Status != "active" && filter.Status != "disabled") {
 		invalid()
@@ -103,15 +111,38 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotImplemented, codeInternal, "auth is not configured")
 		return
 	}
-	var req auth.CreateUserRequest
+	var req struct {
+		auth.CreateUserRequest
+		Change *authz.ClusterRoleBindingChange `json:"clusterBindings"`
+	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxUserBody)).Decode(&req); err != nil {
 		writeError(w, r, http.StatusBadRequest, codeInvalidArgument, "invalid body: "+err.Error())
 		return
 	}
-	u, err := s.auth.CreateUser(r.Context(), req)
+	if req.Change == nil && strings.HasPrefix(r.URL.Path, "/api/v1/accounts-with-bindings") {
+		writeError(w, r, http.StatusBadRequest, codeInvalidArgument, "缺少集群绑定变更")
+		return
+	}
+	if req.Change != nil {
+		actor := UserFrom(r.Context())
+		if actor == nil || !serverRoleIsAdmin(RoleFrom(r.Context())) || actor.ID == "" {
+			writeError(w, r, 403, codeForbidden, "禁止修改集群角色")
+			return
+		}
+		b, err := s.prepareAccountBindings(r.Context(), "", actor.ID, req.Change)
+		if err != nil {
+			writeClusterRoleBindingError(w, r, err)
+			return
+		}
+		req.Bindings = b
+	}
+	u, err := s.auth.CreateUser(r.Context(), req.CreateUserRequest)
 	if err != nil {
 		writeUserError(w, r, err)
 		return
+	}
+	if req.Change != nil {
+		authz.InvalidateAuthorization()
 	}
 	writeOK(w, r, http.StatusCreated, u)
 }
@@ -123,7 +154,10 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotImplemented, codeInternal, "auth is not configured")
 		return
 	}
-	var req auth.UpdateUserRequest
+	var req struct {
+		auth.UpdateUserRequest
+		Change *authz.ClusterRoleBindingChange `json:"clusterBindings"`
+	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxUserBody)).Decode(&req); err != nil {
 		writeError(w, r, http.StatusBadRequest, codeInvalidArgument, "invalid body: "+err.Error())
 		return
@@ -142,10 +176,30 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	u, err := s.auth.UpdateUser(r.Context(), id, req)
+	if req.Change == nil && strings.HasPrefix(r.URL.Path, "/api/v1/accounts-with-bindings") {
+		writeError(w, r, http.StatusBadRequest, codeInvalidArgument, "缺少集群绑定变更")
+		return
+	}
+	if req.Change != nil {
+		actor := UserFrom(r.Context())
+		if actor == nil || !serverRoleIsAdmin(RoleFrom(r.Context())) || actor.ID == id {
+			writeError(w, r, 403, codeForbidden, "禁止修改集群角色")
+			return
+		}
+		b, err := s.prepareAccountBindings(r.Context(), id, actor.ID, req.Change)
+		if err != nil {
+			writeClusterRoleBindingError(w, r, err)
+			return
+		}
+		req.Bindings = b
+	}
+	u, err := s.auth.UpdateUser(r.Context(), id, req.UpdateUserRequest)
 	if err != nil {
 		writeUserError(w, r, err)
 		return
+	}
+	if req.Change != nil || req.RoleID != nil || req.Status != nil {
+		authz.InvalidateAuthorization()
 	}
 	writeOK(w, r, http.StatusOK, u)
 }
@@ -186,6 +240,8 @@ func (s *Server) handleListRoles(w http.ResponseWriter, r *http.Request) {
 // writeUserError 把用户管理服务错误映射为统一错误信封。
 func writeUserError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, store.ErrInvalidClusterRoleBinding), errors.Is(err, store.ErrNotFound):
+		writeClusterRoleBindingError(w, r, err)
 	case errors.Is(err, auth.ErrInvalidUser), errors.Is(err, auth.ErrRoleNotFound):
 		writeError(w, r, http.StatusBadRequest, codeInvalidArgument, err.Error())
 	case errors.Is(err, auth.ErrUserExists), errors.Is(err, store.ErrConcurrentUpdate):
@@ -212,4 +268,25 @@ type userAdminService interface {
 	UpdateUser(ctx context.Context, id string, req auth.UpdateUserRequest) (*store.User, error)
 	DeleteUser(ctx context.Context, id string) error
 	ListRoles(ctx context.Context) ([]*store.Role, error)
+}
+
+func (s *Server) prepareAccountBindings(ctx context.Context, id, actor string, c *authz.ClusterRoleBindingChange) (*store.UserBindings, error) {
+	var current authz.ClusterRoleBindings
+	if id != "" {
+		svc, ok := s.authzSvc.(interface {
+			ClusterRoleBindings(context.Context, string) (authz.ClusterRoleBindings, error)
+		})
+		if !ok {
+			return nil, store.ErrInvalidClusterRoleBinding
+		}
+		var err error
+		current, err = svc.ClusterRoleBindings(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := authz.PrepareClusterBindings(current, c); err != nil {
+		return nil, err
+	}
+	return &store.UserBindings{ActorID: actor, Revision: *c.ExpectedRevision, Upsert: c.Upsert, Remove: c.RemoveIDs}, nil
 }

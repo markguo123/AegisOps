@@ -39,6 +39,8 @@ ARG NPM_REGISTRY=https://registry.npmjs.org
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --registry="${NPM_REGISTRY}"
 COPY web/ ./
+ARG VITE_PLATFORM_VERSION
+ARG VITE_BUILD_REVISION
 RUN npm run build
 # 产物归一到阶段根目录的 /dist：与 --build-context 覆盖时「目录根下 dist/」的
 # 路径约定一致，两条构建路径共用同一条 COPY。

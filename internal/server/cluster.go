@@ -198,3 +198,23 @@ func writeClusterError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, r, http.StatusInternalServerError, codeInternal, "cluster operation failed")
 	}
 }
+
+func (s *Server) handleNamespaceNames(w http.ResponseWriter, r *http.Request) {
+	if !serverRoleIsAdmin(RoleFrom(r.Context())) {
+		writeError(w, r, 403, codeForbidden, "仅平台管理员可读取委派范围")
+		return
+	}
+	svc, ok := s.clusterSvc.(interface {
+		NamespaceNames(context.Context, string) ([]string, error)
+	})
+	if !ok {
+		writeError(w, r, 501, codeInternal, "集群服务不可用")
+		return
+	}
+	names, err := svc.NamespaceNames(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, r, 502, codeInternal, "无法获取目标集群的命名空间")
+		return
+	}
+	writeOK(w, r, 200, names)
+}

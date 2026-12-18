@@ -29,6 +29,16 @@ func TestClusterDelegationMySQL(t *testing.T) {
 	if err := st.Clusters().Create(ctx, &Cluster{ID: "prod", Name: "prod"}); err != nil {
 		t.Fatal(err)
 	}
+	users := st.Users().(*userStore)
+	profile := &User{ID: "portalTest", Username: "portal-generated", RoleID: "user", Status: "active", DisplayName: "测试姓名", Email: "Team_7@example.org"}
+	mutation := &UserBindings{ActorID: "owner", Upsert: []ClusterRoleBinding{{ID: "portal-binding", ClusterID: "prod", Reason: "test"}}}
+	if err := users.SaveUser(ctx, profile, true, mutation); err != nil {
+		t.Fatal(err)
+	}
+	result, err := users.SearchUsers(ctx, UserSearch{Terms: []string{"测试姓", "TEAM_7"}, Roles: []string{"cluster_admin"}, Page: 1, PageSize: 20})
+	if err != nil || result.Total != 1 || len(result.Items) != 1 || len(result.Items[0].ManagedClusters) != 1 {
+		t.Fatalf("combined account search failed: %v", err)
+	}
 	policy := &DelegationPolicy{Namespaces: []string{"orders"}, Actions: []string{"read"}, MaxDays: 7}
 	if err := st.ClusterRoleBindings().Put(ctx, "issuer", "owner", 0, []ClusterRoleBinding{{ID: "parent", ClusterID: "prod", Delegation: policy}}, nil); err != nil {
 		t.Fatal(err)

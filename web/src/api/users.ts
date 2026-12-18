@@ -49,7 +49,7 @@ export async function listRoles(): Promise<AuthRole[]> {
 
 /** 创建用户（密码最短 8 位，角色必须命中三角色白名单）。 */
 export async function createUser(req: CreateUserRequest): Promise<AuthUser> {
-  const env = await apiPost<AuthUser>('/users', req)
+  const env = await apiPost<AuthUser>(req.clusterBindings ? '/accounts-with-bindings' : '/users', req)
   if (!env.data) {
     throw new Error('创建用户结果为空')
   }
@@ -58,7 +58,7 @@ export async function createUser(req: CreateUserRequest): Promise<AuthUser> {
 
 /** 部分更新用户（displayName/password/roleId/status 均可选）。 */
 export async function updateUser(id: string, req: UpdateUserRequest): Promise<AuthUser> {
-  const env = await apiPatch<AuthUser>(`/users/${encodeURIComponent(id)}`, req)
+  const env = await apiPatch<AuthUser>(`/${req.clusterBindings ? 'accounts-with-bindings' : 'users'}/${encodeURIComponent(id)}`, req)
   if (!env.data) {
     throw new Error('更新用户结果为空')
   }

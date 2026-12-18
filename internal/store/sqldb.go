@@ -14,6 +14,7 @@ import (
 // dialect，SQLite/MySQL 两种驱动共用同一套逻辑与统一迁移，避免双驱动漂移。
 type dbStore struct {
 	userSecurity sync.Mutex
+	legacyGuard  string // immutable after startup, never grants privileges
 	db           *sql.DB
 	dialect      dialect
 

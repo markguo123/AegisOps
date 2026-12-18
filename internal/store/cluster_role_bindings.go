@@ -86,6 +86,12 @@ func (st *clusterRoleBindingStore) Put(ctx context.Context, userID, actorID stri
 		return err
 	}
 	defer tx.Rollback()
+	if err = putBindings(ctx, tx, userID, actorID, revision, replacements, removeIDs); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func putBindings(ctx context.Context, tx *sql.Tx, userID, actorID string, revision int64, replacements []ClusterRoleBinding, removeIDs []string) error {
 	var role, status string
 	if err := tx.QueryRowContext(ctx, `SELECT r.name,u.status FROM users u JOIN roles r ON r.id=u.role_id WHERE u.id=?`, actorID).Scan(&role, &status); err != nil {
 		return mapErr(err, "read binding actor")
@@ -140,7 +146,7 @@ func (st *clusterRoleBindingStore) Put(ctx context.Context, userID, actorID stri
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (st *clusterRoleBindingStore) Revision(ctx context.Context, userID string) (int64, error) {

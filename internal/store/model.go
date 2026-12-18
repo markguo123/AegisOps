@@ -25,18 +25,20 @@ const (
 
 // User 是产品内用户（D-05：仅作用于 Web/API，不进入 CLI）。
 type User struct {
-	DisplayRole    string    `json:"displayRole,omitempty"`
-	IsBuiltin      bool      `json:"isBuiltin"`
-	ID             string    `json:"id"`
-	Username       string    `json:"username"`
-	DisplayName    string    `json:"displayName,omitempty"`
-	PasswordHash   string    `json:"-"`
-	RoleID         string    `json:"roleId,omitempty"`
-	Status         string    `json:"status,omitempty"`
-	Email          string    `json:"email,omitempty"`
-	SessionVersion int64     `json:"-"`
-	CreatedAt      time.Time `json:"createdAt"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+	LegacyProtected bool      `json:"legacyProtected,omitempty"`
+	ManagedClusters []string  `json:"managedClusters,omitempty"`
+	DisplayRole     string    `json:"displayRole,omitempty"`
+	IsBuiltin       bool      `json:"isBuiltin"`
+	ID              string    `json:"id"`
+	Username        string    `json:"username"`
+	DisplayName     string    `json:"displayName,omitempty"`
+	PasswordHash    string    `json:"-"`
+	RoleID          string    `json:"roleId,omitempty"`
+	Status          string    `json:"status,omitempty"`
+	Email           string    `json:"email,omitempty"`
+	SessionVersion  int64     `json:"-"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 	// Source 是账号来源，由 Users().List 与 Users().Get 关联 user_identities 派生：
 	// users 表没有这一列，Create/Update 不写它，GetByUsername（只服务口令登录）也不回填。
 	// 空串表示尚未判定的本地账号，由 auth 层兜底为 UserSourceLocal。

@@ -153,3 +153,8 @@ export async function createClusterDelegation(clusterId: string, input: {
 export async function revokeClusterDelegation(clusterId: string, grantId: string) {
   await apiDelete(`${delegationsPath(clusterId)}/${encodeURIComponent(grantId)}`)
 }
+
+export async function delegationNamespaces(id: string) {
+  const response = await apiGet<string[]>(`/clusters/${encodeURIComponent(id)}/delegation-namespaces`)
+  return response.data ?? []
+}

@@ -16,6 +16,18 @@ var ErrConcurrentUpdate = errors.New("store: user security state changed; reload
 // The platform is single-instance; the store lock also serializes service
 // instances sharing this store. The check and write use one SQL transaction.
 func (st *userStore) updateUser(ctx context.Context, u *User) error {
+	return st.SaveUser(ctx, u, false, nil)
+}
+
+type UserBindings struct {
+	ActorID  string
+	Revision int64
+	Upsert   []ClusterRoleBinding
+	Remove   []string
+}
+
+// SaveUser commits the profile, role transition and delegation cleanup together.
+func (st *userStore) SaveUser(ctx context.Context, u *User, create bool, change *UserBindings) error {
 	st.s.userSecurity.Lock()
 	defer st.s.userSecurity.Unlock()
 	tx, err := st.s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
@@ -23,11 +35,42 @@ func (st *userStore) updateUser(ctx context.Context, u *User) error {
 		return err
 	}
 	defer tx.Rollback()
+	var before string
+	if change != nil && !create {
+		var rev int64
+		if err = tx.QueryRowContext(ctx, "SELECT role_id,binding_revision FROM users WHERE id=?", u.ID).Scan(&before, &rev); err != nil {
+			return err
+		}
+		if rev != change.Revision {
+			return ErrConcurrentUpdate
+		}
+	}
+	if create {
+		err = insertUser(ctx, tx, u)
+	} else {
+		err = updateUserTx(ctx, tx, u, st.s.legacyGuard == u.ID)
+	}
+	if err != nil {
+		return err
+	}
+	if change != nil {
+		rev := change.Revision
+		if !create && before != u.RoleID {
+			rev++
+		}
+		if err = putBindings(ctx, tx, u.ID, change.ActorID, rev, change.Upsert, change.Remove); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func updateUserTx(ctx context.Context, tx *sql.Tx, u *User, guarded bool) error {
 	var password, roleID, status string
 	var version int64
 	var builtin bool
 	var username string
-	err = tx.QueryRowContext(ctx, `SELECT password_hash, role_id, status, session_version, (builtin_slot IS NOT NULL), username FROM users WHERE id=?`, u.ID).Scan(&password, &roleID, &status, &version, &builtin, &username)
+	err := tx.QueryRowContext(ctx, `SELECT password_hash, role_id, status, session_version, (builtin_slot IS NOT NULL), username FROM users WHERE id=?`, u.ID).Scan(&password, &roleID, &status, &version, &builtin, &username)
 	if err != nil {
 		return mapErr(err, "get security state")
 	}
@@ -45,7 +88,7 @@ func (st *userStore) updateUser(ctx context.Context, u *User) error {
 			return err
 		}
 	}
-	if builtin && (newRole != "admin" || u.Status != "active" || u.PasswordHash == "" || u.Username != username) {
+	if (builtin || guarded) && (newRole != "admin" || u.Status != "active" || u.PasswordHash == "" || u.Username != username) {
 		return ErrBuiltinUser
 	}
 	if oldRole == "admin" && status == "active" && password != "" && (newRole != "admin" || u.Status != "active" || u.PasswordHash == "") {
@@ -86,9 +129,6 @@ func (st *userStore) updateUser(ctx context.Context, u *User) error {
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
 	u.SessionVersion = version
 	return nil
 }
@@ -123,4 +163,29 @@ func (st *userStore) ProtectLegacyAdministrator(ctx context.Context, id string) 
 		return err
 	}
 	return tx.Commit()
+}
+
+// GuardLegacyAdmin runs before serving requests. A matching local administrator
+// is protected provisionally, never promoted or adopted by username.
+func GuardLegacyAdmin(ctx context.Context, s Store, name string) error {
+	st, ok := s.Users().(*userStore)
+	if !ok {
+		return ErrProtectedUser
+	}
+	if name == "" {
+		name = "admin"
+	}
+	var id string
+	err := st.s.db.QueryRowContext(ctx, `SELECT u.id FROM users u JOIN roles r ON r.id=u.role_id
+ WHERE u.username=? AND u.status='active' AND u.password_hash<>'' AND r.name='admin'
+ AND NOT EXISTS(SELECT 1 FROM users WHERE builtin_slot=1)
+ AND NOT EXISTS(SELECT 1 FROM user_identities WHERE user_id=u.id)`, name).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	st.s.legacyGuard = id
+	return nil
 }

@@ -65,6 +65,9 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 					return fmt.Errorf("validate AEGISOPS_BUILTIN_ADMIN_ID: %w", err)
 				}
 			}
+			if err := store.GuardLegacyAdmin(cmd.Context(), st, strings.TrimSpace(cfg.Platform.Auth.AdminUsername)); err != nil {
+				return fmt.Errorf("guard legacy administrator: %w", err)
+			}
 			// 四期平台底座：配置中心与系统事件审计由同一 Store 装配（P1.10/P1.11）。
 			auditSvc := service.NewAuditService(st)
 			// P3.1-P3.9：凭据加密密钥只从环境变量读取（P6.12 约定），

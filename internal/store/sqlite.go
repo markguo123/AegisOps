@@ -37,6 +37,11 @@ func OpenSQLite(path string, opts ...Option) (Store, error) {
 type userStore struct{ s *dbStore }
 
 func (st *userStore) Create(ctx context.Context, u *User) error {
+	return insertUser(ctx, st.s.db, u)
+}
+func insertUser(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, u *User) error {
 	now := time.Now()
 	if u.CreatedAt.IsZero() {
 		u.CreatedAt = now
@@ -49,7 +54,7 @@ func (st *userStore) Create(ctx context.Context, u *User) error {
 		slot := 1
 		builtinSlot = &slot
 	}
-	_, err := st.s.db.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO users (id, username, display_name, password_hash, role_id, status, email, session_version, created_at, updated_at, builtin_slot)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		u.ID, u.Username, u.DisplayName, u.PasswordHash, u.RoleID, u.Status, u.Email, u.SessionVersion, u.CreatedAt, u.UpdatedAt, builtinSlot)
@@ -67,6 +72,7 @@ func (st *userStore) Get(ctx context.Context, id string) (*User, error) {
 	if err != nil {
 		return nil, mapErr(err, "get user")
 	}
+	u.LegacyProtected = u.ID == st.s.legacyGuard
 	u.Source = userSourceFrom(issuer, u.PasswordHash)
 	return u, nil
 }
@@ -96,6 +102,7 @@ func (st *userStore) GetByUsername(ctx context.Context, username string) (*User,
 	if err != nil {
 		return nil, mapErr(err, "get user by username")
 	}
+	u.LegacyProtected = u.ID == st.s.legacyGuard
 	return u, nil
 }
 
@@ -104,7 +111,11 @@ func (st *userStore) Update(ctx context.Context, u *User) error {
 }
 
 func (st *userStore) List(ctx context.Context) ([]*User, error) {
-	return st.list(ctx, "ORDER BY u.created_at", nil)
+	items, err := st.list(ctx, "ORDER BY u.created_at", nil)
+	for _, u := range items {
+		u.LegacyProtected = u.ID == st.s.legacyGuard
+	}
+	return items, err
 }
 
 func (st *userStore) list(ctx context.Context, suffix string, args []any) ([]*User, error) {
@@ -142,6 +153,9 @@ func queryUsersWithRole(ctx context.Context, db interface {
 }
 
 func (st *userStore) Delete(ctx context.Context, id string) error {
+	if id == st.s.legacyGuard {
+		return ErrBuiltinUser
+	}
 	res, err := st.s.db.ExecContext(ctx, `DELETE FROM users WHERE id = ? AND builtin_slot IS NULL`, id)
 	if err != nil {
 		return fmt.Errorf("delete user: %w", err)
