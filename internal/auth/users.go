@@ -54,6 +54,25 @@ type UpdateUserRequest struct {
 
 // ListUsers 返回全部用户（敏感字段不回读），并为每个账号补齐来源标识：
 // Store 只在账号绑定外部身份时给出 oidc / local+oidc，其余一律归为 local。
+func (s *Service) SearchUsers(ctx context.Context, filter store.UserSearch) (store.UserPage, error) {
+	users, ok := s.users.(interface {
+		SearchUsers(context.Context, store.UserSearch) (store.UserPage, error)
+	})
+	if !ok {
+		return store.UserPage{}, errors.New("user search is unavailable")
+	}
+	page, err := users.SearchUsers(ctx, filter)
+	if err != nil {
+		return page, err
+	}
+	for _, u := range page.Items {
+		if u.Source == "" {
+			u.Source = store.UserSourceLocal
+		}
+	}
+	return page, nil
+}
+
 func (s *Service) ListUsers(ctx context.Context) ([]*store.User, error) {
 	list, err := s.users.List(ctx)
 	if err != nil {
@@ -193,6 +212,9 @@ func (s *Service) UpdateUser(ctx context.Context, id string, req UpdateUserReque
 		u.RoleID = role.ID
 	}
 	if req.Password != nil {
+		if u.IsBuiltin {
+			return nil, store.ErrBuiltinUser
+		}
 		if u.PasswordHash == "" {
 			return nil, fmt.Errorf("%w: OIDC-only user has no local password", ErrInvalidUser)
 		}

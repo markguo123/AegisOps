@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Delete,
@@ -11,6 +11,7 @@ import {
   User,
 } from '@element-plus/icons-vue'
 
+import { listClusters } from '@/api/clusters'
 import EnterpriseLoginPanel from './EnterpriseLoginPanel.vue'
 import TechEmptyState from '@/components/TechEmptyState.vue'
 import {
@@ -20,8 +21,13 @@ import {
   deleteUser,
   describeUsersError,
   listGrants,
+  listClusterRoleBindings,
+  saveClusterRoleBindings,
+  type ClusterRoleBinding,
+  type DelegationPolicy,
   listRoles,
   listUsers,
+  searchUsers,
   updateGrant,
   updateUser,
 } from '@/api/users'
@@ -38,7 +44,6 @@ import type {
 import { useAuthStore } from '@/stores/auth'
 import { hasPermission, PERM, permissionsOf } from '@/utils/permission'
 
-import {listClusters} from '@/api/clusters'
 const registered=ref<Awaited<ReturnType<typeof listClusters>>>([])
 const auth = useAuthStore()
 
@@ -147,10 +152,60 @@ function escapeNamespaces(list: string[]): string {
   return list.length ? list.join(' / ') : '—'
 }
 
+const userSearch = reactive({ q: '', role: '', status: '', page: 1 })
+const userPage = ref<AuthUser[]>([])
+const userTotal = ref(0)
+const userSearchLoading = ref(false)
+const userSearchError = ref(false)
+let searchGeneration = 0
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+
+async function refreshUserPage(): Promise<void> {
+  if (searchTimer !== undefined) clearTimeout(searchTimer)
+  const generation = ++searchGeneration
+  userSearchLoading.value = true
+  userSearchError.value = false
+  const params = new URLSearchParams({ page: String(userSearch.page), pageSize: '20' })
+  if (userSearch.q.trim()) params.set('q', userSearch.q.trim())
+  if (userSearch.role) params.set('roles', userSearch.role)
+  if (userSearch.status) params.set('status', userSearch.status)
+  try {
+    const result = await searchUsers(params)
+    if (generation !== searchGeneration) return
+    userTotal.value = result.total
+    userPage.value = result.items
+    const lastPage = Math.max(1, Math.ceil(result.total / 20))
+    if (userSearch.page > lastPage) userSearch.page = lastPage
+  } catch {
+    if (generation === searchGeneration) userSearchError.value = true
+  } finally {
+    if (generation === searchGeneration) userSearchLoading.value = false
+  }
+}
+
+function queueUserSearch(): void {
+  ++searchGeneration
+  if (searchTimer !== undefined) clearTimeout(searchTimer)
+  userSearchLoading.value = true
+  searchTimer = setTimeout(() => void refreshUserPage(), 300)
+}
+
+watch(() => [userSearch.q, userSearch.role, userSearch.status], () => {
+  userSearch.page = 1
+  queueUserSearch()
+})
+watch(() => userSearch.page, queueUserSearch)
+onBeforeUnmount(() => {
+  ++searchGeneration
+  if (searchTimer !== undefined) clearTimeout(searchTimer)
+})
+
 async function loadAll(): Promise<void> {
+  const pageLoad = refreshUserPage()
   loading.value = true
   try {
     const [userList, roleList, grantList] = await Promise.all([listUsers(), listRoles(), listGrants()])
+    await pageLoad
     users.value = userList
     roles.value = normalizedRoles(roleList)
     if (!roles.value.some((role) => role.id === userForm.roleId)) {
@@ -172,6 +227,85 @@ onMounted(async () => {
 
 /** ---------------- 用户管理 ---------------- */
 
+const bindingDialog = reactive({
+  visible: false,
+  saving: false,
+  userId: '',
+  username: '',
+  revision: 0,
+  reason: '',
+  clusters: [] as Array<{ id: string; name: string }>,
+  existing: [] as ClusterRoleBinding[],
+  selected: [] as string[],
+  policyCluster: '',
+  policyEnabled: false,
+  policyNamespaces: '',
+  policyActions: ['read', 'logs'],
+  policyDays: 7,
+})
+
+async function openBindings(target: AuthUser): Promise<void> {
+  try {
+    const [bindings, clusters] = await Promise.all([listClusterRoleBindings(target.id), listClusters()])
+    Object.assign(bindingDialog, {
+      visible: true, userId: target.id, username: target.username,
+      revision: bindings.revision, reason: '', clusters, existing: bindings.items,
+      selected: bindings.items.map((binding) => binding.clusterId), policyCluster: "",
+    })
+  } catch (error) {
+    ElMessage.error(describeUsersError("集群管理员绑定", error))
+  }
+}
+
+function selectPolicyCluster(clusterId: string): void {
+  const policy = bindingDialog.existing.find((item) => item.clusterId === clusterId)?.delegationPolicy
+  bindingDialog.policyEnabled = !!policy
+  bindingDialog.policyNamespaces = policy?.namespaces.join(', ') ?? ''
+  bindingDialog.policyActions = [...(policy?.actions ?? ['read', 'logs'])]
+  bindingDialog.policyDays = policy?.maxDays ?? 7
+}
+
+async function submitBindings(): Promise<void> {
+  if (bindingDialog.saving) return
+  if (!bindingDialog.reason.trim()) { ElMessage.warning('请输入授权变更原因'); return }
+  const selected = new Set(bindingDialog.selected)
+  const existing = new Set(bindingDialog.existing.map((binding) => binding.clusterId))
+  const upsert: Array<{ clusterId: string; expiresAt: string | null; delegationPolicy?: DelegationPolicy | null }> =
+    bindingDialog.selected.filter((id) => !existing.has(id)).map((clusterId) => ({ clusterId, expiresAt: null }))
+  const policyCluster = bindingDialog.policyCluster
+  if (policyCluster && selected.has(policyCluster)) {
+    const previous = bindingDialog.existing.find((item) => item.clusterId === policyCluster)
+    const policy = bindingDialog.policyEnabled ? {
+      namespaces: bindingDialog.policyNamespaces.split(/[,，\s]+/).filter(Boolean),
+      actions: bindingDialog.policyActions,
+      maxDays: bindingDialog.policyDays,
+    } : null
+    if (policy && (!policy.namespaces.length || !policy.actions.length)) {
+      ElMessage.warning('请填写委派命名空间及动作')
+      return
+    }
+    const draft = upsert.find((item) => item.clusterId === policyCluster)
+    if (draft) draft.delegationPolicy = policy
+    else if (JSON.stringify(previous?.delegationPolicy ?? null) !== JSON.stringify(policy)) {
+      upsert.push({ clusterId: policyCluster, expiresAt: previous?.expiresAt ?? null, delegationPolicy: policy })
+    }
+  }
+  const remove = bindingDialog.existing.filter((binding) => !selected.has(binding.clusterId))
+    .map((binding) => binding.id)
+  if (upsert.length === 0 && remove.length === 0) { bindingDialog.visible = false; return }
+  bindingDialog.saving = true
+  try {
+    await saveClusterRoleBindings(bindingDialog.userId, bindingDialog.revision, upsert, remove, bindingDialog.reason)
+    bindingDialog.visible = false
+    ElMessage.success('已更新集群管理员绑定')
+    await refreshUserPage()
+  } catch (error) {
+    ElMessage.error(describeUsersError("集群管理员绑定", error))
+  } finally {
+    bindingDialog.saving = false
+  }
+}
+
 const userForm = reactive({
   visible: false,
   mode: 'create' as 'create' | 'edit',
@@ -183,6 +317,9 @@ const userForm = reactive({
   status: 'active',
 })
 const savingUser = ref(false)
+const editingBuiltin = computed(() => userForm.mode === 'edit' && users.value.some(
+  (user) => user.id === userForm.id && user.isBuiltin,
+))
 
 function resetUserForm(): void {
   userForm.visible = false
@@ -485,14 +622,31 @@ async function handleRevokeGrant(target: AuthzGrant): Promise<void> {
               </div>
               <el-button type="primary" :icon="Plus" @click="openCreateUser">创建用户</el-button>
             </div>
-            <div v-if="loading" class="muted center-hint">加载中…</div>
-            <div v-else-if="users.length === 0" class="muted center-hint">暂无用户，可创建第一个账号。</div>
+            <div class="row">
+              <el-input v-model="userSearch.q" clearable maxlength="128" aria-label="搜索用户名或角色"
+                placeholder="搜索用户名或角色" @keyup.enter="refreshUserPage" />
+              <el-select v-model="userSearch.role" clearable aria-label="按角色筛选" placeholder="全部角色">
+                <el-option label="平台管理员" value="admin" />
+                <el-option label="集群管理员" value="cluster_admin" />
+                <el-option label="普通用户" value="user" />
+              </el-select>
+              <el-select v-model="userSearch.status" clearable aria-label="按状态筛选" placeholder="全部状态">
+                <el-option label="启用" value="active" />
+                <el-option label="停用" value="disabled" />
+              </el-select>
+            </div>
+            <div v-if="userSearchLoading" class="muted center-hint">加载中…</div>
+            <div v-else-if="userSearchError" class="muted center-hint">
+              用户查询失败 <el-button text @click="refreshUserPage">重试</el-button>
+            </div>
+            <div v-else-if="userPage.length === 0" class="muted center-hint">没有符合条件的用户。</div>
             <div v-else class="list">
-              <div v-for="target in users" :key="target.id" class="row list-item">
+              <div v-for="target in userPage" :key="target.id" class="row list-item">
                 <div class="grow identity">
                   <div class="row top">
                     <span class="t mono">{{ target.username }}</span>
-                    <span class="pill role">{{ roleName(target.roleId) }}</span>
+                    <span class="pill role">{{ target.displayRole === "cluster_admin" ? "集群管理员" : roleName(target.roleId) }}</span>
+                    <span v-if="target.isBuiltin" class="pill">内置账号</span>
                     <span class="pill" :class="userStatusType(target.status)">{{ userStatusText(target.status) }}</span>
                     <span class="pill" :class="sourcePillClass(target.source)">{{ sourceLabel(target.source) }}</span>
                   </div>
@@ -507,9 +661,11 @@ async function handleRevokeGrant(target: AuthzGrant): Promise<void> {
                   </div>
                 </div>
                 <span class="faint small mono">创建于 {{ formatTime(target.createdAt) }}</span>
+                <el-button v-if="target.status === 'active' && roleName(target.roleId) === 'user'"
+                  size="small" text @click="openBindings(target)">管理集群</el-button>
                 <el-button size="small" text :icon="Edit" @click="openEditUser(target)">编辑</el-button>
                 <el-button
-                  v-if="target.id !== currentUserId"
+                  v-if="target.id !== currentUserId && !target.isBuiltin"
                   size="small"
                   text
                   :icon="target.status === 'disabled' ? Unlock : Lock"
@@ -518,7 +674,7 @@ async function handleRevokeGrant(target: AuthzGrant): Promise<void> {
                   {{ target.status === 'disabled' ? '启用' : '停用' }}
                 </el-button>
                 <el-button
-                  v-if="target.id !== currentUserId"
+                  v-if="target.id !== currentUserId && !target.isBuiltin"
                   size="small"
                   text
                   type="danger"
@@ -529,6 +685,8 @@ async function handleRevokeGrant(target: AuthzGrant): Promise<void> {
                 </el-button>
               </div>
             </div>
+            <el-pagination v-if="!userSearchError && userTotal > 0"
+              v-model:current-page="userSearch.page" :total="userTotal" :page-size="20" layout="total, prev, pager, next" />
           </div>
 
           <!-- 角色权限矩阵 -->
@@ -616,6 +774,43 @@ async function handleRevokeGrant(target: AuthzGrant): Promise<void> {
     </template>
 
     <!-- 创建 / 编辑用户 -->
+    <el-dialog v-model="bindingDialog.visible" title="集群管理员绑定" width="min(540px, 95vw)">
+      <p>{{ bindingDialog.username }} 可管理所选集群中的集群级资源和全部命名空间。</p>
+      <el-select v-model="bindingDialog.selected" multiple filterable aria-label="管理集群" placeholder="选择要管理的集群">
+        <el-option v-for="cluster in bindingDialog.clusters" :key="cluster.id" :value="cluster.id" :label="cluster.name" />
+      </el-select>
+      <el-form label-position="top">
+        <el-form-item label="配置受限委派">
+          <el-select v-model="bindingDialog.policyCluster" clearable placeholder="选择一个已勾选集群" @change="selectPolicyCluster">
+            <el-option v-for="cluster in bindingDialog.clusters.filter(c => bindingDialog.selected.includes(c.id))"
+              :key="cluster.id" :label="cluster.name" :value="cluster.id" />
+          </el-select>
+        </el-form-item>
+        <template v-if="bindingDialog.selected.includes(bindingDialog.policyCluster)">
+          <el-checkbox v-model="bindingDialog.policyEnabled">允许该集群管理员委派</el-checkbox>
+          <p>修改或关闭现有委派范围会撤销该绑定下已签发的子授权。</p>
+          <template v-if="bindingDialog.policyEnabled">
+            <el-form-item label="命名空间">
+              <el-input v-model="bindingDialog.policyNamespaces" placeholder="输入明确名称，用逗号分隔" />
+            </el-form-item>
+            <el-form-item label="允许的动作">
+              <el-checkbox-group v-model="bindingDialog.policyActions">
+                <el-checkbox value="read">读取</el-checkbox><el-checkbox value="logs">日志</el-checkbox>
+                <el-checkbox value="operate">变更</el-checkbox><el-checkbox value="exec">Pod exec</el-checkbox>
+              </el-checkbox-group>
+            </el-form-item>
+            <el-form-item label="最长有效期（天）">
+              <el-input-number v-model="bindingDialog.policyDays" :min="1" :max="365" />
+            </el-form-item>
+          </template>
+        </template>
+      </el-form>
+      <el-input v-model="bindingDialog.reason" aria-label="授权变更原因" placeholder="填写授权变更原因" maxlength="2048" />
+      <template #footer>
+        <el-button :disabled="bindingDialog.saving" @click="bindingDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="bindingDialog.saving" @click="submitBindings">保存</el-button>
+      </template>
+    </el-dialog>
     <el-dialog
       :model-value="userForm.visible"
       :title="userForm.mode === 'create' ? '创建用户' : '编辑用户'"
@@ -631,7 +826,7 @@ async function handleRevokeGrant(target: AuthzGrant): Promise<void> {
         <el-form-item label="显示名">
           <el-input v-model="userForm.displayName" placeholder="姓名或备注（可选）" />
         </el-form-item>
-        <el-form-item :label="userForm.mode === 'create' ? '初始密码' : '重置密码（可选）'">
+        <el-form-item v-if="!editingBuiltin" :label="userForm.mode === 'create' ? '初始密码' : '重置密码（可选）'">
           <el-input
             v-model="userForm.password"
             type="password"
@@ -640,13 +835,14 @@ async function handleRevokeGrant(target: AuthzGrant): Promise<void> {
           />
         </el-form-item>
         <el-form-item label="角色">
-          <el-select v-model="userForm.roleId" class="w-full" placeholder="选择角色">
+          <el-select v-model="userForm.roleId" :disabled="editingBuiltin" class="w-full" placeholder="选择角色">
             <el-option v-for="role in roles" :key="role.id" :label="role.name" :value="role.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="状态">
           <el-switch
             v-model="userForm.status"
+            :disabled="editingBuiltin"
             active-value="active"
             inactive-value="disabled"
             active-text="启用"

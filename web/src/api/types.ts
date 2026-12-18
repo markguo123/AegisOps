@@ -64,6 +64,8 @@ export type AuthUserSource = 'local' | 'oidc' | 'local+oidc'
 
 /** 认证端点（auth.go / store.User 结构化字段，PasswordHash 永不外泄）。 */
 export interface AuthUser {
+  isBuiltin?: boolean
+  displayRole?: 'admin' | 'user' | 'cluster_admin'
   id: string
   username: string
   displayName?: string
@@ -160,6 +162,7 @@ export interface ClusterWorkspaceItem {
   canChat: boolean
   canScan: boolean
   canViewReports: boolean
+  canDelegate?: boolean
 }
 
 export interface ClusterWorkspaceStats {

@@ -8,7 +8,7 @@
  * 安全约定：口令/TokenHash 永不回传；明文 API Token 仅在创建时返回一次，
  * 页面展示后本地不得持久化。
  */
-import { apiDelete, apiGet, apiPatch, apiPost } from './request'
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from './request'
 import type {
   ApiToken,
   AuthRole,
@@ -26,6 +26,19 @@ import type {
 export async function listUsers(): Promise<AuthUser[]> {
   const env = await apiGet<AuthUser[]>('/users')
   return env.data ?? []
+}
+
+export async function searchUsers(params: URLSearchParams): Promise<{
+  items: AuthUser[]
+  total: number
+  page: number
+  pageSize: number
+}> {
+  const env = await apiGet<{ items: AuthUser[]; total: number; page: number; pageSize: number }>(
+    `/users?${params}`,
+  )
+  if (!env.data) throw new Error('用户查询结果为空')
+  return env.data
 }
 
 /** 角色列表（user/operator/admin 及权限视图，管理端只读）。 */
@@ -161,4 +174,37 @@ export default {
   createToken,
   updateTokenStatus,
   deleteToken,
+}
+
+export interface DelegationPolicy {
+  namespaces: string[]
+  actions: string[]
+  maxDays: number
+}
+
+export interface ClusterRoleBinding {
+  delegationPolicy?: DelegationPolicy | null
+  id: string
+  clusterId: string
+  expiresAt: string | null
+}
+
+export async function listClusterRoleBindings(id: string) {
+  const response = await apiGet<{ items: ClusterRoleBinding[]; revision: number }>(
+    `/users/${encodeURIComponent(id)}/cluster-bindings`,
+  )
+  if (!response.data) throw new Error('集群绑定查询结果为空')
+  return response.data
+}
+
+export async function saveClusterRoleBindings(
+  id: string,
+  expectedRevision: number,
+  upsert: Array<{ clusterId: string; expiresAt: string | null; delegationPolicy?: DelegationPolicy | null }>,
+  removeBindingIds: string[],
+  reason: string,
+): Promise<void> {
+  await apiPut(`/users/${encodeURIComponent(id)}/cluster-bindings`, {
+    expectedRevision, upsert, removeBindingIds, reason,
+  })
 }

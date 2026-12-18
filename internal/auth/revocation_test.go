@@ -75,6 +75,12 @@ func TestCustomNamedLastLocalAdminProtected(t *testing.T) {
 		t.Fatal(err)
 	}
 	u, _ := st.Users().GetByUsername(ctx, "emergency-owner")
+	if !u.IsBuiltin {
+		t.Fatal("bootstrap must mark the administrator as builtin")
+	}
+	if _, err := s.CreateUser(ctx, CreateUserRequest{Username: "backup-owner", Password: "backup-password", RoleID: u.RoleID}); err != nil {
+		t.Fatal(err)
+	}
 	status := "disabled"
 	if _, err := s.UpdateUser(ctx, u.ID, UpdateUserRequest{Status: &status}); !errors.Is(err, ErrProtectedUser) {
 		t.Fatalf("last admin disabled: %v", err)
@@ -145,22 +151,10 @@ func TestBootstrapRejectsExistingDatabaseWithoutLocalAdmin(t *testing.T) {
 	ctx := context.Background()
 	st := newStore(t)
 	s := New(st.Users(), st.Roles())
-	if err := s.Bootstrap(ctx, "admin-password"); err != nil {
+	if err := st.Roles().Create(ctx, &store.Role{ID: "old-user-role", Name: RoleUser}); err != nil {
 		t.Fatal(err)
 	}
-	admin, _ := st.Users().GetByUsername(ctx, "admin")
-	roles, _ := s.ListRoles(ctx)
-	var userRole string
-	for _, r := range roles {
-		if r.Name == RoleUser {
-			userRole = r.ID
-		}
-	}
-	if _, err := s.CreateUser(ctx, CreateUserRequest{Username: "ordinary", Password: "ordinary-password", RoleID: userRole}); err != nil {
-		t.Fatal(err)
-	}
-	// Simulate externally damaged data, bypassing the application service.
-	if err := st.Users().Delete(ctx, admin.ID); err != nil {
+	if err := st.Users().Create(ctx, &store.User{ID: "ordinary", Username: "ordinary", RoleID: "old-user-role", Status: "active"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Bootstrap(ctx, ""); err == nil {

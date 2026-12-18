@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/auth"
 	"github.com/k8s-ai/k8s-ai/internal/store"
@@ -186,30 +188,23 @@ func TestUsersProtectedAdmin(t *testing.T) {
 		t.Fatalf("降级自己的账号应 400, got %d: %s", resp.StatusCode, raw)
 	}
 
-	// 平台保护最后一个本地管理员，不绑定固定用户名。
 	admin2Body := fmt.Sprintf(`{"username":"admin2","displayName":"Admin 2","password":"admin2-pw-123","roleId":"%s"}`, adminRole)
 	if resp, raw := p.do(t, http.MethodPost, "/api/v1/users", token, admin2Body); resp.StatusCode != http.StatusCreated {
-		t.Fatalf("创建 admin2 应 201, got %d: %s", resp.StatusCode, raw)
+		t.Fatalf("create second administrator: %d %s", resp.StatusCode, raw)
 	}
 	token2 := p.tokenAs(t, "admin2", "admin2-pw-123")
-	if resp, raw := p.do(t, http.MethodPatch, "/api/v1/users/"+admin.ID, token2, `{"status":"disabled"}`); resp.StatusCode != http.StatusOK {
-		t.Fatalf("有第二个可用本地管理员时允许停用首个账号, got %d: %s", resp.StatusCode, raw)
+	for _, req := range []struct{ method, body string }{
+		{http.MethodPatch, `{"status":"disabled"}`},
+		{http.MethodPatch, patchSelf},
+		{http.MethodPatch, `{"password":"another-password"}`},
+		{http.MethodDelete, ""},
+	} {
+		if resp, raw := p.do(t, req.method, "/api/v1/users/"+admin.ID, token2, req.body); resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("builtin administrator must be protected: %d %s", resp.StatusCode, raw)
+		}
 	}
-	if resp, raw := p.do(t, http.MethodGet, "/api/v1/auth/me", token, ""); resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("停用后已有令牌应失效, got %d: %s", resp.StatusCode, raw)
-	}
-	if resp, raw := p.do(t, http.MethodPatch, "/api/v1/users/"+admin.ID, token2, `{"status":"active"}`); resp.StatusCode != http.StatusOK {
-		t.Fatalf("恢复账号: %d %s", resp.StatusCode, raw)
-	}
-	if resp, raw := p.do(t, http.MethodPatch, "/api/v1/users/"+admin.ID, token2, patchSelf); resp.StatusCode != http.StatusOK {
-		t.Fatalf("保留第二个管理员时可降级首个账号: %d %s", resp.StatusCode, raw)
-	}
-	if resp, raw := p.do(t, http.MethodDelete, "/api/v1/users/"+admin.ID, token2, ""); resp.StatusCode != http.StatusOK {
-		t.Fatalf("逻辑删除: %d %s", resp.StatusCode, raw)
-	}
-	deleted, err := p.store.Users().Get(context.Background(), admin.ID)
-	if err != nil || deleted.Status != "deleted" {
-		t.Fatalf("应保留已删除用户的内部身份: %+v %v", deleted, err)
+	if resp, raw := p.do(t, http.MethodGet, "/api/v1/auth/me", token, ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("rejected changes must preserve the session: %d %s", resp.StatusCode, raw)
 	}
 
 }
@@ -290,5 +285,96 @@ func TestUsersListMarksSource(t *testing.T) {
 		if !strings.Contains(raw, want) {
 			t.Fatalf("用户列表应包含 %s, got %s", want, raw)
 		}
+	}
+}
+
+func TestUserSearchMatchesRoleAndUsername(t *testing.T) {
+	p := newPlatformServer(t)
+	token := p.tokenAs(t, "admin", "admin-pw")
+	for _, example := range []struct {
+		query string
+		want  int
+	}{
+		{"q=ADMiN&page=1", 1},
+		{"q=%E7%AE%A1%E7%90%86%E5%91%98", 1},
+		{"q=%25", 0},
+		{"roles=user&q=admin", 0},
+		{"q=admin&page=2", 1},
+	} {
+		response, raw := p.do(t, http.MethodGet, "/api/v1/users?"+example.query, token, "")
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("search %s: %d %s", example.query, response.StatusCode, raw)
+		}
+		var result struct {
+			Data store.UserPage `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(raw), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Data.Total != example.want || result.Data.Items == nil {
+			t.Fatalf("search %s: %+v", example.query, result.Data)
+		}
+		if result.Data.Page == 2 && len(result.Data.Items) != 0 {
+			t.Fatalf("page 2 should be empty: %+v", result.Data)
+		}
+	}
+}
+
+func TestClusterDelegationHTTPRequiresBinding(t *testing.T) {
+	p := newPlatformServer(t)
+	adminToken := p.tokenAs(t, "admin", "admin-pw")
+	admin, err := p.store.Users().GetByUsername(context.Background(), "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var userRole string
+	roles, err := p.store.Roles().List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range roles {
+		if role.Name == "user" {
+			userRole = role.ID
+		}
+	}
+	for _, name := range []string{"delegator", "recipient"} {
+		_, err = p.authSvc.CreateUser(context.Background(), auth.CreateUserRequest{Username: name, Password: "delegation-password", RoleID: userRole})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	issuer, err := p.store.Users().GetByUsername(context.Background(), "delegator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = p.store.Clusters().Create(context.Background(), &store.Cluster{ID: "prod", Name: "prod"}); err != nil {
+		t.Fatal(err)
+	}
+	token := p.tokenAs(t, "delegator", "delegation-password")
+	path := "/api/v1/clusters/prod/delegations"
+	if response, raw := p.do(t, http.MethodGet, path, token, ""); response.StatusCode != http.StatusForbidden {
+		t.Fatalf("must deny without binding: %d %s", response.StatusCode, raw)
+	}
+	bindingPath := "/api/v1/users/" + issuer.ID + "/cluster-bindings"
+	body := `{"expectedRevision":0,"reason":"test","upsert":[{"clusterId":"prod","delegationPolicy":{"namespaces":["orders"],"actions":["read"],"maxDays":7}}]}`
+	if response, raw := p.do(t, http.MethodPut, bindingPath, adminToken, body); response.StatusCode != http.StatusOK {
+		t.Fatalf("grant: %d %s (%s)", response.StatusCode, raw, admin.ID)
+	}
+	body = fmt.Sprintf(`{"username":"recipient","namespaces":["orders"],"actions":["read"],"expiresAt":%q,"reason":"test"}`, time.Now().UTC().Add(time.Hour).Format(time.RFC3339))
+	response, raw := p.do(t, http.MethodPost, path, token, body)
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("delegate: %d %s", response.StatusCode, raw)
+	}
+	var result struct {
+		Data store.ClusterDelegation `json:"data"`
+	}
+	if err = json.Unmarshal([]byte(raw), &result); err != nil || result.Data.ID == "" {
+		t.Fatalf("grant response: %s %v", raw, err)
+	}
+	if response, raw = p.do(t, http.MethodGet, path, token, ""); response.StatusCode != http.StatusOK {
+		t.Fatalf("list: %d %s", response.StatusCode, raw)
+	}
+	if response, raw = p.do(t, http.MethodDelete, path+"/"+result.Data.ID, token, ""); response.StatusCode != http.StatusOK {
+		t.Fatalf("revoke: %d %s", response.StatusCode, raw)
 	}
 }

@@ -35,6 +35,8 @@ type Store interface {
 	Clusters() ClusterStore
 	Credentials() CredentialStore
 	AuthzGrants() AuthzGrantStore
+	ClusterRoleBindings() ClusterRoleBindingStore
+	ClusterDelegations() ClusterDelegationStore
 	ApiTokens() ApiTokenStore
 
 	// Objects 返回对象元数据登记表（objects 表）入口（P8.2，方案 15 §6.5）。

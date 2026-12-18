@@ -173,6 +173,27 @@ func (s *Service) EffectiveAccess(ctx context.Context, userID, clusterID string)
 		return nil, err
 	}
 	a := &EffectiveAccess{ClusterID: clusterID, Rules: []AccessRule{}}
+	bindings, err := s.st.ClusterRoleBindings().List(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range bindings {
+		if b.ClusterID != clusterID || (b.ExpiresAt != nil && !b.ExpiresAt.After(time.Now())) {
+			continue
+		}
+		a.Rules = append(a.Rules,
+			AccessRule{ScopeType: ScopeNamespace, Namespaces: []string{"*"}, ResourceProfile: "builtin_namespaced", Actions: []string{ActionRead, ActionLogs, ActionOperate, ActionExec, ActionSecretRead}, GrantID: b.ID, ExpiresAt: b.ExpiresAt},
+			AccessRule{ScopeType: ScopeCluster, ResourceProfile: "builtin_cluster", Actions: []string{ActionRead, ActionOperate}, GrantID: b.ID, ExpiresAt: b.ExpiresAt})
+	}
+
+	delegated, err := s.st.ClusterDelegations().Effective(ctx, userID, clusterID, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range delegated {
+		expires := g.ExpiresAt
+		a.Rules = append(a.Rules, AccessRule{ScopeType: ScopeNamespace, Namespaces: g.Namespaces, Actions: g.Actions, ResourceProfile: "builtin_namespaced", GrantID: g.ID, ExpiresAt: &expires})
+	}
 	for _, g := range grants {
 		if g.ClusterID != clusterID || (g.ExpiresAt != nil && !g.ExpiresAt.After(time.Now())) {
 			continue
