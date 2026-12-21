@@ -26,6 +26,9 @@ func (s *DiagnosticMemories) Draft(ctx context.Context, owner, sessionID, turnID
 	if err != nil || source.UserID != owner || source.Cluster == "" {
 		return nil, store.ErrNotFound
 	}
+	if mode, err := source.PlatformMode(); err != nil || mode != session.ModeCluster {
+		return nil, store.ErrNotFound
+	}
 	turn, err := s.store.Turns().Get(ctx, turnID)
 	if err != nil || turn.UserID != owner || turn.SessionID != sessionID || turn.Status != session.TurnDone {
 		return nil, store.ErrNotFound

@@ -13,6 +13,7 @@ import (
 
 	"github.com/k8s-ai/k8s-ai/internal/authz"
 	kube "github.com/k8s-ai/k8s-ai/internal/kubernetes"
+	"github.com/k8s-ai/k8s-ai/internal/session"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
 
@@ -42,6 +43,10 @@ func (s *Server) handleRevealSecret(w http.ResponseWriter, r *http.Request) {
 	sess, err := s.ownedSession(r, r.PathValue("id"))
 	if err != nil {
 		writeSessionAccessError(w, err)
+		return
+	}
+	if sess.Mode == session.ModeGeneral {
+		writeError(w, 403, fmt.Errorf("你没有权限读取该 Secret"))
 		return
 	}
 	principal, ok := principalFrom(r)

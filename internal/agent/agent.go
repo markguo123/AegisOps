@@ -75,24 +75,27 @@ type Options struct {
 	TurnUserID string
 	// TurnID 是调用方预分配的 Turn ID（会话 API 202 响应需要）；空则由 Agent 生成。
 	TurnID string
+	// UserMessageRecorded 表示首轮事务已经把当前用户消息写入 Session，
+	// Agent 不得再次追加，避免模型历史重复。
+	UserMessageRecorded bool
 	// AccessScope 是本次运行的 Kubernetes 资源授权范围，工具执行前强制校验。
 	AccessScope *tools.AccessScope
 	// SkillContext 是命中用户自定义 procedural Skill 的方法论附录（P3.8.4），
 	// 由 service 层意图检索后注入 system prompt，正文视为不可信文本只作文本参考。
-	SkillContext  string
+	SkillContext string
 	// SkillCatalog 是本轮 Skill 目录（一行摘要，V4 P2），由 service 层从实时
 	// registry 渲染；正文由模型经 fetch_skill 按需取回。
-	SkillCatalog  string
+	SkillCatalog string
 	// ConfigSnapshot 是本轮生效平台配置的脱敏 JSON 快照（V4 P3 D8），随 Turn 落库。
 	ConfigSnapshot string
-	SuggestMemory bool
-	RecallMemory  func(context.Context) (string, []string)
+	SuggestMemory  bool
+	RecallMemory   func(context.Context) (string, []string)
 	// ApprovalPolicy 是统一的写操作审批决策；nil 时采用 strict + 要求审批（等价 v1）。
 	ApprovalPolicy *approval.Policy
 
-	MaxIterations  int
-	MaxToolCalls   int
-	Timeout        time.Duration
+	MaxIterations int
+	MaxToolCalls  int
+	Timeout       time.Duration
 	// ClosingWindow 是软预算到期后的收口窗口：用独立 context 强制模型给出部分结论。
 	ClosingWindow  time.Duration
 	ToolCalling    string // native | shim | auto
@@ -119,25 +122,26 @@ type Agent struct {
 	// Input 是 UI → Agent 的消息流（用户输入/审批响应）。
 	Input chan any
 
-	LLM                llm.LLMClient
-	Tools              *tools.Registry
-	Session            *session.Session
-	Approver           Approver
-	Ask                decision.Asker
-	QuestionEvent      func(string, any)
-	decisionUnresolved bool
-	Recorder           audit.Recorder
-	ApprovalPolicy     *approval.Policy
-	Tracer             Tracer
-	Flow               Flow
-	TurnUserID         string
-	TurnID             string
-	AccessScope        *tools.AccessScope
-	SkillContext       string
-	SkillCatalog       string
-	ConfigSnapshot     string
-	suggestMemory      bool
-	recallMemory       func(context.Context) (string, []string)
+	LLM                 llm.LLMClient
+	Tools               *tools.Registry
+	Session             *session.Session
+	Approver            Approver
+	Ask                 decision.Asker
+	QuestionEvent       func(string, any)
+	decisionUnresolved  bool
+	Recorder            audit.Recorder
+	ApprovalPolicy      *approval.Policy
+	Tracer              Tracer
+	Flow                Flow
+	TurnUserID          string
+	TurnID              string
+	userMessageRecorded bool
+	AccessScope         *tools.AccessScope
+	SkillContext        string
+	SkillCatalog        string
+	ConfigSnapshot      string
+	suggestMemory       bool
+	recallMemory        func(context.Context) (string, []string)
 	// unavailableTools 是本回合求值出的不可用工具目录（V4 P1 §3.2）：
 	// 工具从清单隐藏，但原因/补救/setup URL 仍注入提示词。
 	unavailableTools []tools.UnavailableTool
@@ -173,42 +177,43 @@ type Agent struct {
 // New 创建 Agent 实例并应用默认值。
 func New(opts Options) *Agent {
 	a := &Agent{
-		ID:              newID(),
-		State:           AgentStateIdle,
-		Output:          make(chan Message, 64),
-		Input:           make(chan any, 16),
-		LLM:             opts.LLM,
-		Tools:           opts.Tools,
-		Session:         opts.Session,
-		Approver:        opts.Approver,
-		Ask:             opts.Ask,
-		QuestionEvent:   opts.QuestionEvent,
-		Recorder:        opts.Recorder,
-		ApprovalPolicy:  opts.ApprovalPolicy,
-		Tracer:          opts.Tracer,
-		Flow:            opts.Flow,
-		TurnUserID:      opts.TurnUserID,
-		TurnID:          opts.TurnID,
-		AccessScope:     opts.AccessScope,
-		SkillContext:    opts.SkillContext,
-		SkillCatalog:    opts.SkillCatalog,
-		ConfigSnapshot:  opts.ConfigSnapshot,
-		suggestMemory:   opts.SuggestMemory,
-		recallMemory:    opts.RecallMemory,
-		MaxIterations:   opts.MaxIterations,
-		MaxToolCalls:    opts.MaxToolCalls,
-		Timeout:         opts.Timeout,
-		ClosingWindow:   opts.ClosingWindow,
-		ToolCalling:     opts.ToolCalling,
-		ResultMaxBytes:  opts.ResultMaxBytes,
-		TurnMaxBytes:    opts.TurnMaxBytes,
-		HistoryTurns:    opts.HistoryTurns,
-		ContextWindow:   opts.ContextWindow,
-		OutputTokens:    opts.OutputTokens,
-		ModelMaxOutput:  opts.ModelMaxOutput,
-		modelID:         opts.ModelID,
-		ResultStore:     opts.ResultStore,
-		sensitiveValues: map[string]struct{}{},
+		ID:                  newID(),
+		State:               AgentStateIdle,
+		Output:              make(chan Message, 64),
+		Input:               make(chan any, 16),
+		LLM:                 opts.LLM,
+		Tools:               opts.Tools,
+		Session:             opts.Session,
+		Approver:            opts.Approver,
+		Ask:                 opts.Ask,
+		QuestionEvent:       opts.QuestionEvent,
+		Recorder:            opts.Recorder,
+		ApprovalPolicy:      opts.ApprovalPolicy,
+		Tracer:              opts.Tracer,
+		Flow:                opts.Flow,
+		TurnUserID:          opts.TurnUserID,
+		TurnID:              opts.TurnID,
+		userMessageRecorded: opts.UserMessageRecorded,
+		AccessScope:         opts.AccessScope,
+		SkillContext:        opts.SkillContext,
+		SkillCatalog:        opts.SkillCatalog,
+		ConfigSnapshot:      opts.ConfigSnapshot,
+		suggestMemory:       opts.SuggestMemory,
+		recallMemory:        opts.RecallMemory,
+		MaxIterations:       opts.MaxIterations,
+		MaxToolCalls:        opts.MaxToolCalls,
+		Timeout:             opts.Timeout,
+		ClosingWindow:       opts.ClosingWindow,
+		ToolCalling:         opts.ToolCalling,
+		ResultMaxBytes:      opts.ResultMaxBytes,
+		TurnMaxBytes:        opts.TurnMaxBytes,
+		HistoryTurns:        opts.HistoryTurns,
+		ContextWindow:       opts.ContextWindow,
+		OutputTokens:        opts.OutputTokens,
+		ModelMaxOutput:      opts.ModelMaxOutput,
+		modelID:             opts.ModelID,
+		ResultStore:         opts.ResultStore,
+		sensitiveValues:     map[string]struct{}{},
 	}
 	if a.MaxIterations <= 0 {
 		a.MaxIterations = 100

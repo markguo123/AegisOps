@@ -114,7 +114,10 @@ type ChatRequest struct {
 	SessionID   string
 	// TurnID 由会话 API 在接收消息时分配（202 响应需要它）；为空时由 Agent 生成。
 	TurnID string
-	Query  string
+	// PreRegisteredTurn 表示首轮事务已写入用户消息和 pending Turn，Agent
+	// 不得重复追加用户消息。
+	PreRegisteredTurn bool
+	Query             string
 	// UserID 是发起本轮的产品内用户，用于 Turn/审计归属。
 	UserID string
 	// AllowAnySession 仅由具备 chat.manage.all 的管理员请求设置。
@@ -579,6 +582,7 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 	if req.UserID != "" && !req.AllowAnySession && sess.UserID != req.UserID {
 		return nil, fmt.Errorf("%w: session %s", session.ErrForbidden, req.SessionID)
 	}
+	sess.PendingFirstTurn = false
 	if sess.ToolContractVersion != tools.CatalogVersion || req.UserID != "" && req.ApprovalContext != sess.ApprovalContext {
 		sess.ApprovalGrants = nil
 		sess.ApprovedWrites = nil
@@ -593,6 +597,15 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 	cfg, selected, err := ResolveConfiguredModel(cfg, req.ModelID)
 	if err != nil {
 		return nil, err
+	}
+	if sess.Mode == session.ModeGeneral {
+		if _, err := sess.PlatformMode(); err != nil || req.UserID == "" || req.UserID != sess.UserID ||
+			req.KubeconfigPath != "" || req.AccessScope != nil || len(req.Skills) != 0 ||
+			req.Confirmation != nil || req.RequestCheck != nil || req.TargetCheck != nil ||
+			req.CoverageSnapshot != nil || req.ApprovalContext != "" || req.SkipPermissions {
+			return nil, session.ErrForbidden
+		}
+		return s.generalChat(ctx, cfg, selected, sess, req)
 	}
 	makeReader, makeWriter := s.newReader, s.newWriteRunner
 	if req.KubeconfigPath != "" {
@@ -829,14 +842,15 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 		ContextWindow:  cfg.Agent.ContextWindow,
 		// 输出预留按窗口计算，再按模型 profile 声明的真实最大输出封顶（D1）。
 		// cfg.LLM.MaxTokens 保持原值，扫描/诊断路径与配置校验不受影响。
-		OutputTokens:   agent.OutputBudget(cfg.Agent.ContextWindow, cfg.LLM.MaxTokens),
-		ModelMaxOutput: cfg.LLM.MaxTokens,
-		ModelID:        selected,
-		ResultStore:    s.resultStore,
-		DisabledTools:  cfg.Agent.DisabledTools,
-		TurnUserID:     req.UserID,
-		TurnID:         req.TurnID,
-		AccessScope:    req.AccessScope,
+		OutputTokens:        agent.OutputBudget(cfg.Agent.ContextWindow, cfg.LLM.MaxTokens),
+		ModelMaxOutput:      cfg.LLM.MaxTokens,
+		ModelID:             selected,
+		ResultStore:         s.resultStore,
+		DisabledTools:       cfg.Agent.DisabledTools,
+		TurnUserID:          req.UserID,
+		TurnID:              req.TurnID,
+		UserMessageRecorded: req.PreRegisteredTurn,
+		AccessScope:         req.AccessScope,
 	})
 	handedOff = true
 	go func() {
@@ -888,6 +902,11 @@ type persistTracer struct {
 
 func (t *persistTracer) TurnStarted(ctx context.Context, turn *session.Turn) {
 	if err := t.store.Turns().Create(ctx, turn); err != nil {
+		if errors.Is(err, store.ErrExists) {
+			if updateErr := t.store.Turns().Update(ctx, turn); updateErr == nil {
+				return
+			}
+		}
 		slog.Warn("chat: Turn 写入失败", "turn", turn.ID, "error", err)
 	}
 }
@@ -1453,21 +1472,21 @@ func boolPtr(v any) *bool {
 // Agent 行为的开关与预算，不含 endpoint/api key 等凭据与连接信息。
 func chatConfigSnapshot(cfg *config.Config, modelID string) string {
 	b, err := json.Marshal(map[string]any{
-		"model":                 modelID,
-		"tool_calling":          cfg.Agent.ToolCalling,
-		"max_iterations":        cfg.Agent.MaxIterations,
-		"max_tool_calls":        cfg.Agent.MaxToolCalls,
-		"timeout_seconds":       int(cfg.Agent.Timeout.Seconds()),
-		"context_window":        cfg.Agent.ContextWindow,
-		"output_tokens":         agent.OutputBudget(cfg.Agent.ContextWindow, cfg.LLM.MaxTokens),
-		"result_max_bytes":      cfg.Agent.ResultMaxBytes,
-		"turn_max_bytes":        cfg.Agent.TurnMaxBytes,
-		"approval_mode":         cfg.Agent.ApprovalMode,
-		"require_approval":      cfg.Agent.RequireApproval,
-		"secret_access":         cfg.Agent.Secret.Access,
-		"exec_shell_enabled":    cfg.Platform.Exec.ShellEnabled,
+		"model":                      modelID,
+		"tool_calling":               cfg.Agent.ToolCalling,
+		"max_iterations":             cfg.Agent.MaxIterations,
+		"max_tool_calls":             cfg.Agent.MaxToolCalls,
+		"timeout_seconds":            int(cfg.Agent.Timeout.Seconds()),
+		"context_window":             cfg.Agent.ContextWindow,
+		"output_tokens":              agent.OutputBudget(cfg.Agent.ContextWindow, cfg.LLM.MaxTokens),
+		"result_max_bytes":           cfg.Agent.ResultMaxBytes,
+		"turn_max_bytes":             cfg.Agent.TurnMaxBytes,
+		"approval_mode":              cfg.Agent.ApprovalMode,
+		"require_approval":           cfg.Agent.RequireApproval,
+		"secret_access":              cfg.Agent.Secret.Access,
+		"exec_shell_enabled":         cfg.Platform.Exec.ShellEnabled,
 		"exec_auto_approve_disabled": cfg.Platform.Exec.AutoApproveDisabled,
-		"disabled_tools":        cfg.Agent.DisabledTools,
+		"disabled_tools":             cfg.Agent.DisabledTools,
 	})
 	if err != nil {
 		return ""

@@ -83,6 +83,10 @@ type Session struct {
 	LastModified   time.Time        `json:"lastModified"`
 	// P7.5 会话置顶：置顶会话始终排最前（置顶集合内部按最近活跃排序）。
 	Pinned bool `json:"pinned,omitempty"`
+	// PendingFirstTurn 表示会话由新版 Web 的首发草稿创建，尚未受理首条消息。
+	// 这类记录只返回给创建请求的持有者，不进入历史列表；首轮登记与清除必须与
+	// 首条用户消息在同一事务内完成。旧客户端创建路径保持 false。
+	PendingFirstTurn bool `json:"pendingFirstTurn,omitempty"`
 	// P8.6 列表索引镜像（方案 15 §8.4）：正文落库时把这两项一并写进 sessions 的
 	// 独立列，列表页从此不必再 SELECT 正文。它们由 AddMessage/ClearMessages 与
 	// store 写入路径维护，读侧只消费。

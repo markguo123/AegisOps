@@ -38,7 +38,9 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 	a.decisionUnresolved = false
 	defer a.clearSensitiveValues()
 
-	a.Session.AddMessage(session.Message{Role: "user", Type: "text", Content: query})
+	if !a.userMessageRecorded {
+		a.Session.AddMessage(session.Message{Role: "user", Type: "text", Content: query})
+	}
 	a.Emit(Message{Source: SourceUser, Type: MessageTypeText, Payload: query})
 	a.audit(ctx, audit.ActionUserInput, map[string]any{"query": query})
 
@@ -428,9 +430,9 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 				}
 				a.turn.FailureCounts[code]++
 			}
-		if ok {
-			trackVerification(call, tr, pendingVerify)
-		}
+			if ok {
+				trackVerification(call, tr, pendingVerify)
+			}
 			// P7.4：摘要/形态/耗时/风险在本次执行时一次性计算，事件流与落库共用。
 			summary := a.redactSensitive(tools.ToolSummary(tr.Text))
 			displayType := presentation.DisplayType
@@ -1022,6 +1024,11 @@ func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approve
 	if a.decisionUnresolved || a.unknownWrite || a.Approver == nil || len(calls) < 2 {
 		return // 无 approver 或少于 2 个调用，走个体审批
 	}
+	if a.Session != nil && a.Session.Mode == session.ModeGeneral {
+		// General mode has no write/approval capability at all; never open an
+		// approval card even if a tool was registered by mistake.
+		return
+	}
 	// 收集需要审批的调用（非只读 + 未授权 + 未被硬拦截，或 shell 只读）。
 	type pending struct {
 		call llm.ToolCall
@@ -1143,6 +1150,17 @@ func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approve
 // executeTool 校验并执行单个工具调用；写操作先走审批（Approver）。
 // batchApproved=true 时跳过个体审批（已被批量审批预授权）。
 // 错误以 ToolResult 回传 LLM，不中断 Loop。
+// generalAllowedTool is the explicit allowlist for local helpers available in
+// general mode. Product knowledge tools arrive later through the same review.
+func generalAllowedTool(name string) bool {
+	switch name {
+	case "ask_user_question", "update_plan":
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApproved bool, record *sse.ToolCall) (result tools.ToolResult) {
 	// OTel 工具 span（V4 P3 D8）：span 名即工具名，input/output 脱敏后记录。
 	toolSpanStarted := time.Now()
@@ -1157,6 +1175,13 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 			a.audit(ctx, audit.ActionToolCallResponse, map[string]any{"name": call.Name, "contract_version": tools.CatalogVersion, "tool_call_id": call.ID, "status": "not_executed"})
 		}
 	}()
+	// Persisted mode is the final dispatch boundary even if an assembly error
+	// registers a cluster tool. Only local, non-cluster interaction helpers
+	// are allowed in general mode; new tools default to denied.
+	if a.Session != nil && a.Session.Mode == session.ModeGeneral && !generalAllowedTool(call.Name) {
+		a.audit(ctx, audit.ActionToolCallRequest, map[string]any{"name": call.Name, "tool_call_id": call.ID, "arguments": a.safeArguments(call.Arguments), "reason": "general_mode_boundary"})
+		return tools.ResultErrorWithCode(tools.ErrorPolicyDenied, "通用对话未开放此工具；请在已授权环境中新建集群对话。")
+	}
 	t, ok := a.Tools.Lookup(call.Name)
 	if !ok {
 		return tools.ResultError("unknown tool: " + call.Name)

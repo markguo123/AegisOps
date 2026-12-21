@@ -13,7 +13,7 @@ import (
 
 func TestGovernanceAuditFailurePreventsMutation(t *testing.T) {
 	chat := newFakeChat()
-	chat.sessions["s"] = &session.Session{ID: "s", UserID: "u-owner", Name: "original"}
+	chat.sessions["s"] = &session.Session{ID: "s", UserID: "u-owner", Cluster: "c", Coverage: []byte(`{"version":1,"clusterId":"c","targets":[{"clusterId":"c","actions":["read"]}]}`), Name: "original"}
 	s := New(chat, "model").WithPlatformAccess(&service.PlatformAccess{}).WithAudit(func(context.Context, store.AuditEvent) error { return errors.New("offline") })
 	handler := s.AuthenticatedHandler(ownershipResolver(map[string]string{"admin": "admin"}, map[string][]string{"admin": {"*"}}))
 	for _, tc := range []struct{ method, path, body string }{

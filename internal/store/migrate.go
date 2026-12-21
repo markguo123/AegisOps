@@ -14,7 +14,7 @@ import (
 
 // schemaVersion 是统一的逻辑 schema 版本。SQLite/MySQL 共用该版本号，
 // migrations 按版本逐个应用（P0.3/P1.12/P1.3）。只允许追加，禁止回跳。
-const schemaVersion = 23
+const schemaVersion = 25
 
 // migration 是一条单向升级步骤，通过 dialect 适配两个驱动。
 type migration struct {
@@ -80,6 +80,58 @@ var migrations = []migration{
 	{version: 21, name: "scoped cluster administrator bindings", up: migrateClusterRoleBindings},
 	{version: 22, name: "limited cluster delegation", up: migrateClusterDelegations},
 	{version: 23, name: "session mode index", up: migrateSessionMode},
+	{version: 24, name: "classify bound legacy platform sessions", up: migrateLegacySessionModes},
+	{version: 25, name: "durable first-send idempotency and pending drafts", up: migrateSessionIdempotency},
+}
+
+// migrateSessionIdempotency adds the draft visibility index and the durable
+// key mappings used by first-send idempotency. Keys store only keyed
+// fingerprints, never raw request bodies or model queries.
+func migrateSessionIdempotency(ctx context.Context, tx *sql.Tx, d dialect) error {
+	if _, err := tx.ExecContext(ctx, d.addColumn("sessions", column{
+		name: "pending_first_turn", kind: colBool, def: "0",
+	})); err != nil && !d.isDuplicateColumnErr(err) {
+		return err
+	}
+	tables := []tableSpec{
+		{
+			name: "session_idempotency_keys",
+			cols: []column{
+				{name: "user_id", kind: colText},
+				{name: "operation", kind: colText},
+				{name: "idem_key", kind: colText},
+				{name: "fingerprint", kind: colText},
+				{name: "session_id", kind: colText},
+				{name: "turn_id", kind: colText, def: "''"},
+				{name: "created_at", kind: colTime},
+				{name: "expires_at", kind: colTime},
+				{name: "invalidated_at", kind: colTimeOrNull},
+			},
+			primaryKey: []string{"user_id", "operation", "idem_key"},
+		},
+		{
+			name: "session_idempotency_secret",
+			cols: []column{
+				{name: "id", kind: colText, primary: true},
+				{name: "secret", kind: colText},
+				{name: "created_at", kind: colTime},
+			},
+		},
+	}
+	for _, table := range tables {
+		if _, err := tx.ExecContext(ctx, d.createTable(table)); err != nil {
+			return fmt.Errorf("create table %s: %w", table.name, err)
+		}
+	}
+	for _, idx := range []indexSpec{
+		{name: "idx_session_idem_session", table: "session_idempotency_keys", cols: "session_id"},
+		{name: "idx_session_idem_expires", table: "session_idempotency_keys", cols: "expires_at"},
+	} {
+		if _, err := tx.ExecContext(ctx, d.createIndex(idx.name, idx.table, idx.cols)); err != nil && !d.isDuplicateIndexErr(err) {
+			return fmt.Errorf("create index %s: %w", idx.name, err)
+		}
+	}
+	return nil
 }
 
 func migrateSessionMode(ctx context.Context, tx *sql.Tx, d dialect) error {

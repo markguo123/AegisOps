@@ -14,7 +14,7 @@ import (
 
 func TestApprovalAuditFailureAllowsRetry(t *testing.T) {
 	chat := newFakeChat()
-	chat.sessions["s"] = &session.Session{ID: "s", UserID: "u-owner"}
+	chat.sessions["s"] = &session.Session{ID: "s", UserID: "u-owner", Cluster: "c", Coverage: []byte(`{"version":1,"clusterId":"c","targets":[{"clusterId":"c","actions":["read"]}]}`)}
 	s := New(chat, "model").WithPlatformAccess(&service.PlatformAccess{})
 	s.pending["s"] = make(chan string, 1)
 	id, reply, done := s.newConfirmation("s", "")
@@ -51,7 +51,7 @@ func TestApprovalAuditFailureAllowsRetry(t *testing.T) {
 
 func TestPlatformConfirmationCannotPreapproveOrReplay(t *testing.T) {
 	chat := newFakeChat()
-	chat.sessions["s"] = &session.Session{ID: "s", UserID: "u-owner"}
+	chat.sessions["s"] = &session.Session{ID: "s", UserID: "u-owner", Cluster: "c", Coverage: []byte(`{"version":1,"clusterId":"c","targets":[{"clusterId":"c","actions":["read"]}]}`)}
 	s := New(chat, "model").WithPlatformAccess(&service.PlatformAccess{})
 	s.WithAudit(func(context.Context, store.AuditEvent) error { return nil })
 	s.pending["s"] = make(chan string, 1)
@@ -92,7 +92,7 @@ func (conflictingApprovalChat) CommitApproval(context.Context, string, string, s
 
 func TestApprovalCommitConflictDoesNotAuditSuccess(t *testing.T) {
 	chat := newFakeChat()
-	chat.sessions["s"] = &session.Session{ID: "s", UserID: "u-owner"}
+	chat.sessions["s"] = &session.Session{ID: "s", UserID: "u-owner", Cluster: "c", Coverage: []byte(`{"version":1,"clusterId":"c","targets":[{"clusterId":"c","actions":["read"]}]}`)}
 	server := New(conflictingApprovalChat{chat}, "model").WithPlatformAccess(&service.PlatformAccess{})
 	server.pending["s"] = make(chan string, 1)
 	id, reply, done := server.newConfirmation("s", "")

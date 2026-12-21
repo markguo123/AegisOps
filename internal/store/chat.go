@@ -66,6 +66,8 @@ type ChatCommit struct {
 	Events []sse.Event
 	// Session 非空时在同一事务内同步模型历史（终态提交使用）。
 	Session *session.Session
+	// Idempotency 非空时在同一事务内复核/登记首发幂等键。
+	Idempotency *ChatIdempotency
 }
 
 // ChatCommitResult 是提交结果。
@@ -76,6 +78,8 @@ type ChatCommitResult struct {
 	// Duplicate 表示同 CommandID 已提交过；Events 为当时提交的事件。
 	Duplicate bool
 	Events    []sse.Event
+	// Idempotency 是幂等键命中、失效或新建的结果。
+	Idempotency ChatIdempotencyResult
 }
 
 // ChatStore 是 Chat 展示事实源的存储能力（SQLite/MySQL 同时实现）。
@@ -99,8 +103,32 @@ func (s *dbStore) CommitChat(ctx context.Context, c ChatCommit) (ChatCommitResul
 	case strings.TrimSpace(c.CommandID) == "":
 		return ChatCommitResult{}, fmt.Errorf("commit chat: empty command id")
 	}
+	var idemKey []byte
+	if c.Idempotency != nil {
+		if strings.TrimSpace(c.Idempotency.UserID) == "" || strings.TrimSpace(c.Idempotency.Operation) == "" || strings.TrimSpace(c.Idempotency.Key) == "" {
+			return ChatCommitResult{}, fmt.Errorf("commit chat: invalid idempotency key")
+		}
+		var err error
+		idemKey, err = s.sessionIdempotencySecret(ctx)
+		if err != nil {
+			return ChatCommitResult{}, err
+		}
+	}
 	var result ChatCommitResult
 	err := s.withChatTx(ctx, func(tx *sql.Tx) error {
+		// 0. 首发幂等键必须先于任何写入检查：同键同内容返回原资源，
+		// 同键异内容或失效键按哨兵错误拒绝。
+		if c.Idempotency != nil {
+			found, res, err := s.checkChatIdempotencyTx(ctx, tx, c.Idempotency.UserID, c.Idempotency.Operation,
+				c.Idempotency.Key, c.Idempotency.Material, idemKey, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			if found {
+				result.Idempotency = res
+				return nil
+			}
+		}
 		// 1. 幂等：同命令 ID 已提交时直接返回当时结果。
 		dup, first, last, err := lookupChatCommit(ctx, tx, c.SessionID, c.CommandID)
 		if err != nil {
@@ -213,12 +241,39 @@ func (s *dbStore) CommitChat(ctx context.Context, c ChatCommit) (ChatCommitResul
 				return err
 			}
 		}
+		// 11. 幂等映射与业务写入同事务提交。原始请求内容不落库，只存带密钥指纹。
+		if c.Idempotency != nil {
+			turnID := ""
+			if c.Turn != nil {
+				turnID = c.Turn.ID
+			}
+			fp := idempotencyFingerprint(idemKey, c.Idempotency.UserID, c.Idempotency.Operation, c.Idempotency.Material)
+			if err := insertChatIdempotencyTx(ctx, tx, c.Idempotency, c.SessionID, turnID, fp, now); err != nil {
+				return err
+			}
+			result.Idempotency = ChatIdempotencyResult{SessionID: c.SessionID, TurnID: turnID}
+		}
 		result.Head, result.FirstSeq, result.LastSeq = seq, firstSeq, lastSeq
 		result.Events = committed
 		return nil
 	})
 	if err != nil {
+		if c.Idempotency != nil && errors.Is(err, ErrExists) {
+			hit, lookupErr := s.LookupChatIdempotency(ctx, c.Idempotency.UserID, c.Idempotency.Operation, c.Idempotency.Key, c.Idempotency.Material)
+			if lookupErr == nil && hit.Duplicate {
+				return ChatCommitResult{Idempotency: hit, Duplicate: true}, nil
+			}
+		}
 		return ChatCommitResult{}, err
+	}
+	if result.Idempotency.Conflict {
+		return result, ErrIdempotencyConflict
+	}
+	if result.Idempotency.Invalidated {
+		return result, ErrIdempotencyExpired
+	}
+	if result.Idempotency.Duplicate {
+		return result, nil
 	}
 	// 观测列在事务提交之后旁路补写：写失败只留痕，不得回滚已提交的交付。
 	for _, turn := range append([]*session.Turn{c.Turn}, c.ExtraTurns...) {

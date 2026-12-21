@@ -31,6 +31,9 @@ const props = defineProps<{
 }>()
 
 function clusterLabel(session: SessionSummary): string {
+  if (session.mode === 'general') {
+    return '通用对话'
+  }
   if (!session.clusterId) {
     return ''
   }

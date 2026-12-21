@@ -289,6 +289,9 @@ func (s *DiagnosticMemories) validSource(ctx context.Context, owner string, memo
 	if err != nil || source.UserID != owner || source.Cluster != memory.ClusterID {
 		return false
 	}
+	if mode, err := source.PlatformMode(); err != nil || mode != session.ModeCluster {
+		return false
+	}
 	turn, err := s.store.Turns().Get(ctx, memory.SourceTurnID)
 	return err == nil && turn.SessionID == source.ID && turn.UserID == owner && turn.Status == session.TurnDone
 }

@@ -1,0 +1,12 @@
+*
+!.gitignore
+!README.md
+!checklist.md
+!config.template.yaml
+!check.ps1
+!start.ps1
+!stop.ps1
+!probe.go
+!scenarios/
+scenarios/*
+!scenarios/v4.1-step1.md

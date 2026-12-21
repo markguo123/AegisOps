@@ -103,6 +103,85 @@ let pendingBranch: { sessionId: string; turnId: string; key: string } | undefine
 const composerRef = ref<InstanceType<typeof ComposerBox> | null>(null)
 const auth = useAuthStore()
 const {clusters,refresh:loadScope}=useClusterAccess()
+
+/**
+ * 未发送的通用草稿只保存在本页/本机内存，不创建服务端会话，也不占历史。
+ * 首次发送时生成 draftId，作为创建与首发的同一个 Idempotency-Key：
+ * 双击、丢响应重试、刷新后重试都复用它，由后端保证唯一会话与唯一首轮。
+ */
+interface GeneralDraft { key: string; sessionId?: string }
+
+const GENERAL_DRAFT_KEY = 'aegisops_general_draft'
+const GENERAL_DRAFT_ACTIVE = 'aegisops_general_draft_active'
+
+function draftStorageKey(): string {
+  return `${GENERAL_DRAFT_KEY}:${auth.user?.userId || 'anonymous'}`
+}
+
+function readGeneralDraft(): GeneralDraft | null {
+  try {
+    const raw = localStorage.getItem(draftStorageKey())
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<GeneralDraft>
+    if (typeof parsed.key !== 'string' || !parsed.key) return null
+    return {
+      key: parsed.key,
+      sessionId: typeof parsed.sessionId === 'string' ? parsed.sessionId : undefined,
+    }
+  } catch {
+    return null
+  }
+}
+
+function persistGeneralDraft(): void {
+  if (!generalDraft.value) {
+    localStorage.removeItem(draftStorageKey())
+    localStorage.removeItem(GENERAL_DRAFT_ACTIVE)
+    return
+  }
+  localStorage.setItem(draftStorageKey(), JSON.stringify(generalDraft.value))
+  localStorage.setItem(GENERAL_DRAFT_ACTIVE, '1')
+}
+
+const generalDraft = ref<GeneralDraft | null>(readGeneralDraft())
+
+function newGeneralDraft(): void {
+  generalDraft.value = { key: newIdempotencyKey() }
+  persistGeneralDraft()
+}
+
+function clearGeneralDraft(): void {
+  generalDraft.value = null
+  persistGeneralDraft()
+}
+
+/** 仅当会话尚未进入历史列表时，用本地草稿摘要撑起当前会话（不伪造消息数）。 */
+const draftSummary = computed<SessionSummary | null>(() => {
+  const draft = generalDraft.value
+  if (!draft?.sessionId || activeId.value !== draft.sessionId) return null
+  if (sessions.value.some((session) => session.id === draft.sessionId)) return null
+  return {
+    id: draft.sessionId,
+    name: '新会话',
+    mode: 'general',
+    state: 'active',
+    ownerId: auth.user?.userId,
+    messageCount: 0,
+    lastModified: new Date().toISOString(),
+  }
+})
+
+function startGeneralDraft(): void {
+  showClusterPicker.value = false
+  mobileDrawerOpen.value = false
+  activeId.value = null
+  sessionStorage.removeItem(ACTIVE_SESSION_KEY)
+  sending.value = false
+  input.value = ''
+  newGeneralDraft()
+  void nextTick(() => composerRef.value?.focus())
+}
+
 const showClusterPicker = ref(false)
 const clusterQuery = ref('')
 const creatingSession = ref(false)
@@ -159,7 +238,7 @@ const route = useRoute()
 const router = useRouter()
 
 const activeSession = computed(
-  () => sessions.value.find((session) => session.id === activeId.value) ?? null,
+  () => sessions.value.find((session) => session.id === activeId.value) ?? draftSummary.value,
 )
 
 /** 会话列表/审批卡展示集群名：ID 是稳定绑定，名称只是可读标签。 */
@@ -198,13 +277,23 @@ const viewingOthersSession = computed(
 )
 
 const showScopeWelcome = computed(() => {
-  if (!activeSession.value || activeSession.value.messageCount > 0) {
+  if (!activeSession.value) {
+    return Boolean(generalDraft.value) && stream.turns.value.length === 0 && stream.items.value.length === 0
+  }
+  if (activeSession.value.messageCount > 0) {
     return false
   }
   return stream.turns.value.length === 0 && stream.items.value.length === 0
 })
 
 const scopeWelcome = computed(() => {
+  if (activeSession.value?.mode === 'general' || (!activeSession.value && generalDraft.value)) {
+    return {
+      title: '通用对话',
+      hint: '可直接咨询或编写配置。需要访问真实环境时，可申请权限；生成内容不会自动执行。',
+      tags: ['未连接集群', '不发起 Kubernetes 请求'],
+    }
+  }
   const c=clusters.value.find(c=>c.id===activeSession.value?.clusterId)
   return {title:c?'授权集群：'+c.name:'没有可用的集群授权',hint:'集群对象与命名空间分别授权，写操作需要确认。',tags:c?.access.rules.map(r=>(r.scopeType==='cluster'?'集群对象':r.namespaces?.join('、'))+'：'+r.actions.join('、'))??[]}
 
@@ -254,7 +343,13 @@ async function loadSessions(): Promise<void> {
   loading.value = true
   try {
     sessions.value = await listSessions()
-    if (activeId.value && !sessions.value.some((session) => session.id === activeId.value)) {
+    const draft = generalDraft.value
+    if (draft?.sessionId && sessions.value.some((session) => session.id === draft.sessionId)) {
+      // 首轮已入库并进入历史：本地草稿标识不再参与创建/首发重试。
+      clearGeneralDraft()
+    }
+    if (activeId.value && !sessions.value.some((session) => session.id === activeId.value) &&
+      generalDraft.value?.sessionId !== activeId.value) {
       activeId.value = null
       sessionStorage.removeItem(ACTIVE_SESSION_KEY)
     }
@@ -368,8 +463,8 @@ async function createForCluster(id: string): Promise<void> {
 
 async function handleCreate(): Promise<void> {
   await loadScope()
-  if (clusters.value.length === 0) { ElMessage.warning('没有可用集群，请联系管理员'); return }
-  if (clusters.value.length === 1) { await createForCluster(clusters.value[0]!.id); return }
+  // 选择器始终置顶「通用对话」；零授权时无集群可选，直接进入通用草稿。
+  if (clusters.value.length === 0) { startGeneralDraft(); return }
   clusterQuery.value = ''
   showClusterPicker.value = true
 }
@@ -453,7 +548,8 @@ function newIdempotencyKey(): string {
 
 async function handleSend(): Promise<void> {
   const raw = input.value.trim()
-  if (!activeId.value || !raw || sending.value || stream.running.value) {
+  const hasGeneralDraft = !activeId.value && Boolean(generalDraft.value)
+  if ((!activeId.value && !hasGeneralDraft) || !raw || sending.value || stream.running.value) {
     return
   }
   if (diagnosticMemories.value && /^(?:请)?(?:帮我)?(?:记住|保留|保存)(?:刚才|这次|本轮)(?:的)?(?:排查方法|排查经验|诊断经验)[。！!]?$/u.test(raw)) {
@@ -487,12 +583,42 @@ async function handleSend(): Promise<void> {
   sending.value = true
   input.value = ''
   try {
-    await sendMessage(activeId.value, {
+    let sessionId = activeId.value
+    let idempotencyKey = newIdempotencyKey()
+    if (!sessionId) {
+      // 通用首发：创建会话与首条消息共用一个 draftId。创建响应丢失时，
+      // 重试会由服务端同键返回原会话，不会新建第二个空会话。
+      const draft = generalDraft.value ?? { key: newIdempotencyKey() }
+      generalDraft.value = draft
+      persistGeneralDraft()
+      idempotencyKey = draft.key
+      if (!draft.sessionId) {
+        const session = await createSession({ mode: 'general', idempotencyKey: draft.key })
+        draft.sessionId = session.id
+        persistGeneralDraft()
+        activeId.value = session.id
+        sessionStorage.setItem(ACTIVE_SESSION_KEY, session.id)
+      }
+      if (!draft.sessionId) throw new Error('会话创建未返回标识')
+      sessionId = draft.sessionId
+    } else if (generalDraft.value?.sessionId === sessionId) {
+      // 已创建但首轮尚未确认受理：继续复用同一个 draftId。
+      idempotencyKey = generalDraft.value.key
+    }
+    const result = await sendMessage(sessionId, {
       query: cleaned || raw,
       modelId: nextModel.value || undefined,
       skills: names,
-      idempotencyKey: newIdempotencyKey(),
+      idempotencyKey,
     })
+    if (generalDraft.value?.sessionId === sessionId) {
+      // 首轮已受理（含 duplicate 重放）。后续消息由 activeId 走独立请求键。
+      clearGeneralDraft()
+    }
+    if (result.duplicate) {
+      void stream.resync()
+    }
+    await loadSessions()
   } catch (error) {
     sending.value = false
     if (!input.value) input.value = raw
@@ -658,12 +784,39 @@ async function applyClusterEntry(): Promise<void> {
   }
 }
 
+async function restoreGeneralDraftState(): Promise<void> {
+  const draft = generalDraft.value
+  if (activeId.value) {
+    if (sessions.value.some((session) => session.id === activeId.value)) {
+      if (draft?.sessionId === activeId.value) clearGeneralDraft()
+      return
+    }
+    if (draft?.sessionId === activeId.value) {
+      // 待首发草稿被历史列表隐藏是预期行为；用只读时间线确认它仍存在，
+      // 已删除/过期的草稿不能凭本地记录复活。
+      try {
+        await fetchTimeline(activeId.value)
+        return
+      } catch {
+        clearGeneralDraft()
+      }
+    }
+    activeId.value = null
+    sessionStorage.removeItem(ACTIVE_SESSION_KEY)
+  }
+  if (!generalDraft.value || (generalDraft.value.sessionId && !sessions.value.some((s) => s.id === generalDraft.value?.sessionId))) {
+    // 落页即一个新草稿：只存在本地，首次发送才创建服务端会话。
+    newGeneralDraft()
+  }
+}
+
 onMounted(async () => {
   void refreshModels()
   await loadSessions()
   await loadScope()
   await applySessionEntry()
   await applyClusterEntry()
+  await restoreGeneralDraftState()
 })
 
 // 会话切换：先由 connect 内部 clear() 中止旧连接，再订阅新会话。
@@ -716,13 +869,16 @@ watch(
 <template>
   <section class="chat-page" :class="{ 'ctx-collapsed': conversationsCollapsed }">
     <el-dialog v-model="showClusterPicker" title="选择对话集群" width="420px" append-to-body>
-      <p class="cluster-dialog-hint">选择后创建新会话，已有会话仍绑定原集群。</p>
+      <p class="cluster-dialog-hint">默认进入通用对话；选择集群后创建新会话，已有会话仍绑定原集群。</p>
       <el-input v-model="clusterQuery" placeholder="搜索集群" clearable aria-label="搜索集群" />
       <div class="cluster-dialog-list">
+        <button class="cluster-dialog-option" type="button" :disabled="creatingSession" @click="startGeneralDraft">
+          通用对话 <span>无需集群授权，直接输入 ›</span>
+        </button>
         <button v-for="cluster in matchingClusters" :key="cluster.id" class="cluster-dialog-option" type="button" :disabled="creatingSession" @click="createForCluster(cluster.id)">
           {{ cluster.name }} <span>开始集群对话 ›</span>
         </button>
-        <p v-if="!matchingClusters.length">没有匹配的集群</p>
+        <p v-if="!matchingClusters.length">没有匹配的集群，仍可使用通用对话</p>
       </div>
     </el-dialog>
     <ConversationList
@@ -761,7 +917,7 @@ watch(
           @click="mobileDrawerOpen = true"
         />
         <div class="chat-heading">
-          <h2>{{ activeSession?.name || '未选择会话' }}</h2>
+          <h2>{{ activeSession?.name || (generalDraft ? '新会话' : '未选择会话') }}</h2>
           <span v-if="activeSession" class="chat-id" :title="activeSession.id">
             {{ activeSession.id }}
           </span>
@@ -772,7 +928,7 @@ watch(
             :turn-id="latestTurn?.turn_id" @source="openMemorySource" />
           <el-button v-if="branchOrigin" text size="small" @click="openBranchSource">继承历史问答 · 查看来源</el-button>
           <span class="cluster-badge" :title="activeSession.clusterId || ''">
-            目标集群：{{ activeClusterName || '未绑定' }}
+            {{ activeSession.mode === 'general' ? '模式：通用对话' : `目标集群：${activeClusterName || '未绑定'}` }}
           </span>
           <span class="owner-badge" :title="activeOwnerName">
             创建者：{{ activeOwnerName || '未知' }}
@@ -786,7 +942,7 @@ watch(
         </div>
       </header>
       <div class="chat-body">
-        <template v-if="activeSession">
+        <template v-if="activeSession || generalDraft">
           <main class="chat-stream">
             <header class="stream-bar">
               <div class="stream-state">
@@ -861,7 +1017,7 @@ watch(
           :models="modelOptions"
           :model-labels="modelLabels"
           @select-model="selectedModel = $event"
-          :disabled="!activeSession"
+          :disabled="!activeSession && !generalDraft"
           :sending="sending || stream.running.value"
           :stopping="stoppingSession === activeId"
           :can-use-skills="canUseSkills"

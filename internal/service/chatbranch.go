@@ -23,7 +23,8 @@ func (s *chatService) BranchSession(ctx context.Context, source *session.Session
 	}
 	if existing, err := s.store.Sessions().Get(ctx, branchID); err == nil {
 		if existing.UserID == source.UserID && existing.Branch != nil &&
-			existing.Branch.SessionID == source.ID && existing.Branch.TurnID == turnID {
+			existing.Branch.SessionID == source.ID && existing.Branch.TurnID == turnID &&
+			existing.Mode == source.Mode && existing.Cluster == source.Cluster && existing.Namespace == source.Namespace {
 			return recheck()
 		}
 		return store.ErrExists
