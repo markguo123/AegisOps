@@ -42,15 +42,20 @@ func (s *chatService) EnsureChatDisplay(ctx context.Context, sessionID string) e
 		}
 		return err
 	}
+	head, _, err := cs.ChatHead(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	// 已有规范事件日志的会话不需要迁移：实时回合自己写入的 message/usage 才是权威，
+	// 再按 messages 重放会把 usage、finish_reason 覆盖成来源缺失的空值。
+	if head > 0 {
+		return cs.MarkLegacyMigrated(ctx, sessionID, "", 0)
+	}
 	if len(sess.Messages) == 0 {
 		// 没有历史正文：登记标记，避免每次读会话都重新检查。
 		return cs.MarkLegacyMigrated(ctx, sessionID, "", 0)
 	}
 	commit, digest, count, err := buildLegacyCommit(ctx, s.store, sess)
-	if err != nil {
-		return err
-	}
-	head, _, err := cs.ChatHead(ctx, sessionID)
 	if err != nil {
 		return err
 	}
