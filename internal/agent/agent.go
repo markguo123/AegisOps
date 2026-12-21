@@ -92,6 +92,12 @@ type Options struct {
 	RecallMemory   func(context.Context) (string, []string)
 	// ApprovalPolicy 是统一的写操作审批决策；nil 时采用 strict + 要求审批（等价 v1）。
 	ApprovalPolicy *approval.Policy
+	// Capabilities 是本轮生效的产品能力事实（V4.1.0 §3.2）。service 层按真实
+	// 配置与注册结果构造；零值等价于「只有通用对话」，不会被误认为能力齐全。
+	Capabilities CapabilityFacts
+	// UsageGuard 是平台级用量限制守卫（每用户速率/并发/日 token 预算）；
+	// nil 表示该实例不做用量限制（CLI 场景）。
+	UsageGuard *UsageGuard
 
 	MaxIterations int
 	MaxToolCalls  int
@@ -131,6 +137,9 @@ type Agent struct {
 	decisionUnresolved  bool
 	Recorder            audit.Recorder
 	ApprovalPolicy      *approval.Policy
+	Capabilities        CapabilityFacts
+	UsageGuard          *UsageGuard
+	usageTurn           *UsageTurn
 	Tracer              Tracer
 	Flow                Flow
 	TurnUserID          string
@@ -189,6 +198,8 @@ func New(opts Options) *Agent {
 		QuestionEvent:       opts.QuestionEvent,
 		Recorder:            opts.Recorder,
 		ApprovalPolicy:      opts.ApprovalPolicy,
+		Capabilities:        opts.Capabilities,
+		UsageGuard:          opts.UsageGuard,
 		Tracer:              opts.Tracer,
 		Flow:                opts.Flow,
 		TurnUserID:          opts.TurnUserID,

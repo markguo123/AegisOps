@@ -202,6 +202,20 @@ type AgentConfig struct {
 	Create        CreateConfig  `mapstructure:"create"`
 	Secret        SecretConfig  `mapstructure:"secret"`
 	ExecPod       ExecPodConfig `mapstructure:"exec_pod"`
+	Usage         UsageConfig   `mapstructure:"usage"`
+}
+
+// UsageConfig 是按用户计量的基础对话额度（V4.1.0 步骤 2）。三个维度都是
+// 平台级配置、对每个用户分别计量；某个维度为 0 表示该维度不限制。
+// 它是运行约束而不是授权：额度用尽只停止继续调用模型，不改变 Kubernetes 权限。
+type UsageConfig struct {
+	Enabled bool `mapstructure:"enabled"`
+	// RequestsPerMinute 是每个用户滑动一分钟窗口内的对话回合上限。
+	RequestsPerMinute int `mapstructure:"requests_per_minute"`
+	// ConcurrentTurns 是每个用户同时进行中的对话回合上限。
+	ConcurrentTurns int `mapstructure:"concurrent_turns"`
+	// TokenBudgetPerDay 是每个用户每个自然日的模型 token 上限（输入+输出）。
+	TokenBudgetPerDay int `mapstructure:"token_budget_per_day"`
 }
 
 type ExecPodConfig struct {
@@ -248,6 +262,13 @@ type SecretConfig struct {
 	// Dedicated authorized UI reveal uses a separate non-persistent response.
 	ReadApproval string `mapstructure:"read_approval"`
 }
+
+// Secret access modes (agent.secret.access). read_write is intentionally absent.
+const (
+	SecretAccessOff          = "off"
+	SecretAccessCreateOnly   = "create_only"
+	SecretAccessReadOnDemand = "read_on_demand"
+)
 
 // Secret read approval modes (agent.secret.read_approval).
 const (
@@ -534,6 +555,11 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("agent.exec_pod.max_output_bytes", 65536)
 	v.SetDefault("agent.exec_pod.max_concurrent_per_instance", 8)
 	v.SetDefault("agent.exec_pod.max_concurrent_per_user", 2)
+	// 基础对话额度（V4.1.0 步骤 2）：按用户分别计量，0 表示该维度不限制。
+	v.SetDefault("agent.usage.enabled", false)
+	v.SetDefault("agent.usage.requests_per_minute", 20)
+	v.SetDefault("agent.usage.concurrent_turns", 3)
+	v.SetDefault("agent.usage.token_budget_per_day", 2_000_000)
 
 	v.SetDefault("webui.addr", "127.0.0.1:8081")
 
@@ -768,6 +794,10 @@ func (c *Config) Validate() error {
 	}
 	if err := validateSecretReadApproval(c.Agent.Secret.Access, c.Agent.Secret.ReadApproval); err != nil {
 		return err
+	}
+	u := c.Agent.Usage
+	if u.RequestsPerMinute < 0 || u.ConcurrentTurns < 0 || u.TokenBudgetPerDay < 0 {
+		return fmt.Errorf("agent.usage: requests_per_minute, concurrent_turns and token_budget_per_day must be >= 0 (0 disables that dimension)")
 	}
 	if c.WebUI.Addr == "" {
 		return fmt.Errorf("webui.addr must not be empty")

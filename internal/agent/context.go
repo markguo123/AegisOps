@@ -224,9 +224,17 @@ func (a *Agent) prepareContext(ctx context.Context, messages []llm.Message, sche
 			break
 		}
 
+		if err := a.usageTurn.Reserve(requestEstimate + req.MaxTokens); err != nil {
+			break
+		}
 		*remaining--
 		a.audit(compactCtx, audit.ActionLLMRequest, map[string]any{"operation": "context_compaction", "input_estimate": requestEstimate})
 		resp, err := a.LLM.Chat(compactCtx, req)
+		actualTokens := 0
+		if resp != nil {
+			actualTokens = resp.Usage.TotalTokens
+		}
+		a.usageTurn.Settle(actualTokens)
 		if resp != nil {
 			usage = addUsage(usage, resp.Usage)
 			a.audit(compactCtx, audit.ActionLLMResponse, map[string]any{"operation": "context_compaction", "usage": resp.Usage})

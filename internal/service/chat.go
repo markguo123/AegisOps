@@ -211,6 +211,9 @@ type chatService struct {
 	// resolveCfg 非空时每轮 Chat 用它取生效配置（P6.1，配置中心 + env 覆盖）。
 	resolveCfg  RuntimeConfigResolver
 	resultStore agent.ResultStore
+	// usage 是按用户计量的对话额度守卫（V4.1.0 步骤 2）。必须跨回合共享；
+	// 为 nil 时按当前生效配置惰性创建（额度全为 0 即不限制）。
+	usage *agent.UsageGuard
 }
 
 // NewChat 创建二期 Agent 服务。
@@ -255,6 +258,11 @@ func newChat(cfg *config.Config, newReader func() (scanner.Reader, error), llmFa
 		newWriteRunner:  newWriteRunner,
 		proposals:       tools.NewProposalStore(),
 		store:           st,
+		usage: agent.NewUsageGuard(agent.UsageLimits{
+			RequestsPerMinute: cfg.Agent.Usage.RequestsPerMinute,
+			ConcurrentTurns:   cfg.Agent.Usage.ConcurrentTurns,
+			TokenBudgetPerDay: cfg.Agent.Usage.TokenBudgetPerDay,
+		}),
 	}
 	if recovery, ok := st.(interface{ RecoverChatRuns(context.Context) error }); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -851,6 +859,8 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 		TurnID:              req.TurnID,
 		UserMessageRecorded: req.PreRegisteredTurn,
 		AccessScope:         req.AccessScope,
+		Capabilities:        s.capabilityFacts(cfg, "cluster"),
+		UsageGuard:          s.usageGuard(cfg),
 	})
 	handedOff = true
 	go func() {

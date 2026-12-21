@@ -160,6 +160,32 @@ func TestPatchGroupValidatesWholeBatch(t *testing.T) {
 	}
 }
 
+func TestChatUsageSwitchRuntime(t *testing.T) {
+	svc := New(newTestStore(t))
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	base, err := config.Load(config.LoadOptions{ConfigFile: path, NoEnv: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"true", "false"} {
+		_, err := svc.PatchGroup(ctx, GroupModel, patch(t, `{"chat_usage_enabled":`+value+`}`), Actor{UserID: "admin"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := svc.LoadRuntimeConfig(ctx, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Agent.Usage.Enabled != (value == "true") {
+			t.Fatalf("saved switch %s not applied", value)
+		}
+	}
+}
+
 func TestPatchGroupPersistsAndAudits(t *testing.T) {
 	st := newTestStore(t)
 	svc := New(st)

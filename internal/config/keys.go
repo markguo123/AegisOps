@@ -54,10 +54,15 @@ var platformStaticEngineKeys = map[string]bool{
 	"agent.exec_pod.max_output_bytes":            true,
 	"agent.exec_pod.max_concurrent_per_instance": true,
 	"agent.exec_pod.max_concurrent_per_user":     true,
-	"report.directory":                           true,
-	"report.format":                              true,
-	"agent.session_dir":                          true,
-	"agent.audit_dir":                            true,
+	// 基础对话额度（V4.1.0 步骤 2）：按用户计量的运行约束，属实例级容量参数，
+	// 与 exec_pod 上限一样只在静态文件里调（配置中心动态键不含 agent.usage）。
+	"agent.usage.requests_per_minute":  true,
+	"agent.usage.concurrent_turns":     true,
+	"agent.usage.token_budget_per_day": true,
+	"report.directory":                 true,
+	"report.format":                    true,
+	"agent.session_dir":                true,
+	"agent.audit_dir":                  true,
 	// 审计文件副本开关（P8.0）：审计事实源是平台库 audit_events，jsonl 只是可选
 	// 副本，属「这台实例的落盘形状」，不进配置中心动态键。
 	"agent.audit_file_copy": true,

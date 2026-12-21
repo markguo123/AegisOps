@@ -46,7 +46,7 @@ const canWrite = computed(() => hasPermission(permissionsOf(auth.role), PERM.set
 const modelChoices = ref<ModelProfile[]>([])
 const modelAdvanced = ref(false)
 const modelLimits = ref(false)
-const modelRoutingKeys = ['enabled', 'default_chat_model', 'scan_model']
+const modelRoutingKeys = ['enabled', 'default_chat_model', 'scan_model', 'chat_usage_enabled']
 const legacyModelKeys = ['provider', 'api_format', 'base_url', 'api_key', 'model', 'chat_models', 'max_tokens']
 function visibleField(item: SettingsItem) {
   if (activeGroup.value === 'mcp') return item.key !== 'servers'

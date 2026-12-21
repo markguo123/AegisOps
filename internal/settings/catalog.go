@@ -85,6 +85,7 @@ var catalog = map[string][]Definition{
 		{Key: "model_profiles", Kind: KindJSON, Default: []any{}, Sensitive: true, Source: "llm.model_profiles", Desc: "独立AI 助手模型配置（加密存储）"},
 		{Key: "temperature", Kind: KindFloat, Default: 0.1, Min: 0, Max: 2, Source: "llm.temperature", Desc: "采样温度"},
 		{Key: "max_tokens", Kind: KindInt, Default: 4096, Min: 1, Source: "llm.max_tokens", Desc: "单次回复上限"},
+		{Key: "chat_usage_enabled", Kind: KindBool, Default: false, Source: "agent.usage.enabled", Desc: "启用对话用量限制（每用户请求频率、并发回合和每日 Token 预算）"},
 		{Key: "max_input_tokens", Kind: KindInt, Default: 8192, Min: 1, Source: "llm.max_input_tokens", Desc: "单条输入上限"},
 		{Key: "max_total_tokens", Kind: KindInt, Default: 32768, Min: 1, Source: "llm.max_total_tokens", Desc: "会话累计上限"},
 		{Key: "max_findings", Kind: KindInt, Default: 30, Min: 1, Source: "llm.max_findings", Desc: "诊断结论条数上限"},

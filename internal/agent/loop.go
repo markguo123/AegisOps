@@ -79,6 +79,18 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 		}
 	}()
 
+	// V4.1.0 步骤 2：平台用量额度必须在任何模型调用与集群操作之前预检。
+	// 额度用尽是中性能力边界，不是故障：交付可读结论，不调用模型，也不产生
+	// 任何集群操作，更不能给出“已完成/已修复”一类未经执行的声明。
+	usageTurn, usageErr := a.UsageGuard.BeginTurn(a.TurnUserID)
+	if usageErr != nil {
+		a.audit(ctx, "usage_limit", map[string]any{"code": usageLimitCode(usageErr)})
+		a.flowNotice(ctx, sse.NoticeWarning, usageLimitCode(usageErr), usageErr.Error())
+		return a.deliverFinal(ctx, nil, usageErr.Error(), llm.TokenUsage{}, "", TerminalReasonUsageLimit, 0, false)
+	}
+	a.usageTurn = usageTurn
+	defer func() { usageTurn.End() }()
+
 	mode := a.ToolCalling
 	if mode != "shim" {
 		mode = "native" // auto 起始按 native，不支持时降级 shim
@@ -127,10 +139,15 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 		finalPass := closingReason != "" || iter == a.MaxIterations-1
 		if finalPass {
 			req.JSONMode = false
-		} else if mode == "native" {
-			req.Tools = a.Tools.SchemasForContext(ctx, a.AccessScope)
 		} else {
-			req.JSONMode = true
+			a.unavailableTools = a.Tools.Unavailable(ctx)
+			specs := a.visibleSpecs()
+			msgs[0].Content = a.renderPrompt(mode, specs) + podContext
+			if mode == "native" {
+				req.Tools = specs
+			} else {
+				req.JSONMode = true
+			}
 		}
 		prepared, compactUsage, budgetErr := a.prepareContext(ctx, msgs, req.Tools, query, &compactionRequests, meter)
 		usage = addUsage(usage, compactUsage)
@@ -189,12 +206,24 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			requestAudit["memory_ids"] = memoryIDs
 		}
 		a.audit(ctx, audit.ActionLLMRequest, requestAudit)
+		// 日 token 预算按「输入估算 + 输出预留」预扣；超出即收口，不发起请求。
+		if reserveErr := a.usageTurn.Reserve(rawEstimate + req.MaxTokens); reserveErr != nil {
+			a.audit(ctx, "usage_limit", map[string]any{"code": usageLimitCode(reserveErr)})
+			a.flowNotice(ctx, sse.NoticeWarning, usageLimitCode(reserveErr), reserveErr.Error())
+			return a.deliverFinal(ctx, reason, reserveErr.Error(), usage, "", TerminalReasonUsageLimit, toolCallsTotal, false)
+		}
 		// 每次模型调用有自己的消息与 invocation_id；正文先建立 part 再接收增量。
 		a.beginFlowMessage(ctx)
 		a.flowTurnStatus(ctx, sse.TurnRunning, "", sse.ActivityGenerating, "")
 		modelStarted := time.Now()
 		spanCtx, modelSpan := startModelSpan(ctx, a.modelID)
 		resp, streamed, err := a.chatOnce(spanCtx, mode, req)
+		// 立即按真实用量结算，释放未被使用的预留；失败/重试路径同样结算。
+		actualTokens := 0
+		if resp != nil {
+			actualTokens = resp.Usage.TotalTokens
+		}
+		a.usageTurn.Settle(actualTokens)
 		usageView := tokenUsageView{model: a.modelID}
 		if resp != nil {
 			usageView.prompt = resp.Usage.PromptTokens
@@ -209,6 +238,12 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			return "", usage, ctx.Err()
 		}
 		if err != nil {
+			var limitErr *UsageLimitError
+			if errors.As(err, &limitErr) {
+				a.interruptFlowMessage(ctx, nil)
+				a.audit(ctx, "usage_limit", map[string]any{"code": limitErr.Code})
+				return a.deliverFinal(ctx, reason, limitErr.Error(), usage, "", TerminalReasonUsageLimit, toolCallsTotal, false)
+			}
 			// Recover once, before any assistant output or new tool execution.
 			if !streamed && !budget.Unavailable && meter.inputLimit == 0 && len(msgs) > 2 && isContextLengthError(err) {
 				a.interruptFlowMessage(ctx, err)
@@ -629,6 +664,9 @@ func (a *Agent) chatOnce(ctx context.Context, mode string, req llm.ChatRequest) 
 		}
 		// 流式失败且未发出任何增量：回退非流式 Chat（自带重试），避免双倍 LLM 调用。
 		a.audit(ctx, "stream_fallback", map[string]any{"reason": err.Error()})
+		if reserveErr := a.reserveFallback(req, resp); reserveErr != nil {
+			return nil, false, reserveErr
+		}
 		resp, err = a.LLM.Chat(ctx, req)
 		return resp, false, err
 	}
@@ -642,6 +680,15 @@ func (a *Agent) chatOnce(ctx context.Context, mode string, req llm.ChatRequest) 
 		}
 	}
 	return resp, true, err
+}
+
+func (a *Agent) reserveFallback(req llm.ChatRequest, previous *llm.ChatResponse) error {
+	actual := 0
+	if previous != nil {
+		actual = previous.Usage.TotalTokens
+	}
+	a.usageTurn.Settle(actual)
+	return a.usageTurn.Reserve(EstimateRequestTokens(req.Messages, req.Tools) + req.MaxTokens)
 }
 
 func (a *Agent) chatOnceTyped(ctx context.Context, sc llm.TypedStreamClient, req llm.ChatRequest) (*llm.ChatResponse, bool, error) {
@@ -681,6 +728,9 @@ func (a *Agent) chatOnceTyped(ctx context.Context, sc llm.TypedStreamClient, req
 			return resp, false, err
 		}
 		a.audit(ctx, "stream_fallback", map[string]any{"reason": err.Error()})
+		if reserveErr := a.reserveFallback(req, resp); reserveErr != nil {
+			return nil, false, reserveErr
+		}
 		resp, err = a.LLM.Chat(ctx, req)
 		return resp, false, err
 	}

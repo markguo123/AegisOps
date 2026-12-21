@@ -81,8 +81,25 @@ func (a *Agent) closeTurn(ctx context.Context, msgs []llm.Message, usage llm.Tok
 	if err == nil {
 		req.Messages = prepared
 	}
+	// 收口轮同样是模型调用，必须走同一套日 token 预算：预留失败即交付中性
+	// 额度说明并终止，不再发起请求（避免收口轮本身超支）。
+	if reserveErr := a.usageTurn.Reserve(EstimateRequestTokens(req.Messages, nil) + req.MaxTokens); reserveErr != nil {
+		a.audit(closeCtx, "usage_limit", map[string]any{"reason": reason, "code": usageLimitCode(reserveErr)})
+		a.flowNotice(closeCtx, sse.NoticeWarning, usageLimitCode(reserveErr), reserveErr.Error())
+		return a.deliverFinal(closeCtx, step, reserveErr.Error(), usage, "", TerminalReasonUsageLimit, toolCalls, false)
+	}
 	a.beginFlowMessage(closeCtx)
 	resp, _, chatErr := a.chatOnce(closeCtx, "native", req)
+	// 与主循环同口径：立即按真实用量结算，释放未使用的预留。
+	actualTokens := 0
+	if resp != nil {
+		actualTokens = resp.Usage.TotalTokens
+	}
+	a.usageTurn.Settle(actualTokens)
+	var limitErr *UsageLimitError
+	if errors.As(chatErr, &limitErr) {
+		return a.deliverFinal(closeCtx, step, limitErr.Error(), usage, "", TerminalReasonUsageLimit, toolCalls, false)
+	}
 	finishReason := ""
 	if resp != nil {
 		usage = addUsage(usage, resp.Usage)

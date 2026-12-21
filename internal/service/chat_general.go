@@ -49,6 +49,8 @@ func (s *chatService) generalChat(ctx context.Context, cfg *config.Config, selec
 		OutputTokens:   agent.OutputBudget(cfg.Agent.ContextWindow, cfg.LLM.MaxTokens),
 		ModelMaxOutput: cfg.LLM.MaxTokens, ModelID: selected,
 		TurnUserID: req.UserID, TurnID: req.TurnID, UserMessageRecorded: req.PreRegisteredTurn,
+		Capabilities: s.capabilityFacts(cfg, "general"),
+		UsageGuard:   s.usageGuard(cfg),
 	})
 	go s.runChat(runCtx, ag, sess, req, events, recorder, writer, cancel, scope)
 	return events, nil
