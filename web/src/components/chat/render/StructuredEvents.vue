@@ -16,7 +16,7 @@ const props = withDefaults(
 const COLUMNS = ['lastTimestamp', 'type', 'reason', 'message']
 
 const records = computed<Record<string, unknown>[]>(() =>
-  (props.events ?? []).filter(
+  (Array.isArray(props.events) ? props.events : []).filter(
     (event): event is Record<string, unknown> => !!event && typeof event === 'object' && !Array.isArray(event),
   ),
 )

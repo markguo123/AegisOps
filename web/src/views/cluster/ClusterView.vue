@@ -514,6 +514,7 @@ onMounted(loadWorkspace)
       <div v-if="loading" class="muted center-hint">加载中…</div>
       <div v-else-if="items.length === 0" class="muted center-hint">
         当前没有可用集群。管理员可点右上角「接入集群」；普通用户请联系管理员授予目标范围。
+        <RouterLink to="/app/chat">返回 AI 助手</RouterLink>
       </div>
       <div v-else-if="filteredItems.length === 0" class="muted center-hint">
         没有匹配的集群，试试清空搜索或状态筛选。

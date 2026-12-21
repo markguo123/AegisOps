@@ -163,4 +163,5 @@
 | POST | `/api/v1/sessions/{id}/cancel` | [`s.handleCancel`](../../internal/sessionapi/server.go#L242) |
 | POST | `/api/v1/sessions/{id}/branch` | [`s.handleBranch`](../../internal/sessionapi/server.go#L243) |
 | GET | `/api/v1/sessions/{id}/branch` | [`s.handleBranchOrigin`](../../internal/sessionapi/server.go#L244) |
+| POST | `/api/v1/sessions/{id}/environment-summary` | [会话环境摘要](../../internal/sessionapi/environment_summary.go) |
 | POST | `/api/v1/sessions/{id}/secret/reveal` | [`s.handleRevealSecret`](../../internal/sessionapi/server.go#L245) |

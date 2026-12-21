@@ -1099,7 +1099,9 @@ onBeforeUnmount(stopPolling)
         </div>
       </div>
 
-      <TechEmptyState v-else-if="!loading" title="暂无可见报告" :hint="emptyHint" />
+      <TechEmptyState v-else-if="!loading" title="暂无可见报告" :hint="emptyHint">
+        <RouterLink to="/app/chat">返回 AI 助手</RouterLink>
+      </TechEmptyState>
 
       <div class="pager">
         <el-pagination

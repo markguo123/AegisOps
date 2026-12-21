@@ -246,6 +246,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/sessions/{id}/branch", s.handleBranch)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/branch", s.handleBranchOrigin)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/secret/reveal", s.handleRevealSecret)
+	mux.HandleFunc("POST /api/v1/sessions/{id}/environment-summary", s.handleEnvironmentSummary)
 	return mux
 }
 

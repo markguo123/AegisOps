@@ -2,6 +2,19 @@
 import { ref, watch } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
+import hljs from 'highlight.js/lib/core'
+import bash from 'highlight.js/lib/languages/bash'
+import dockerfile from 'highlight.js/lib/languages/dockerfile'
+import go from 'highlight.js/lib/languages/go'
+import javascript from 'highlight.js/lib/languages/javascript'
+import json from 'highlight.js/lib/languages/json'
+import powershell from 'highlight.js/lib/languages/powershell'
+import python from 'highlight.js/lib/languages/python'
+import yaml from 'highlight.js/lib/languages/yaml'
+
+for (const [name, grammar] of Object.entries({ bash, dockerfile, go, javascript, json, powershell, python, yaml })) {
+  hljs.registerLanguage(name, grammar)
+}
 
 import copyText from '@/composables/useClipboard'
 
@@ -21,7 +34,25 @@ const props = withDefaults(
 )
 
 /** 代码片段缓存：DOMPurify 不允许注入按钮，改用事件委托在受控容器内取值。 */
-const snippets = ref<string[]>([])
+const snippets = ref<{ text: string; language: string }[]>([])
+const expanded = ref<{ text: string; language: string } | null>(null)
+const extensions: Record<string, string> = {
+  yaml: 'yaml', yml: 'yaml', json: 'json', shell: 'sh', sh: 'sh', bash: 'sh',
+  python: 'py', py: 'py', powershell: 'ps1', ps1: 'ps1', dockerfile: 'dockerfile',
+  go: 'go', golang: 'go', javascript: 'js', js: 'js',
+}
+
+function download(index: number): void {
+  const snippet = snippets.value[index]
+  if (!snippet) return
+  const extension = Object.prototype.hasOwnProperty.call(extensions, snippet.language) ? extensions[snippet.language] : 'txt'
+  const url = URL.createObjectURL(new Blob([snippet.text], { type: 'text/plain;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `aegisops-code-${index + 1}.${extension}`
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 let snippetCount = 0
 
 let hookRegistered = false
@@ -59,9 +90,13 @@ function render(): string {
       const language =
         (code
           ?.getAttribute('class')
-          ?.match(/(?:^|\s)language-([\w-]+)/)?.[1]) ||
+          ?.match(/(?:^|\s)language-([\w-]+)/)?.[1]?.toLowerCase()) ||
         'code'
       const content = code?.textContent ?? pre.textContent ?? ''
+      if (code && content.length <= 32768 && hljs.getLanguage(language)) {
+        const highlighted = hljs.highlight(content, { language, ignoreIllegals: true }).value
+        code.innerHTML = DOMPurify.sanitize(highlighted, { ALLOWED_TAGS: ['span'], ALLOWED_ATTR: ['class'] })
+      }
       const wrapper = doc.createElement('div')
       wrapper.setAttribute('class', 'md-code-wrap')
       const head = doc.createElement('div')
@@ -83,6 +118,14 @@ function render(): string {
         wrapper.setAttribute('class', 'md-code-wrap md-code-collapsed')
       }
       head.append(label, copy)
+      for (const [action, name] of [['download', '下载'], ['expand', '全屏']]) {
+        const button = doc.createElement('button')
+        button.type = 'button'
+        button.className = `md-code-${action}`
+        button.dataset.idx = String(snippetCount)
+        button.textContent = name
+        head.append(button)
+      }
       if (tooLong) {
         head.append(toggle)
       }
@@ -90,7 +133,7 @@ function render(): string {
       // 顺序反了会变成「把父节点塞进自己的子节点」，触发 HierarchyRequestError。
       pre.replaceWith(wrapper)
       wrapper.append(head, pre)
-      snippets.value.push(content)
+      snippets.value.push({ text: content, language })
       snippetCount += 1
     })
   }
@@ -120,12 +163,22 @@ function onContainerClick(event: MouseEvent): void {
     }
     return
   }
+  const downloadButton = target.closest<HTMLButtonElement>('button.md-code-download')
+  if (downloadButton) {
+    download(Number(downloadButton.dataset.idx))
+    return
+  }
+  const expandButton = target.closest<HTMLButtonElement>('button.md-code-expand')
+  if (expandButton) {
+    expanded.value = snippets.value[Number(expandButton.dataset.idx)] ?? null
+    return
+  }
   const copy = target.closest('button.md-code-copy') as HTMLElement | null
   if (!copy) {
     return
   }
   const idx = Number(copy.dataset.idx)
-  const snippet = Number.isFinite(idx) ? snippets.value[idx] : undefined
+  const snippet = Number.isFinite(idx) ? snippets.value[idx]?.text : undefined
   if (typeof snippet === 'string' && snippet.length > 0) {
     copyText(snippet, '代码已复制')
   }
@@ -138,6 +191,13 @@ function onContainerClick(event: MouseEvent): void {
     <div v-if="rendered" class="md-body" v-html="rendered"></div>
     <p v-else class="md-empty">（无内容）</p>
   </div>
+  <el-dialog :model-value="expanded !== null" :title="expanded?.language || '代码'"
+    fullscreen append-to-body @close="expanded = null">
+    <pre class="fullscreen-code"><code>{{ expanded?.text }}</code></pre>
+    <template #footer>
+      <el-button v-if="expanded" @click="copyText(expanded.text, '代码已复制')">复制</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>
@@ -359,4 +419,16 @@ function onContainerClick(event: MouseEvent): void {
   border-color: var(--app-accent);
   color: var(--app-accent);
 }
+.fullscreen-code { overflow: auto; max-height: 75vh; padding: 16px; background: var(--app-surface); }
+:deep(.md-code-download), :deep(.md-code-expand) {
+  color: var(--app-text);
+  background: var(--app-surface);
+  border: 1px solid var(--app-hairline);
+  border-radius: 4px;
+  cursor: pointer;
+}
+:deep(.hljs-keyword), :deep(.hljs-selector-tag), :deep(.hljs-literal) { color: var(--app-code-keyword); }
+:deep(.hljs-string), :deep(.hljs-attr), :deep(.hljs-attribute) { color: var(--app-code-string); }
+:deep(.hljs-comment) { color: var(--app-muted); }
+:deep(.hljs-number), :deep(.hljs-title), :deep(.hljs-built_in) { color: var(--app-code-value); }
 </style>

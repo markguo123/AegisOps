@@ -12,6 +12,14 @@
 /* ── 一、核心色板（与登录页完全一致） ── */
 :root,
 html[data-theme='dark'] {
+  --app-chat-base: #0C0F17;
+  --app-chat-nav: #10131D;
+  --app-chat-input: #141925;
+  --app-code-keyword: #C4B5FD;
+  --app-code-string: #86EFAC;
+  --app-code-value: #FCD34D;
+  --app-chat-glow: #686AFF21;
+  --app-chat-glow-active: #686AFF0F;
   --bg: #0b0d12;
   --surface: rgba(15, 19, 29, 0.72);
   --surface-2: rgba(22, 27, 40, 0.78);
@@ -24,7 +32,7 @@ html[data-theme='dark'] {
   --accent-3: #a855f7;
   --text: #e8ecf5;
   --muted: #8b96ad;
-  --faint: #5a6478;
+  --faint: #939fb5;
   --shadow: 0 34px 90px -24px rgba(0, 0, 0, 0.95);
   --glow-accent: 0 0 20px -5px rgba(99, 102, 241, 0.5);
   --glow-cyan: 0 0 18px -6px rgba(34, 211, 238, 0.55);
@@ -81,6 +89,14 @@ html[data-theme='dark'] {
 }
 
 html[data-theme='light'] {
+  --app-chat-base: #F8F9FD;
+  --app-chat-nav: #FFFFFF;
+  --app-chat-input: #FFFFFF;
+  --app-code-keyword: #5B21B6;
+  --app-code-string: #166534;
+  --app-code-value: #92400E;
+  --app-chat-glow: #6267FF14;
+  --app-chat-glow-active: #6267FF0A;
   --bg: #eef1f7;
   --surface: rgba(255, 255, 255, 0.82);
   --surface-2: rgba(244, 246, 250, 0.9);
@@ -92,7 +108,7 @@ html[data-theme='light'] {
   --accent-3: #9333ea;
   --text: #1b2333;
   --muted: #5b657a;
-  --faint: #8b93a3;
+  --faint: #606b7e;
   --shadow: 0 22px 50px -20px rgba(16, 24, 40, 0.28);
   --glow-accent: 0 0 20px -6px rgba(79, 70, 229, 0.35);
   --glow-cyan: 0 0 18px -8px rgba(8, 145, 178, 0.35);

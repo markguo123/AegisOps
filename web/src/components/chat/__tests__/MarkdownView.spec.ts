@@ -50,6 +50,17 @@ describe('MarkdownView', () => {
     expect(wrapper.get('.md-code-copy').text()).toBe('复制')
   })
 
+  it('为已知语言着色并保留代码原文，未知语言按纯文本展示', () => {
+    const source = 'kind: Deployment'
+    const text = ['```yaml', source, '```', '', '```unknown-format', '<em>plain</em>', '```'].join('\n')
+    const wrapper = mount(MarkdownView, { props: { text } })
+    const [known, unknown] = wrapper.findAll('.md-code-wrap')
+    expect(known.get('.hljs-attr').text()).toContain('kind')
+    expect(known.get('code').text()).toBe(source)
+    expect(unknown.get('code').text()).toBe('<em>plain</em>')
+    expect(unknown.find('em').exists()).toBe(false)
+  })
+
   it('清洗不可信内容：script 与事件属性不落 DOM', () => {
     const hostile = ['<script>alert(1)</script>', '', '<img src=x onerror="alert(2)">', '', '[链接](javascript:alert(3))'].join('\n')
     const wrapper = mount(MarkdownView, { props: { text: hostile } })

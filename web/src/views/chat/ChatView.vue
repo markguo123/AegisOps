@@ -28,7 +28,6 @@ import TaskStatusBar from '@/components/chat/TaskStatusBar.vue'
 import TokenUsageBadge from '@/components/chat/TokenUsageBadge.vue'
 import ContextUsagePanel from '@/components/chat/ContextUsagePanel.vue'
 import { computeContextUsage, formatUsagePercent } from '@/utils/contextUsage'
-import TechEmptyState from '@/components/TechEmptyState.vue'
 import {useClusterAccess} from '@/composables/useClusterAccess'
 import { buildSessionMarkdown, markdownFileName } from '@/utils/exportMarkdown'
 import { useChatStream, type StreamStatus } from '@/composables/useChatStream'
@@ -102,14 +101,15 @@ const branching = ref(false)
 let pendingBranch: { sessionId: string; turnId: string; key: string } | undefined
 const composerRef = ref<InstanceType<typeof ComposerBox> | null>(null)
 const auth = useAuthStore()
-const {clusters,refresh:loadScope}=useClusterAccess()
+const {clusters,refresh:loadScope, failed: scopeFailed}=useClusterAccess()
+const historyFailed = ref(false)
 
 /**
  * 未发送的通用草稿只保存在本页/本机内存，不创建服务端会话，也不占历史。
  * 首次发送时生成 draftId，作为创建与首发的同一个 Idempotency-Key：
  * 双击、丢响应重试、刷新后重试都复用它，由后端保证唯一会话与唯一首轮。
  */
-interface GeneralDraft { key: string; sessionId?: string }
+interface GeneralDraft { key: string; sessionId?: string; clusterId?: string }
 
 const GENERAL_DRAFT_KEY = 'aegisops_general_draft'
 const GENERAL_DRAFT_ACTIVE = 'aegisops_general_draft_active'
@@ -126,6 +126,7 @@ function readGeneralDraft(): GeneralDraft | null {
     if (typeof parsed.key !== 'string' || !parsed.key) return null
     return {
       key: parsed.key,
+      clusterId: typeof parsed.clusterId === 'string' ? parsed.clusterId : undefined,
       sessionId: typeof parsed.sessionId === 'string' ? parsed.sessionId : undefined,
     }
   } catch {
@@ -145,8 +146,8 @@ function persistGeneralDraft(): void {
 
 const generalDraft = ref<GeneralDraft | null>(readGeneralDraft())
 
-function newGeneralDraft(): void {
-  generalDraft.value = { key: newIdempotencyKey() }
+function newGeneralDraft(clusterId?: string): void {
+  generalDraft.value = { key: newIdempotencyKey(), clusterId }
   persistGeneralDraft()
 }
 
@@ -163,7 +164,8 @@ const draftSummary = computed<SessionSummary | null>(() => {
   return {
     id: draft.sessionId,
     name: '新会话',
-    mode: 'general',
+    mode: draft.clusterId ? 'cluster' : 'general',
+    clusterId: draft.clusterId,
     state: 'active',
     ownerId: auth.user?.userId,
     messageCount: 0,
@@ -171,20 +173,103 @@ const draftSummary = computed<SessionSummary | null>(() => {
   }
 })
 
-function startGeneralDraft(): void {
+const lastEnvironmentKey = () => `aegisops_chat_environment:${auth.user?.userId || 'anonymous'}`
+const showClusterPicker = ref(false)
+const clusterQuery = ref('')
+const draftEnvironment = computed(() => generalDraft.value?.clusterId)
+const environmentName = computed(() => {
+  const id = activeSession.value?.clusterId || (!activeId.value ? draftEnvironment.value : undefined)
+  return id ? clusterLabels.value[id] || '目标不可用' : '通用对话'
+})
+const shortcuts = [
+  ['创建应用与服务', '为我的应用创建 Deployment 和 Service，请先确认镜像、端口和访问范围。'],
+  ['排查应用故障', '帮我分析应用故障。我会提供脱敏后的日志、事件和配置。'],
+  ['编写配置与脚本', '帮我编写配置或脚本，请先确认目标、运行环境、输入和输出。'],
+  ['了解平台能力', '介绍 AegisOps 当前可用的功能，以及访问真实环境需要哪些权限。'],
+]
+
+function prefill(text: string): void {
+  input.value = input.value.trim() ? `${input.value}\n\n${text}` : text
+  void nextTick(() => composerRef.value?.focus())
+}
+
+function startDraft(clusterId?: string): void {
   showClusterPicker.value = false
   mobileDrawerOpen.value = false
   activeId.value = null
   sessionStorage.removeItem(ACTIVE_SESSION_KEY)
   sending.value = false
   input.value = ''
-  newGeneralDraft()
+  newGeneralDraft(clusterId)
   void nextTick(() => composerRef.value?.focus())
 }
 
-const showClusterPicker = ref(false)
-const clusterQuery = ref('')
-const creatingSession = ref(false)
+const environmentChange = ref<{ clusterId?: string; sourceId: string | null; canPreview: boolean } | null>(null)
+const summaryInput = ref('')
+const summaryPreview = ref('')
+const summaryBusy = ref(false)
+const summaryError = ref('')
+const showEnvironmentChange = ref(false)
+const changingEnvironmentName = computed(() => {
+  const id = environmentChange.value?.clusterId
+  return id ? clusterLabels.value[id] || '目标不可用' : '通用对话'
+})
+
+function chooseEnvironment(clusterId?: string): void {
+  if (submitting.value) return
+  const current = activeId.value ? activeSession.value?.clusterId : draftEnvironment.value
+  if ((!activeId.value || activeSession.value) && current === clusterId) {
+    showClusterPicker.value = false
+    localStorage.setItem(lastEnvironmentKey(), clusterId || '')
+    return
+  }
+  if (!activeId.value && !input.value.trim()) {
+    openEnvironmentDraft(clusterId)
+    return
+  }
+  environmentChange.value = {
+    clusterId,
+    sourceId: activeId.value,
+    canPreview: Boolean(clusterId && activeSession.value?.mode === 'general' &&
+      activeSession.value.ownerId === auth.user?.userId && !recovering.value),
+  }
+  summaryInput.value = ''
+  summaryPreview.value = ''
+  summaryError.value = ''
+  showClusterPicker.value = false
+  showEnvironmentChange.value = true
+}
+
+function openEnvironmentDraft(clusterId?: string, summary = ''): void {
+  localStorage.setItem(lastEnvironmentKey(), clusterId || '')
+  showEnvironmentChange.value = false
+  startDraft(clusterId)
+  input.value = summary
+}
+
+async function previewEnvironmentSummary(confirm: boolean): Promise<void> {
+  const change = environmentChange.value
+  if (!change?.canPreview || !change.sourceId || change.sourceId !== activeId.value || recovering.value || summaryBusy.value) return
+  summaryBusy.value = true
+  summaryError.value = ''
+  try {
+    const response = await apiPost<{ summary: string }>(`/sessions/${encodeURIComponent(change.sourceId)}/environment-summary`, {
+      clusterId: change.clusterId,
+      summary: summaryInput.value,
+      confirm,
+    })
+    if (!showEnvironmentChange.value || environmentChange.value !== change || activeId.value !== change.sourceId) return
+    const summary = response.data?.summary
+    if (!summary) throw new Error('服务器未返回摘要')
+    if (confirm && summary === summaryPreview.value) openEnvironmentDraft(change.clusterId, summary)
+    else summaryPreview.value = summary
+  } catch (error) {
+    summaryError.value = error instanceof Error ? error.message : '暂时无法处理摘要'
+  } finally {
+    summaryBusy.value = false
+  }
+}
+
 const matchingClusters = computed(() => {
   const query = clusterQuery.value.trim().toLowerCase()
   return clusters.value.filter(c => c.name.toLowerCase().includes(query))
@@ -193,6 +278,41 @@ const matchingClusters = computed(() => {
 const CONVERSATIONS_KEY = 'aegisops_conversations_collapsed'
 const conversationsCollapsed = ref(localStorage.getItem(CONVERSATIONS_KEY) === '1')
 const mobileDrawerOpen = ref(false)
+let drawerTrigger: HTMLElement | null = null
+
+function drawerFocusTargets(): HTMLElement[] {
+  const drawer = document.getElementById('chat-history-drawer')
+  return [...(drawer?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex="0"]') ?? [])]
+    .filter(element => element.getClientRects().length > 0)
+}
+
+async function openMobileHistory(event: MouseEvent): Promise<void> {
+  drawerTrigger = event.currentTarget as HTMLElement
+  conversationsCollapsed.value = false
+  mobileDrawerOpen.value = true
+  await nextTick()
+  drawerFocusTargets()[0]?.focus()
+}
+
+function keepDrawerFocus(event: KeyboardEvent): void {
+  if (!mobileDrawerOpen.value) return
+  const targets = drawerFocusTargets()
+  const first = targets[0]
+  const last = targets[targets.length - 1]
+  const edge = event.shiftKey ? first : last
+  if (edge && document.activeElement === edge) {
+    event.preventDefault()
+    const destination = event.shiftKey ? last : first
+    destination?.focus()
+  }
+}
+
+watch(mobileDrawerOpen, async (open) => {
+  if (open) return
+  await nextTick()
+  drawerTrigger?.focus()
+  drawerTrigger = null
+})
 watch(conversationsCollapsed, (collapsed) => {
   localStorage.setItem(CONVERSATIONS_KEY, collapsed ? '1' : '0')
 })
@@ -287,7 +407,7 @@ const showScopeWelcome = computed(() => {
 })
 
 const scopeWelcome = computed(() => {
-  if (activeSession.value?.mode === 'general' || (!activeSession.value && generalDraft.value)) {
+  if (activeSession.value?.mode === 'general' || (!activeSession.value && generalDraft.value && !draftEnvironment.value)) {
     return {
       title: '通用对话',
       hint: '可直接咨询或编写配置。需要访问真实环境时，可申请权限；生成内容不会自动执行。',
@@ -306,6 +426,8 @@ const canDecide = computed(() => canDecideApproval(auth.role) && activeSession.v
 const canUseSkills = computed(() => hasPermission(permissionsOf(auth.role), PERM.skillRead))
 
 /** 会话级 Token：规范 Turn 用量的累计（覆盖语义，不重复相加）。 */
+const recovering = computed(() => Boolean(activeId.value) && (!stream.snapshotReady.value || stream.status.value !== 'open'))
+const submitting = ref(false)
 const sessionToken = computed(() => stream.token.value)
 
 const statusText = computed(() => {
@@ -341,6 +463,7 @@ function streamTone(status: StreamStatus): 'running' | 'done' | 'waiting' | 'idl
 
 async function loadSessions(): Promise<void> {
   loading.value = true
+  historyFailed.value = false
   try {
     sessions.value = await listSessions()
     const draft = generalDraft.value
@@ -354,7 +477,7 @@ async function loadSessions(): Promise<void> {
       sessionStorage.removeItem(ACTIVE_SESSION_KEY)
     }
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '加载会话失败')
+    historyFailed.value = true
   } finally {
     loading.value = false
   }
@@ -363,6 +486,7 @@ async function loadSessions(): Promise<void> {
 
 
 function selectSession(id: string): void {
+  if (submitting.value) return
   mobileDrawerOpen.value = false
   if (id === activeId.value) {
     // 同一会话重复点击按「重新订阅」处理：冷启动或断流后点一下就恢复，避免点击无反应。
@@ -373,6 +497,7 @@ function selectSession(id: string): void {
     }
     return
   }
+  input.value = ''
   activeId.value = id
   sessionStorage.setItem(ACTIVE_SESSION_KEY, id)
 }
@@ -440,33 +565,10 @@ function handleReconnect(): void {
   }
 }
 
-async function createForCluster(id: string): Promise<void> {
-  if (creatingSession.value) return
-  creatingSession.value = true
-  try {
-    await loadScope()
-    if (!clusters.value.some(c => c.id === id)) { ElMessage.warning('该集群不可用或无权访问'); return }
-    const session = await createSession({clusterId:id})
-    showClusterPicker.value = false
-    mobileDrawerOpen.value = false
-    activeId.value = session.id
-    sessionStorage.setItem(ACTIVE_SESSION_KEY, session.id)
-    await loadSessions()
-    await nextTick()
-    composerRef.value?.focus()
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '创建会话失败')
-  } finally {
-    creatingSession.value = false
-  }
-}
-
-async function handleCreate(): Promise<void> {
-  await loadScope()
-  // 选择器始终置顶「通用对话」；零授权时无集群可选，直接进入通用草稿。
-  if (clusters.value.length === 0) { startGeneralDraft(); return }
-  clusterQuery.value = ''
-  showClusterPicker.value = true
+function handleCreate(): void {
+  if (submitting.value) return
+  const recent = localStorage.getItem(lastEnvironmentKey())
+  startDraft(clusters.value.find((cluster) => cluster.id === recent)?.id)
 }
 
 async function handleRename(payload: { id: string; name: string }): Promise<void> {
@@ -549,7 +651,8 @@ function newIdempotencyKey(): string {
 async function handleSend(): Promise<void> {
   const raw = input.value.trim()
   const hasGeneralDraft = !activeId.value && Boolean(generalDraft.value)
-  if ((!activeId.value && !hasGeneralDraft) || !raw || sending.value || stream.running.value) {
+  if (!activeId.value && draftEnvironment.value && !clusters.value.some(c => c.id === draftEnvironment.value)) return
+  if ((!activeId.value && !hasGeneralDraft) || !raw || submitting.value || sending.value || recovering.value || stream.running.value) {
     return
   }
   if (diagnosticMemories.value && /^(?:请)?(?:帮我)?(?:记住|保留|保存)(?:刚才|这次|本轮)(?:的)?(?:排查方法|排查经验|诊断经验)[。！!]?$/u.test(raw)) {
@@ -580,6 +683,7 @@ async function handleSend(): Promise<void> {
   }
   const available = composerRef.value?.availableSkills ?? []
   const { cleaned, names } = extractSkillMentions(raw, available)
+  submitting.value = true
   sending.value = true
   input.value = ''
   try {
@@ -593,7 +697,9 @@ async function handleSend(): Promise<void> {
       persistGeneralDraft()
       idempotencyKey = draft.key
       if (!draft.sessionId) {
-        const session = await createSession({ mode: 'general', idempotencyKey: draft.key })
+        const session = await createSession(draft.clusterId
+          ? { mode: 'cluster', clusterId: draft.clusterId, idempotencyKey: draft.key }
+          : { mode: 'general', idempotencyKey: draft.key })
         draft.sessionId = session.id
         persistGeneralDraft()
         activeId.value = session.id
@@ -624,6 +730,8 @@ async function handleSend(): Promise<void> {
     if (!input.value) input.value = raw
     if (nextModel.value) void refreshModels()
     ElMessage.error(error instanceof Error ? error.message : '发送失败')
+  } finally {
+    submitting.value = false
   }
 }
 
@@ -635,7 +743,7 @@ function handleAnswer(payload: {
   text?: string
 }): void {
   const turnId = stream.pending.value?.turn_id ?? ''
-  if (!activeId.value || !turnId) {
+  if (!activeId.value || !turnId || recovering.value) {
     return
   }
   void answerInteraction(activeId.value, {
@@ -713,7 +821,7 @@ onUnmounted(clearLocateFlash)
 
 /** 审批回传：把用户选择回传给服务端。 */
 function handleApprove(value: string,id?:string): void {
-  if (!activeId.value) {
+  if (!activeId.value || recovering.value) {
     return
   }
   void approveRun(activeId.value, value,id, stream.pending.value?.revision).catch((error) => {
@@ -723,7 +831,7 @@ function handleApprove(value: string,id?:string): void {
 
 /** 审批拒绝：与旧 UI 一致，回传 `no` 作为否定选择。 */
 function handleReject(id?:string): void {
-  if (!activeId.value) {
+  if (!activeId.value || recovering.value) {
     return
   }
   void approveRun(activeId.value, 'no',id, stream.pending.value?.revision).catch((error) => {
@@ -741,6 +849,14 @@ function handleReject(id?:string): void {
  * 该会话。这里只负责切换；能不能看得见仍由后端按 owner / admin 判定
  * （越权与不存在同形 404，页面收到错误就诚实提示，不回落其它会话）。
  */
+async function retryHistory(): Promise<void> {
+  await loadSessions()
+  if (!historyFailed.value) {
+    await applySessionEntry()
+    await restoreGeneralDraftState()
+  }
+}
+
 async function applySessionEntry(): Promise<void> {
   if (!route) {
     return
@@ -756,7 +872,8 @@ async function applySessionEntry(): Promise<void> {
     ElMessage.warning('该会话不存在或你无权查看')
     return
   }
-  activeId.value = id
+  selectSession(id)
+  sessionStorage.setItem(ACTIVE_SESSION_KEY, id)
 }
 
 async function applyClusterEntry(): Promise<void> {
@@ -765,6 +882,12 @@ async function applyClusterEntry(): Promise<void> {
   }
   const id = route.query.cluster
   if (typeof id !== 'string' || !id) {
+    if (route.query.new === '1') {
+      const query = { ...route.query }
+      delete query.new
+      await router.replace({ query })
+      startDraft()
+    }
     return
   }
   const createNew = route.query.new === '1'
@@ -780,7 +903,8 @@ async function applyClusterEntry(): Promise<void> {
     return
   }
   if (createNew) {
-    await createForCluster(id)
+    localStorage.setItem(lastEnvironmentKey(), id)
+    startDraft(id)
   }
 }
 
@@ -806,17 +930,19 @@ async function restoreGeneralDraftState(): Promise<void> {
   }
   if (!generalDraft.value || (generalDraft.value.sessionId && !sessions.value.some((s) => s.id === generalDraft.value?.sessionId))) {
     // 落页即一个新草稿：只存在本地，首次发送才创建服务端会话。
-    newGeneralDraft()
+    handleCreate()
   }
 }
 
 onMounted(async () => {
   void refreshModels()
-  await loadSessions()
-  await loadScope()
-  await applySessionEntry()
+  await Promise.all([loadSessions(), loadScope()])
+  if (!historyFailed.value) await applySessionEntry()
   await applyClusterEntry()
-  await restoreGeneralDraftState()
+  if (!historyFailed.value) await restoreGeneralDraftState()
+  if (!activeId.value && !generalDraft.value) handleCreate()
+  if (!scopeFailed.value && !activeId.value && draftEnvironment.value &&
+    !clusters.value.some(cluster => cluster.id === draftEnvironment.value)) startDraft()
 })
 
 // 会话切换：先由 connect 内部 clear() 中止旧连接，再订阅新会话。
@@ -832,7 +958,7 @@ watch(
       void getBranchOrigin(id).then(origin => {
         if (activeId.value === id && origin?.sessionId && origin.turnId) branchOrigin.value = origin
       }).catch(() => undefined)
-      sending.value = false
+      if (generalDraft.value?.sessionId !== id) sending.value = false
       void stream.connect(id)
     } else {
       stream.stop()
@@ -867,21 +993,48 @@ watch(
 </script>
 
 <template>
-  <section class="chat-page" :class="{ 'ctx-collapsed': conversationsCollapsed }">
-    <el-dialog v-model="showClusterPicker" title="选择对话集群" width="420px" append-to-body>
-      <p class="cluster-dialog-hint">默认进入通用对话；选择集群后创建新会话，已有会话仍绑定原集群。</p>
+  <section class="chat-page" :class="{ 'ctx-collapsed': conversationsCollapsed, 'draft-page': !activeId }" @keydown.esc="mobileDrawerOpen = false">
+    <el-dialog v-model="showClusterPicker" title="选择工作环境" width="min(420px, 92vw)" append-to-body>
+      <p v-if="scopeFailed" role="status">工作环境加载失败。 <el-button text @click="loadScope">重试</el-button></p>
       <el-input v-model="clusterQuery" placeholder="搜索集群" clearable aria-label="搜索集群" />
       <div class="cluster-dialog-list">
-        <button class="cluster-dialog-option" type="button" :disabled="creatingSession" @click="startGeneralDraft">
+        <button class="cluster-dialog-option" type="button" @click="chooseEnvironment()">
           通用对话 <span>无需集群授权，直接输入 ›</span>
         </button>
-        <button v-for="cluster in matchingClusters" :key="cluster.id" class="cluster-dialog-option" type="button" :disabled="creatingSession" @click="createForCluster(cluster.id)">
+        <button v-for="cluster in matchingClusters" :key="cluster.id" class="cluster-dialog-option" type="button" @click="chooseEnvironment(cluster.id)">
           {{ cluster.name }} <span>开始集群对话 ›</span>
         </button>
-        <p v-if="!matchingClusters.length">没有匹配的集群，仍可使用通用对话</p>
+        <p v-if="!scopeFailed && !matchingClusters.length">没有匹配的集群，仍可使用通用对话</p>
       </div>
     </el-dialog>
+    <el-dialog v-model="showEnvironmentChange" :title="`将在「${changingEnvironmentName}」新建会话`"
+      width="min(520px, 92vw)" append-to-body @closed="summaryInput = ''; summaryPreview = ''; summaryError = ''">
+      <p>新会话从空白开始，你可以在发送前编辑需求。</p>
+      <template v-if="environmentChange?.canPreview">
+        <label for="environment-summary">需求摘要</label>
+        <el-input id="environment-summary" v-model="summaryInput" maxlength="500" :disabled="summaryBusy"
+          placeholder="手写一行需求，请省略资源名、日志和凭据" @input="summaryPreview = ''" />
+        <el-button text :disabled="!summaryInput.trim() || summaryBusy || recovering" @click="previewEnvironmentSummary(false)">
+          预览需求摘要
+        </el-button>
+        <p v-if="summaryPreview" class="environment-preview" role="status">{{ summaryPreview }}</p>
+        <p v-if="summaryError" role="alert">{{ summaryError }}</p>
+      </template>
+      <template #footer>
+        <el-button @click="showEnvironmentChange = false">取消</el-button>
+        <el-button :disabled="summaryBusy" @click="openEnvironmentDraft(environmentChange?.clusterId)">
+          {{ activeSession?.clusterId ? '手写需求' : '空白开始' }}
+        </el-button>
+        <el-button v-if="summaryPreview" type="primary" :disabled="summaryBusy || recovering"
+          @click="previewEnvironmentSummary(true)">确认并填入草稿</el-button>
+      </template>
+    </el-dialog>
     <ConversationList
+      id="chat-history-drawer"
+      :role="mobileDrawerOpen ? 'dialog' : undefined"
+      :aria-modal="mobileDrawerOpen ? true : undefined"
+      aria-label="会话列表"
+      @keydown.tab="keepDrawerFocus"
       class="chat-side"
       :class="{ 'drawer-open': mobileDrawerOpen }"
       :sessions="sessions"
@@ -889,6 +1042,7 @@ watch(
       :cluster-names="clusterLabels"
       :current-user-id="auth.user?.userId"
       :loading="loading"
+      :failed="historyFailed"
       :collapsed="conversationsCollapsed"
       @create="handleCreate"
       @select="selectSession"
@@ -896,7 +1050,7 @@ watch(
       @rename="handleRename"
       @pin="handlePin"
       @export="handleExport"
-      @refresh="loadSessions"
+      @refresh="retryHistory"
       @toggle="conversationsCollapsed = !conversationsCollapsed"
     />
     <div
@@ -914,16 +1068,16 @@ watch(
           size="small"
           :icon="ChatDotRound"
           aria-label="打开会话列表"
-          @click="mobileDrawerOpen = true"
+          aria-controls="chat-history-drawer"
+          :aria-expanded="mobileDrawerOpen"
+          @click="openMobileHistory"
         />
         <div class="chat-heading">
-          <h2>{{ activeSession?.name || (generalDraft ? '新会话' : '未选择会话') }}</h2>
-          <span v-if="activeSession" class="chat-id" :title="activeSession.id">
-            {{ activeSession.id }}
-          </span>
+          <h2>{{ activeSession?.name || (activeId ? '会话' : 'AI 助手') }}</h2>
+
         </div>
         <div v-if="activeSession" class="chat-meta">
-          <DiagnosticMemories v-if="!viewingOthersSession" ref="diagnosticMemories" :cluster-id="activeSession.clusterId" :clusters="clusters"
+          <DiagnosticMemories v-if="!viewingOthersSession && activeSession.mode !== 'general'" ref="diagnosticMemories" :cluster-id="activeSession.clusterId" :clusters="clusters"
             :referenced-ids="contextBudget?.memory_ids" :session-id="activeSession.id"
             :turn-id="latestTurn?.turn_id" @source="openMemorySource" />
           <el-button v-if="branchOrigin" text size="small" @click="openBranchSource">继承历史问答 · 查看来源</el-button>
@@ -941,12 +1095,12 @@ watch(
           </span>
         </div>
       </header>
-      <div class="chat-body">
-        <template v-if="activeSession || generalDraft">
+      <div v-if="activeId" class="chat-body">
+        <template v-if="activeSession">
           <main class="chat-stream">
             <header class="stream-bar">
               <div class="stream-state">
-                <span class="state-pill" :class="`tone-${streamTone(stream.status.value)}`">
+                <span class="state-pill" role="status" :class="`tone-${streamTone(stream.status.value)}`">
                   {{ statusText }}
                 </span>
                 <span v-if="stream.lastFrameAt.value" class="stream-last">
@@ -980,7 +1134,7 @@ watch(
               :can-branch="!viewingOthersSession && !sending && !stream.running.value && !branching"
               @branch="handleBranch"
               :items="stream.items.value"
-              :can-decide="canDecide"
+              :can-decide="canDecide && !recovering"
               :cluster-name="activeClusterName"
               empty-title="该会话暂无消息"
               empty-hint="在下方输入框描述你的运维问题；Agent 会先检查现场，再给出可复核的结论"
@@ -997,19 +1151,17 @@ watch(
             </el-button>
           </main>
         </template>
-        <template v-else>
-          <TechEmptyState
-            title="未选择会话"
-            hint="新建一个会话，描述你的运维问题；Agent 会先思考、再调用工具核实现场"
-          >
-            <el-button type="primary" :icon="ChatDotRound" @click="handleCreate"
-              >新建会话</el-button
-            >
-          </TechEmptyState>
-        </template>
+        <p v-else role="status">
+          {{ loading ? '正在加载会话…' : '会话暂不可用' }}
+          <el-button v-if="!loading" text @click="retryHistory">重试</el-button>
+        </p>
       </div>
 
       <footer class="chat-composer">
+        <section v-if="!activeId" class="chat-welcome">
+          <h1>你好，我是 AegisOps</h1>
+          <p>你的云原生 AI 助手</p>
+        </section>
         <ComposerBox
           ref="composerRef"
           v-model="input"
@@ -1017,13 +1169,28 @@ watch(
           :models="modelOptions"
           :model-labels="modelLabels"
           @select-model="selectedModel = $event"
-          :disabled="!activeSession && !generalDraft"
+          :disabled="activeId ? (!activeSession || (!sending && recovering)) : !generalDraft || Boolean(draftEnvironment && !clusters.some(c => c.id === draftEnvironment))"
+          :general="!activeId ? !draftEnvironment : activeSession?.mode === 'general'"
           :sending="sending || stream.running.value"
           :stopping="stoppingSession === activeId"
-          :can-use-skills="canUseSkills"
+          :can-use-skills="canUseSkills && Boolean(activeSession?.clusterId || (!activeId && draftEnvironment))"
           @send="handleSend"
           @stop="handleStop"
-        />
+        >
+          <template #environment>
+            <el-button text class="environment-button" :title="environmentName" aria-label="选择工作环境"
+              :disabled="submitting" @click="clusterQuery = ''; showClusterPicker = true">
+              {{ environmentName }} ▾
+            </el-button>
+          </template>
+        </ComposerBox>
+        <template v-if="!activeId">
+          <div class="chat-shortcuts">
+            <el-button v-for="[label, prompt] in shortcuts" :key="label" @click="prefill(prompt)">{{ label }}</el-button>
+          </div>
+          <p v-if="!draftEnvironment" class="draft-hint">通用对话未连接集群，可以咨询、编写配置或分析你提供的材料。访问真实环境请联系云平台管理员。</p>
+          <p v-if="scopeFailed" class="draft-hint" role="status">工作环境加载失败。 <el-button text @click="loadScope">重试</el-button></p>
+        </template>
         <div v-if="activeSession" class="chat-budget">
           <!-- §12.3：任务栏自行判断按需展示（无计划/终态/空闲收起），常挂载以免丢失停止与定位入口 -->
           <TaskStatusBar
@@ -1088,7 +1255,6 @@ watch(
   background: conic-gradient(currentColor var(--budget), var(--app-border) 0);
   mask: radial-gradient(transparent 48%, black 53%);
 }
-.cluster-dialog-hint { color: var(--app-muted); margin: 0 0 14px; }
 .cluster-dialog-list { display: flex; flex-direction: column; gap: 8px; max-height: 320px; overflow-y: auto; margin-top: 14px; }
 .cluster-dialog-option { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 12px; border: 1px solid var(--app-hairline); border-radius: 8px; color: var(--app-text); background: var(--app-card-bg); cursor: pointer; text-align: left; }
 .cluster-dialog-option:hover { border-color: var(--app-accent); }
@@ -1352,7 +1518,7 @@ watch(
   display: none;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 1023px) {
   .chat-page,
   .chat-page.ctx-collapsed {
     grid-template-columns: minmax(0, 1fr);
@@ -1370,11 +1536,13 @@ watch(
     width: 300px;
     max-width: 86vw;
     z-index: 50;
+    visibility: hidden;
     transform: translateX(-110%);
     transition: transform 0.22s ease;
   }
 
   .chat-side.drawer-open {
+    visibility: visible;
     transform: translateX(0);
   }
 
@@ -1386,5 +1554,45 @@ watch(
     background: rgba(0, 0, 0, 0.45);
     backdrop-filter: blur(2px);
   }
+}
+
+.chat-main {
+  background: radial-gradient(ellipse 540px 380px at 50% 30%, var(--app-chat-glow-active), transparent), var(--app-chat-base);
+}
+.draft-page .chat-main {
+  overflow-y: auto;
+  background: radial-gradient(ellipse min(540px, 80vw) 380px at 50% 30%, var(--app-chat-glow), transparent), var(--app-chat-base);
+}
+.chat-head, .chat-side { background: var(--app-chat-nav); }
+.chat-body {
+  background: transparent;
+  box-shadow: none;
+}
+.chat-composer {
+  width: min(100%, 900px);
+  margin-inline: auto;
+}
+.draft-page .chat-composer {
+  width: min(100%, 760px);
+  margin-block: auto;
+  padding: 24px 12px;
+  box-sizing: border-box;
+}
+.chat-welcome { text-align: center; margin-bottom: 16px; }
+.chat-welcome h1 { font-size: 28px; margin: 0 0 8px; }
+.chat-welcome p { font-size: 16px; margin: 0; }
+.chat-shortcuts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+.chat-shortcuts .el-button { margin: 0; }
+.chat-page :is(button, [role="button"]):focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+.draft-hint { font-size: 14px; text-align: center; margin: 8px 0 0; }
+.environment-button { max-width: min(220px, 35vw); }
+.environment-button :deep(span) { display: block; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 639px) {
+  .chat-shortcuts { grid-template-columns: minmax(0, 1fr); }
+}
+.environment-preview { overflow-wrap: anywhere; white-space: pre-wrap; }
+.cluster-dialog-option { overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) {
+  .chat-side { transition: none; }
 }
 </style>

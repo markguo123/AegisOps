@@ -11,6 +11,7 @@
 | /{id}/approve | POST | 提交审批决定 |
 | /{id}/cancel | POST | 请求停止 |
 | /{id}/branch | GET / POST | 查询分支来源或创建分支 |
+| /{id}/environment-summary | POST | 校验本人通用会话及目标集群范围，对手写摘要脱敏 |
 
 SSE 可通过查询参数 after 或请求头 Last-Event-ID 指定游标，同时提供时两者需一致。业务事件和传输控制帧分别处理。
 
@@ -34,6 +35,10 @@ SSE 可通过查询参数 after 或请求头 Last-Event-ID 指定游标，同时
 | message.delta | message_id、part_id、revision、index、delta | 按消息与片段归属处理增量 |
 | message.completed | message | 用完整消息替换暂存正文 |
 | plan.updated | plan | 按版本更新完整任务清单 |
+
+## 跨环境需求摘要
+
+`POST /api/v1/sessions/{id}/environment-summary` 接收 `clusterId`、单行 `summary` 和可选的 `confirm`。来源必须是本人通用会话。预览与确认分别校验目标访问权限，响应 `data.summary` 仅用于填写新草稿。审计记录模式和结果，响应禁止缓存。
 
 ## 会话操作请求字段
 

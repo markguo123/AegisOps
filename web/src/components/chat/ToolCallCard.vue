@@ -289,6 +289,10 @@ const view = computed<ResultView>(() => {
     declared &&
     ['terminal', 'table', 'kv', 'events', 'yaml', 'logs', 'text'].includes(declared)
   ) {
+    // 声明形态不能改变实际载荷类型，空结果仍保持空态。
+    if (guessed.type === 'empty') return guessed
+    if ((declared === 'table' || declared === 'events') && !Array.isArray(guessed.parse)) return guessed
+    if (declared === 'kv' && (!guessed.parse || typeof guessed.parse !== 'object' || Array.isArray(guessed.parse))) return guessed
     return { ...guessed, type: declared as ResultView['type'] }
   }
   return guessed

@@ -41,6 +41,7 @@ export function useChatStream() {
   const error = ref('')
   const reconnectAttempt = ref(0)
   const lastFrameAt = ref('')
+  const snapshotReady = ref(false)
   const state = ref<ChatState>(emptyChatState())
 
   const questions = ref<{ key: string; input: string }[]>([])
@@ -68,6 +69,7 @@ export function useChatStream() {
     error.value = ''
     reconnectAttempt.value = 0
     lastFrameAt.value = ''
+    snapshotReady.value = false
     questions.value = []
     state.value = emptyChatState()
   }
@@ -101,8 +103,10 @@ export function useChatStream() {
       case 'snapshot':
         questions.value = frame.snapshot.questions ?? []
         state.value = applySnapshot(frame.snapshot)
+        snapshotReady.value = true
         return
       case 'reset_required':
+        snapshotReady.value = false
         // 续传范围失效：服务端随后会发规范快照；这里清空游标等待安装。
         state.value = { ...state.value, cursor: 0, needSync: false }
         return
@@ -238,6 +242,7 @@ export function useChatStream() {
 
   /** 主动重取规范快照（fatal 后由用户触发）。 */
   async function resync(): Promise<void> {
+    snapshotReady.value = false
     state.value = { ...state.value, cursor: 0, fatal: null, needSync: false }
     await reconnect()
   }
@@ -263,6 +268,7 @@ export function useChatStream() {
     error,
     reconnectAttempt,
     lastFrameAt,
+    snapshotReady,
     state,
     turns,
     items,

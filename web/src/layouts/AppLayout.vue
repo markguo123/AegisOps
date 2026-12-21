@@ -29,7 +29,7 @@ const router = useRouter()
 const auth = useAuthStore()
 
 const SIDEBAR_KEY = 'aegisops_sidebar_collapsed'
-const sidebarCollapsed = ref(localStorage.getItem(SIDEBAR_KEY) === '1')
+const sidebarCollapsed = ref(window.matchMedia?.('(max-width: 639px)').matches || localStorage.getItem(SIDEBAR_KEY) === '1')
 
 watch(sidebarCollapsed, (collapsed) => {
   localStorage.setItem(SIDEBAR_KEY, collapsed ? '1' : '0')
@@ -755,6 +755,22 @@ async function submitPasswordChange(): Promise<void> {
 }
 
 /* P7.6：动效降级 */
+@media (max-width: 639px) {
+  .app-shell > .el-container { min-width: 0; }
+  .app-aside {
+    position: fixed;
+    top: 56px;
+    bottom: 0;
+    left: 0;
+    z-index: 30;
+    background: var(--app-chat-nav);
+  }
+  .app-shell.sidebar-collapsed .app-aside { display: none; }
+  .app-header { padding-inline: 12px; }
+  .header-right { gap: 8px; }
+  .user-text { display: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .app-menu :deep(.el-menu-item:hover) {
     transform: none;
