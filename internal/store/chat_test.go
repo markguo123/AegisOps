@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/k8s-ai/k8s-ai/internal/session"
@@ -431,6 +432,70 @@ func TestCommitChatConflictRetrySafe(t *testing.T) {
 	}
 	if text != "只写一次" {
 		t.Fatalf("chunk text=%q", text)
+	}
+}
+
+// 一次提交的增量与事件都可能超过单条 INSERT 的批上限；多行合并写入后
+// 行序、序号和正文组装必须与逐行写入一致，空增量不得产生空块。
+func TestCommitChatBatchesLargeDeltasAndEvents(t *testing.T) {
+	ctx := context.Background()
+	cs := chatStoreOf(t)
+	const n = 70
+	msg := startMessage("m1", "p1", 1)
+	deltas := make([]ChatDelta, 0, n+1)
+	events := make([]sse.Event, 0, n+2)
+	var want strings.Builder
+	events = append(events, sse.NewEvent("batch", "t1", sse.EventMessageStarted, sse.MessageStartedData{Message: msg}))
+	for i := 0; i < n; i++ {
+		text := fmt.Sprintf("段%03d", i)
+		want.WriteString(text)
+		deltas = append(deltas, ChatDelta{MessageID: "m1", PartID: "p1", Index: i, Text: text})
+		events = append(events, sse.NewEvent("batch", "t1", sse.EventMessageDelta,
+			sse.MessageDeltaData{MessageID: "m1", PartID: "p1", Index: i, Delta: text}))
+	}
+	deltas = append(deltas, ChatDelta{MessageID: "m1", PartID: "p1", Index: n, Text: ""})
+	events = append(events, sse.NewEvent("batch", "t1", sse.EventTurnStatus,
+		sse.TurnStatusData{TurnID: "t1", Status: sse.TurnRunning}))
+
+	res, err := cs.CommitChat(ctx, ChatCommit{
+		CommandID: "batch-commit", SessionID: "batch", ExpectedHead: 0,
+		Turn:     &session.Turn{ID: "t1", SessionID: "batch", Status: session.TurnRunning, Input: "分批写入"},
+		Messages: []*sse.Message{msg},
+		Deltas:   deltas,
+		Events:   events,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Head != uint64(len(events)) {
+		t.Fatalf("head=%d want %d", res.Head, len(events))
+	}
+	db := cs.(*dbStore).db
+	var chunks, stored int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM chat_chunks WHERE session_id='batch'`).Scan(&chunks); err != nil {
+		t.Fatal(err)
+	}
+	if chunks != n {
+		t.Fatalf("chunk rows=%d want %d", chunks, n)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM chat_events WHERE session_id='batch'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != len(events) {
+		t.Fatalf("event rows=%d want %d", stored, len(events))
+	}
+	snap, err := cs.ChatSnapshot(ctx, "batch", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Items) != 1 || snap.Items[0].Message == nil {
+		t.Fatalf("snapshot mismatch: %+v", snap.Items)
+	}
+	if got := snap.Items[0].Message.Text(); got != want.String() {
+		t.Fatalf("assembled text=%q want %q", got, want.String())
+	}
+	if snap.Cursor != res.Head || len(snap.Turns) != 1 {
+		t.Fatalf("snapshot cursor=%d head=%d", snap.Cursor, res.Head)
 	}
 }
 
