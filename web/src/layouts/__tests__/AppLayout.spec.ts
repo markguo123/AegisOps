@@ -50,6 +50,15 @@ describe('AppLayout 权限菜单', () => {
     expect(menu).toContain('用户与权限')
   })
 
+  it('工作区导航使用统一术语，不残留旧医疗语义', async () => {
+    const wrapper = await mountLayout('user')
+    const menu = wrapper.find('.app-menu').text()
+    expect(menu).toContain('AI 助手')
+    expect(menu).toContain('智能巡检')
+    expect(menu).not.toContain('问诊')
+    expect(menu).not.toContain('体检')
+  })
+
   it('治理菜单只有审计中心：审批不再有独立入口', async () => {
     const wrapper = await mountLayout('admin')
     const menu = wrapper.find('.app-menu').text()

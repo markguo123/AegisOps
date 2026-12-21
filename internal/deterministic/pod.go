@@ -461,7 +461,7 @@ func (pendingSchedulingDiagnoser) Diagnose(c *Case) Result {
 	r.RootCause = fmt.Sprintf("Pod %s 处于 Pending，但未采集到调度失败原因", resLabel(ref))
 	r.EvidenceGaps = append(r.EvidenceGaps,
 		"未采集到 FailedScheduling 事件（events 未采集或已过期），无法判断是资源不足、污点、亲和性还是等待存储卷")
-	r.RemediationDirection = "先补证据再看事件：kubectl describe pod 的 Events 段是唯一权威来源；确认档位是否关闭了 events 采集，必要时以 deep 档重跑体检"
+	r.RemediationDirection = "先补证据再看事件：kubectl describe pod 的 Events 段是唯一权威来源；确认档位是否关闭了 events 采集，必要时以 deep 档重跑巡检"
 	r.RemediationText = "在拿到调度器事件之前不要做任何扩容或删除操作；如需立即恢复容量，只能通过新增节点这类无损动作。"
 	return r
 }

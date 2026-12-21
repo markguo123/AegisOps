@@ -212,7 +212,7 @@ func archiveScopeLabel(kind, value string) (string, string) {
 	if model.ValidReportScope(kind, value) {
 		return kind, value
 	}
-	slog.Warn("archive report: 忽略非法的体检范围取值", "scope_kind", kind, "scope_value", value)
+	slog.Warn("archive report: 忽略非法的巡检范围取值", "scope_kind", kind, "scope_value", value)
 	return "", ""
 }
 

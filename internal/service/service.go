@@ -113,7 +113,7 @@ func (s *scanService) Run(ctx context.Context, opts model.ScanOptions) (*model.S
 	phaseDone(stageConnect, serverVersionLabel(serverVersion), true, connStart)
 
 	// Phase1：全量轻量 list（无 N+1）。
-	p1Start := phaseStart(stageCollect, "资源采集：按体检范围读取资源")
+	p1Start := phaseStart(stageCollect, "资源采集：按巡检范围读取资源")
 	collector := scanner.New(client)
 	snap, err := collector.Phase1(ctx, opts)
 	if err != nil {

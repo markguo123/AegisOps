@@ -207,7 +207,7 @@ func (serviceNoEndpointDiagnoser) Diagnose(c *Case) Result {
 			r.CausalEdges = append(r.CausalEdges, edge)
 		}
 	}
-	r.RemediationText = "根因在后端选择与就绪状态：让 selector 命中至少一个 Ready Pod 后，EndpointSlice 会自动补上就绪地址。本次体检只读，不会代执行修改。"
+	r.RemediationText = "根因在后端选择与就绪状态：让 selector 命中至少一个 Ready Pod 后，EndpointSlice 会自动补上就绪地址。本次巡检只读，不会代执行修改。"
 	return r
 }
 
@@ -293,7 +293,7 @@ func (endpointSliceDiagnoser) Diagnose(c *Case) Result {
 			ver(fmt.Sprintf("kubectl %sget endpointslice -l kubernetes.io/service-name=%s -o custom-columns=NAME:.metadata.name,ADDRESSES:.addresses[*].ip", nsArg(f.Resource.Namespace), f.Resource.Name)),
 		},
 		RemediationDirection: "先核对端口 name 两边是否一致，再看 endpointslice 里对应地址的 conditions；不要通过反复删 Service 制造端点",
-		RemediationText:      "把 Service.ports[].name 与容器 ports[].name 对齐（要么都不写，要么完全同名），修正后 EndpointSlice 会自行收敛。本次体检只读，不会代执行。",
+		RemediationText:      "把 Service.ports[].name 与容器 ports[].name 对齐（要么都不写，要么完全同名），修正后 EndpointSlice 会自行收敛。本次巡检只读，不会代执行。",
 		ImpactChain: append([]string{"Service/" + f.Resource.Namespace + "/" + f.Resource.Name + "（就绪端点 0）"},
 			refListToChain(readyRefs)...),
 	}
@@ -361,7 +361,7 @@ func (ingressBackendDiagnoser) Diagnose(c *Case) Result {
 		r.EvidenceGaps = append(r.EvidenceGaps, "未确认后端 Service 是被改名、删除，还是 Ingress 从别的命名空间复制过来后没改引用")
 		r.EvidenceRefs = dedupe(append(r.EvidenceRefs, evOfKind(missing, model.EvObjectField)...))
 		r.RemediationDirection = "把 backend 改成真实存在的 Service（含命名空间），或者把缺的那个 Service 建回来；改完用同一 host 打一次请求确认不再是 503"
-		r.RemediationText = "修正 spec.rules[].http.paths[].backend.service.name 与 namespace，使其指向已存在且有待机端点的 Service。本次体检只读，变更请走发布流程。"
+		r.RemediationText = "修正 spec.rules[].http.paths[].backend.service.name 与 namespace，使其指向已存在且有待机端点的 Service。本次巡检只读，变更请走发布流程。"
 		r.Remediation = []model.Command{
 			rem(fmt.Sprintf("kubectl %sedit ingress %s  # 修正 backend.service.name", nsArg(f.Resource.Namespace), f.Resource.Name), model.RiskHigh),
 		}
@@ -439,7 +439,7 @@ func (dnsDiagnoser) Diagnose(c *Case) Result {
 		Status:     model.RootCauseProbable,
 		Confidence: ConfInferred,
 		EvidenceGaps: []string{
-			"只读体检不采集 CoreDNS Pod 的解析日志与错误计数，无法证明解析失败发生在 DNS 侧",
+			"只读巡检不采集 CoreDNS Pod 的解析日志与错误计数，无法证明解析失败发生在 DNS 侧",
 			"未采集 node-local DNS /上游 upstream resolver 配置（kube-dns Service 与节点 /etc/resolv.conf），无法排除上游 DNS 或 Search 域配置问题",
 			"未采集 NetworkPolicy 与 Service 的 DNS 相关放行规则，无法排除 53 端口被策略拦截",
 		},
@@ -554,7 +554,7 @@ func (networkPolicyDiagnoser) Diagnose(c *Case) Result {
 		EvidenceRefs: evIDs(f),
 		EvidenceGaps: []string{
 			"快照只含 podSelector 与 policyTypes，未含 ingress/egress 具体规则，因此无法判断现有策略是否已经在拦截某条业务链路",
-			"只读体检不执行连通性测试，任何「NetworkPolicy 导致访问不通」的判断都需要人工用探测 Pod 验证",
+			"只读巡检不执行连通性测试，任何「NetworkPolicy 导致访问不通」的判断都需要人工用探测 Pod 验证",
 			"未确认集群 CNI 是否启用 NetworkPolicy 执行（部分 CNI 默认不执行策略，此时策略不生效）",
 		},
 		AlternativeCauses: []string{"该命名空间有意不做隔离（纯内网测试环境）", "CNI 不支持 NetworkPolicy，写了也不生效，隔离靠其他层实现"},
@@ -566,7 +566,7 @@ func (networkPolicyDiagnoser) Diagnose(c *Case) Result {
 			ver("kubectl -n " + ns + " get networkpolicy"),
 		},
 		RemediationDirection: "先补一条 podSelector 为空的 default-deny（ingress），再按业务逐条加白名单；上线前用探测 Pod 验证放行结果，避免直接把生产流量封死",
-		RemediationText:      "按「先默认拒绝、再按需放行」的顺序补齐策略，并在灰度命名空间验证连通性后再全量下发。本次体检只读，不会代执行。",
+		RemediationText:      "按「先默认拒绝、再按需放行」的顺序补齐策略，并在灰度命名空间验证连通性后再全量下发。本次巡检只读，不会代执行。",
 		Remediation: []model.Command{
 			rem("kubectl apply -f default-deny.yaml  # 先灰度验证再全量下发", model.RiskMedium),
 		},

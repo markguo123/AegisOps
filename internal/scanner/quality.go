@@ -289,7 +289,7 @@ func CollectionQuality(snap *model.ClusterSnapshot, opts model.ScanOptions, logT
 		q.Integrity = model.IntegrityComplete // 主动跳过不等于采失败，报告用 SkippedKinds 说明
 	}
 	if q.Integrity == model.IntegrityInsufficient {
-		q.MissingData = append([]string{"关键数据采集不完整：本报告不得解读为「体检目标正常」"}, q.MissingData...)
+		q.MissingData = append([]string{"关键数据采集不完整：本报告不得解读为「巡检目标正常」"}, q.MissingData...)
 	}
 	return q
 }

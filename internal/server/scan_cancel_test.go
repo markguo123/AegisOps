@@ -137,7 +137,7 @@ func TestCancelScanStopsRunningJob(t *testing.T) {
 	// 已结束的任务再停一次：409 + 说清「无需停止」。
 	if status, raw = cancelScanReq(t, f, admin, id); status != http.StatusConflict {
 		t.Fatalf("停止已结束的任务应 409，got %d：%s", status, raw)
-	} else if !strings.Contains(raw, "该次体检已经结束") {
+	} else if !strings.Contains(raw, "该次巡检已经结束") {
 		t.Fatalf("409 文案不含可解释的原因：%s", raw)
 	}
 

@@ -55,6 +55,19 @@ describe('路由守卫（P2.2 未登录不可访问业务页）', () => {
     expect(await goto('/')).toContain('/login')
   })
 
+  it('路由标题使用统一术语', async () => {
+    localStorage.setItem(TOKEN_KEY, 'tok-1')
+    localStorage.setItem(USER_KEY, JSON.stringify({ userId: 'u1', username: 'admin', role: 'admin' }))
+    setActivePinia(createPinia())
+
+    expect(await goto('/app/chat')).toBe('/app/chat')
+    expect(router.currentRoute.value.meta.title).toBe('AI 助手')
+    expect(await goto('/app/report')).toBe('/app/report')
+    expect(router.currentRoute.value.meta.title).toBe('智能巡检')
+    expect(await goto('/app/report/r1')).toBe('/app/report/r1')
+    expect(router.currentRoute.value.meta.title).toBe('巡检报告')
+  })
+
   it('报告页不设前端权限位：三角色登录后均可进入', async () => {
     for (const role of ['user', 'operator', 'admin']) {
       localStorage.setItem(TOKEN_KEY, 'tok-1')
