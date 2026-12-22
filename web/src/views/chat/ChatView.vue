@@ -1005,6 +1005,7 @@ watch(
           {{ cluster.name }} <span>开始集群对话 ›</span>
         </button>
         <p v-if="!scopeFailed && !matchingClusters.length">没有匹配的集群，仍可使用通用对话</p>
+        <el-button text @click="router.push('/app/permissions?apply=1')">申请其他环境的权限</el-button>
       </div>
     </el-dialog>
     <el-dialog v-model="showEnvironmentChange" :title="`将在「${changingEnvironmentName}」新建会话`"
@@ -1188,7 +1189,7 @@ watch(
           <div class="chat-shortcuts">
             <el-button v-for="[label, prompt] in shortcuts" :key="label" @click="prefill(prompt)">{{ label }}</el-button>
           </div>
-          <p v-if="!draftEnvironment" class="draft-hint">通用对话未连接集群，可以咨询、编写配置或分析你提供的材料。访问真实环境请联系云平台管理员。</p>
+          <p v-if="!draftEnvironment" class="draft-hint">通用对话未连接集群，可以咨询、编写配置或分析你提供的材料。<el-button text @click="router.push('/app/permissions?apply=1')">申请权限</el-button></p>
           <p v-if="scopeFailed" class="draft-hint" role="status">工作环境加载失败。 <el-button text @click="loadScope">重试</el-button></p>
         </template>
         <div v-if="activeSession" class="chat-budget">

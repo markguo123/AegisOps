@@ -40,6 +40,7 @@ const allMenuGroups = [
     title: '工作区',
     items: [
       { index: '/app/chat', title: 'AI 助手', icon: ChatDotRound },
+      { index: '/app/permissions', title: '我的权限', icon: User },
       { index: '/app/cluster', title: '集群', icon: Connection },
       // 报告不设权限位：可见范围由后端按 owner + 集群授权判定（三角色都能看见自己该看见的）。
       { index: '/app/report', title: '智能巡检', icon: Files },
@@ -51,6 +52,7 @@ const allMenuGroups = [
     // 审批决定作为审计事件在本页查询（方案 28 §1）。
     items: [
       { index: '/app/audit', title: '审计中心', icon: Document, permission: PERM.auditRead },
+      { index: '/app/access-requests', title: '权限申请处理', icon: User },
     ],
   },
   {

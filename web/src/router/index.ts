@@ -17,6 +17,8 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true },
     children: [
       { path: '', redirect: '/app/chat' },
+      { path: 'permissions', name: 'permissions', component: () => import('@/views/permissions/PermissionsView.vue'), meta: { title: '我的权限' } },
+      { path: 'access-requests', name: 'access-requests', component: () => import('@/views/permissions/AccessReviewView.vue'), meta: { title: '权限申请处理' } },
       {
         path: 'chat',
         name: 'chat',

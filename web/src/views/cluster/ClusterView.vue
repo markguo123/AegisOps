@@ -33,6 +33,7 @@ import type {
   ClusterWorkspaceItem,
 } from '@/api/types'
 import ClusterDelegationPanel from './ClusterDelegationPanel.vue'
+import AccessCatalogPanel from './AccessCatalogPanel.vue'
 import { useAuthStore } from '@/stores/auth'
 import { hasPermission, PERM, permissionsOf } from '@/utils/permission'
 
@@ -513,7 +514,8 @@ onMounted(loadWorkspace)
 
       <div v-if="loading" class="muted center-hint">加载中…</div>
       <div v-else-if="items.length === 0" class="muted center-hint">
-        当前没有可用集群。管理员可点右上角「接入集群」；普通用户请联系管理员授予目标范围。
+        当前没有可用集群。管理员可点右上角「接入集群」；普通用户可申请所需权限。
+        <el-button text @click="router.push('/app/permissions?apply=1')">申请权限</el-button>
         <RouterLink to="/app/chat">返回 AI 助手</RouterLink>
       </div>
       <div v-else-if="filteredItems.length === 0" class="muted center-hint">
@@ -618,6 +620,7 @@ onMounted(loadWorkspace)
           <ClusterDelegationPanel v-if="detailItem.canDelegate" :key="detailItem.cluster.id" :cluster-id="detailItem.cluster.id" :cluster-name="detailItem.cluster.name" />
           <el-button :disabled="!detailItem.canViewReports" @click="goReports(detailItem)">查看报告</el-button>
         </div>
+        <AccessCatalogPanel v-if="canManage" :key="detailItem.cluster.id" :cluster-id="detailItem.cluster.id" />
         <div v-if="canManage" class="row drawer-actions manage">
           <el-button :icon="Refresh" :loading="checkingId === detailItem.cluster.id" @click="handleCheck(detailItem)">
             立即连测

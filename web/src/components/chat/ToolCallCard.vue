@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ArrowDown, CopyDocument, WarningFilled } from '@element-plus/icons-vue'
 
 import SecretReveal from './SecretReveal.vue'
+import AccessRequestDraftCard from './AccessRequestDraftCard.vue'
 import QuestionRecord from './QuestionRecord.vue'
 import MarkdownView from './MarkdownView.vue'
 import YamlBlock from './render/YamlBlock.vue'
@@ -369,6 +370,7 @@ function toggle(): void {
     </button>
 
     <SecretReveal v-if="sessionId && tool.name === 'get_secret_value' && tool.status === 'done'" :session-id="sessionId" :params="tool.params" />
+    <AccessRequestDraftCard v-if="tool.name === 'prepare_access_request' && tool.status === 'done' && tool.ok" :tool-key="tool.key" :result="maskedResult" />
     <!-- create_resource：提交的 manifest + dry-run→apply 两段式状态 -->
     <div
       v-if="expanded && tool.createResource && tool.createResource.manifest"
