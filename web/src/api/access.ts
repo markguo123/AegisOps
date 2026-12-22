@@ -12,6 +12,14 @@ export interface CatalogConfiguration extends CatalogEntry {
   enabled: boolean
 }
 export type Capability = 'diagnose' | 'operate' | 'exec'
+/** IdentitySnapshot 是操作当时的账号快照；旧记录可能没有。 */
+export interface IdentitySnapshot {
+  userId: string
+  username: string
+  displayName?: string
+  source?: string
+  at: string
+}
 export interface AccessRequestInput {
   entryId: string
   catalogVersion: number
@@ -22,10 +30,13 @@ export interface AccessRequestInput {
   team: string
   capabilities: Capability[]
   durationDays: number
+  // longTerm 为 true 时不设到期时间，durationDays 必须为 0。
+  longTerm?: boolean
   reason: string
 }
 export interface AccessRequest {
   id: string
+  applicant?: IdentitySnapshot
   input: AccessRequestInput
   target?: { name: string; namespace: string }
   actions: string[]
@@ -33,8 +44,21 @@ export interface AccessRequest {
   version: number
   createdAt: string
   updatedAt: string
-  timeline: { version: number; event: string; status: string; note: string; at: string }[]
-  approval?: { clusterId: string; namespace: string; actions: string[]; expiresAt: string }
+  timeline: {
+    version: number
+    event: string
+    status: string
+    note: string
+    at: string
+    actor?: IdentitySnapshot
+  }[]
+  approval?: {
+    clusterId: string
+    namespace: string
+    actions: string[]
+    expiresAt?: string | null
+    longTerm?: boolean
+  }
 }
 export interface MyAccess {
   clusterId: string
@@ -106,6 +130,10 @@ export const actOnRequest = (
 export interface AdminAccessRequest {
   maxDurationDays?: number
   maxExpiresAt?: string
+  canApproveLongTerm?: boolean
+  currentApplicant?: IdentitySnapshot
+  applicantSnapshotMissing?: boolean
+  grantState?: string
   request: AccessRequest
   applicantId: string
   clusterId: string
@@ -121,9 +149,31 @@ export interface RequestDecision {
   namespace?: string
   capabilities?: Capability[]
   durationDays?: number
+  longTerm?: boolean
 }
 export const reviewQueue = (offset = 0) =>
   data(request<AdminAccessRequest[]>('/access-requests', { filters: { offset, limit: 20 } }))
+export interface AdminRequestSearch {
+  q?: string
+  status?: string
+  from?: string
+  to?: string
+  offset?: number
+}
+export const reviewHistory = (filter: AdminRequestSearch = {}) =>
+  data(
+    request<AdminAccessRequest[]>('/access-requests', {
+      filters: {
+        view: 'all',
+        q: filter.q,
+        status: filter.status,
+        from: filter.from,
+        to: filter.to,
+        offset: filter.offset ?? 0,
+        limit: 20,
+      },
+    }),
+  )
 export const reviewRequest = (id: string) =>
   data(request<AdminAccessRequest>(`/access-requests/${encodeURIComponent(id)}`))
 export const decideRequest = (id: string, key: string, body: RequestDecision) =>
@@ -147,6 +197,10 @@ export const capabilityLabels: Record<Capability, string> = {
   diagnose: '查看与诊断',
   operate: '创建与运维',
   exec: '容器内诊断',
+}
+/** durationLabel 统一「长期使用 / N 天」口径，避免各页面各写一套。 */
+export function durationLabel(longTerm?: boolean, days?: number): string {
+  return longTerm ? '长期使用' : `${days ?? 0} 天`
 }
 export const requestStatus: Record<string, string> = {
   pending_location: '待定位',

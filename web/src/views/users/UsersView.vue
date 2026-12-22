@@ -45,6 +45,7 @@ import { hasPermission, PERM, permissionsOf } from '@/utils/permission'
 
 const registered = ref<Awaited<ReturnType<typeof listClusters>>>([])
 const auth = useAuthStore()
+const initialQuery = new URLSearchParams(window.location.search).get('q') || ''
 
 type SectionKey = 'users' | 'roles' | 'grants' | 'enterprise'
 const SECTION_META: Array<{ key: SectionKey; title: string; desc: string }> = [
@@ -182,7 +183,13 @@ function escapeNamespaces(list: string[]): string {
   return list.length ? list.join(' / ') : '—'
 }
 
-const userSearch = reactive({ q: '', role: '', source: '', status: '', page: 1 })
+const userSearch = reactive({
+  q: initialQuery,
+  role: '',
+  source: '',
+  status: '',
+  page: 1,
+})
 const userPage = ref<AuthUser[]>([])
 const userTotal = ref(0)
 const userSearchLoading = ref(false)

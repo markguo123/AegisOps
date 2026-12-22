@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ApiRequestError } from '@/api/request'
 import {
   accessCatalog,
@@ -38,8 +38,35 @@ const input = reactive<AccessRequestInput>(
         team: '',
         capabilities: ['diagnose'],
         durationDays: props.policy.defaultDurationDays,
+        longTerm: false,
         reason: '',
       },
+)
+input.longTerm = Boolean(input.longTerm)
+const limitedDays = ref(
+  input.longTerm || !input.durationDays ? props.policy.defaultDurationDays : input.durationDays,
+)
+const durationMode = computed<'limited' | 'long_term'>({
+  get: () => (input.longTerm ? 'long_term' : 'limited'),
+  set: (mode) => {
+    if (mode === 'long_term') {
+      if (!input.longTerm && input.durationDays > 0) limitedDays.value = input.durationDays
+      input.longTerm = true
+      input.durationDays = 0
+      return
+    }
+    input.longTerm = false
+    input.durationDays = Math.min(
+      limitedDays.value || props.policy.defaultDurationDays,
+      props.policy.maxDurationDays,
+    )
+  },
+})
+watch(
+  () => input.durationDays,
+  (value) => {
+    if (!input.longTerm && value > 0) limitedDays.value = value
+  },
 )
 if (!props.existing && props.prefill) {
   for (const field of ['clusterName', 'namespace', 'application', 'environment', 'team'] as const)
@@ -103,7 +130,7 @@ function preview() {
     error.value = 'Namespace 必须是具体名称，不支持通配符'
     return
   }
-  if (input.durationDays < 1 || input.durationDays > props.policy.maxDurationDays) {
+  if (!input.longTerm && (input.durationDays < 1 || input.durationDays > props.policy.maxDurationDays)) {
     error.value = '申请期限超出允许范围'
     return
   }
@@ -216,13 +243,25 @@ onMounted(() => loadCatalog())
       <p v-if="input.capabilities.includes('exec')">
         容器内诊断包含创建与运维资格，可产生变更；单次 exec 仍受执行策略和审批约束。
       </p>
-      <label for="request-days">申请期限（天）</label
-      ><el-input-number
-        id="request-days"
-        v-model="input.durationDays"
-        :min="1"
-        :max="policy.maxDurationDays"
-      />
+      <fieldset>
+        <legend>申请期限</legend>
+        <el-radio-group v-model="durationMode">
+          <el-radio value="limited">限时使用</el-radio>
+          <el-radio value="long_term">长期使用</el-radio>
+        </el-radio-group>
+        <template v-if="durationMode === 'limited'">
+          <label for="request-days">限时天数</label>
+          <el-input-number
+            id="request-days"
+            v-model="input.durationDays"
+            :min="1"
+            :max="policy.maxDurationDays"
+          />
+        </template>
+        <p v-else>
+          长期申请不设到期时间。管理员可批准为长期或限时，限时申请只能维持或缩短期限。
+        </p>
+      </fieldset>
       <label for="request-reason">用途与理由</label
       ><el-input
         id="request-reason"
@@ -244,7 +283,11 @@ onMounted(() => loadCatalog())
           actions.join('、')
         }}
       </p>
-      <p>期限：{{ input.durationDays }} 天（从批准时起，实际期限受审批和委派限制）</p>
+      <p>
+        申请期限：{{
+          input.longTerm ? '长期使用（不设到期时间）' : `${input.durationDays} 天`
+        }}（从批准时起，限时申请的实际期限受审批和委派限制）
+      </p>
       <p>用途：{{ input.reason }}</p>
       <p>手填名称仅按原文受理，不确认资产是否存在。目标待定位时，管理员定位后还需你确认。</p>
     </section>

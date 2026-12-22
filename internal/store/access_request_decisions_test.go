@@ -121,7 +121,148 @@ func runRequestApprovals(t *testing.T, s Store) {
 	}
 }
 
+func TestAccessRequestIdentitySnapshotSQLite(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	seedAccessRequests(t, s)
+	u, err := s.Users().Get(ctx, "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.DisplayName = "张三"
+	if err = s.Users().Update(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	requests := s.AccessRequests()
+	r, err := requests.Submit(ctx, "u", "identity-snapshot-key", requestInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Applicant == nil || r.Applicant.Username != "u" || r.Applicant.DisplayName != "张三" || r.Applicant.Source != UserSourceLocal {
+		t.Fatalf("applicant snapshot: %+v", r.Applicant)
+	}
+	if len(r.Timeline) != 1 || r.Timeline[0].Actor == nil || r.Timeline[0].Actor.Username != "u" {
+		t.Fatalf("timeline actor snapshot: %+v", r.Timeline)
+	}
+	queue, err := requests.ReviewQueue(ctx, "a", 0, 20)
+	if err != nil || len(queue) != 1 || queue[0].Request.Applicant == nil || queue[0].ApplicantSnapshotMissing {
+		t.Fatalf("queue identity: %+v %v", queue, err)
+	}
+
+	// 旧记录没有申请时快照：管理端回填当前账号信息并明确标记。
+	db := s.(*dbStore)
+	var raw map[string]any
+	var data string
+	if err = db.db.QueryRowContext(ctx, "SELECT data FROM access_requests WHERE id=?", r.ID).Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal([]byte(data), &raw); err != nil {
+		t.Fatal(err)
+	}
+	delete(raw, "applicant")
+	payload, _ := json.Marshal(raw)
+	if _, err = db.db.ExecContext(ctx, "UPDATE access_requests SET data=? WHERE id=?", string(payload), r.ID); err != nil {
+		t.Fatal(err)
+	}
+	old, err := requests.ReviewDetail(ctx, "a", r.ID)
+	if err != nil || !old.ApplicantSnapshotMissing || old.CurrentApplicant == nil || old.CurrentApplicant.DisplayName != "张三" {
+		t.Fatalf("legacy identity fallback: %+v %v", old, err)
+	}
+}
+
+func TestAccessRequestSearchSQLite(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	entry := seedAccessRequests(t, s)
+	requests := s.AccessRequests()
+	in := requestInput()
+	in.EntryID = entry.EntryID
+	in.CatalogVersion = entry.Version
+	in.ClusterName = ""
+	r, err := requests.Submit(ctx, "u", "search-request-key", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue, err := requests.ReviewQueue(ctx, "a", 0, 20)
+	if err != nil || len(queue) != 1 {
+		t.Fatalf("queue before approval: %+v %v", queue, err)
+	}
+	if _, err = requests.Decide(ctx, "a", r.ID, "search-approve-key", RequestDecision{Action: "approve", ExpectedVersion: 1, Capabilities: []string{"diagnose"}, DurationDays: 7, Note: "批准"}); err != nil {
+		t.Fatal(err)
+	}
+	queue, err = requests.ReviewQueue(ctx, "a", 0, 20)
+	if err != nil || len(queue) != 0 {
+		t.Fatalf("approved request still in queue: %+v %v", queue, err)
+	}
+	all, err := requests.Search(ctx, "a", AccessRequestSearch{Limit: 20})
+	if err != nil || len(all) != 1 || all[0].Request.Status != RequestApproved {
+		t.Fatalf("history all: %+v %v", all, err)
+	}
+	byStatus, err := requests.Search(ctx, "a", AccessRequestSearch{Status: RequestPendingReview, Limit: 20})
+	if err != nil || len(byStatus) != 0 {
+		t.Fatalf("history status filter: %+v %v", byStatus, err)
+	}
+	for _, query := range []string{"orders", "u", "Public name"} {
+		found, e := requests.Search(ctx, "a", AccessRequestSearch{Query: query, Limit: 20})
+		if e != nil || len(found) != 1 {
+			t.Fatalf("history query %q: %+v %v", query, found, e)
+		}
+	}
+	own, err := requests.Search(ctx, "u", AccessRequestSearch{Limit: 20})
+	if err != nil || len(own) != 0 {
+		t.Fatalf("self history leaked: %+v %v", own, err)
+	}
+	if _, err = requests.Search(ctx, "a", AccessRequestSearch{Status: "unknown", Limit: 20}); !errors.Is(err, ErrInvalidAccessRequest) {
+		t.Fatalf("unknown status accepted: %v", err)
+	}
+}
+
 func TestRequestApprovalsSQLite(t *testing.T) { runRequestApprovals(t, newTestStore(t)) }
+
+func TestLongTermAccessRequestSQLite(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	entry := seedAccessRequests(t, s)
+	requests := s.AccessRequests()
+	in := requestInput()
+	in.EntryID = entry.EntryID
+	in.CatalogVersion = entry.Version
+	in.ClusterName = ""
+	in.LongTerm = true
+	in.DurationDays = 0
+	r, err := requests.Submit(ctx, "u", "long-term-request-key", in)
+	if err != nil || r.Status != RequestPendingReview || !r.Input.LongTerm {
+		t.Fatalf("long-term submit: %+v %v", r, err)
+	}
+	approved, err := requests.Decide(ctx, "a", r.ID, "long-term-approve-key", RequestDecision{Action: "approve", ExpectedVersion: 1, Capabilities: []string{"diagnose"}, LongTerm: true, Note: "长期批准"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if approved.Request.Approval == nil || !approved.Request.Approval.LongTerm || approved.Request.Approval.ExpiresAt != nil {
+		t.Fatalf("approval not long term: %+v", approved.Request.Approval)
+	}
+	grants, err := s.AuthzGrants().ListByPrincipal(ctx, "user", "u")
+	if err != nil || len(grants) != 1 || grants[0].ExpiresAt != nil {
+		t.Fatalf("long-term grant has expiry: %+v %v", grants, err)
+	}
+
+	limited := requestInput()
+	limited.EntryID = entry.EntryID
+	limited.CatalogVersion = entry.Version
+	limited.ClusterName = ""
+	r2, err := requests.Submit(ctx, "u", "limited-request-key", limited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = requests.Decide(ctx, "a", r2.ID, "limited-long-term-key", RequestDecision{Action: "approve", ExpectedVersion: 1, Capabilities: []string{"diagnose"}, LongTerm: true, Note: "越权长期"}); !errors.Is(err, ErrInvalidAccessRequest) {
+		t.Fatalf("limited request approved long term: %v", err)
+	}
+	invalid := in
+	invalid.DurationDays = 7
+	if _, err = requests.Submit(ctx, "u", "long-term-with-days", invalid); !errors.Is(err, ErrInvalidAccessRequest) {
+		t.Fatalf("long-term with days accepted: %v", err)
+	}
+}
 func TestRequestApprovalsMySQL(t *testing.T) {
 	s := openMySQLIsolated(t)
 	if err := s.Migrate(context.Background()); err != nil {

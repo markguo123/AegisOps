@@ -36,15 +36,16 @@ V4.1 目录 PUT 字段为 expectedVersion（必填整数，首次为 0）、enab
 | GET /me/access-requests/{id} | 本人详情和公开时间线；跨用户和不存在均为 404 |
 | POST /me/access-requests/{id}/actions | action 为 supplement/confirm/withdraw，expectedVersion 必填；仅 supplement 携带完整 input |
 | GET /access-requests | 按当前资格过滤的未结队列；同样使用 offset/limit，无资格返回空数组 |
-| GET /access-requests/{id} | 当前处理资格检查后的独立管理视图，含内部绑定、全期覆盖/缺口预览和委派期限上限 |
-| POST /access-requests/{id}/decisions | 必须带 Idempotency-Key；action 为 resolve/request_info/approve/reject，expectedVersion 与公开 note 必填 |
+| GET /access-requests?view=all | 管理端「全部申请」历史：q 模糊匹配用户名、显示名、集群与申请数据（含 Namespace），status 与 from/to（RFC3339）筛选，按申请时间倒序，offset/limit 分页；结果仍受当前处理资格约束 |
+| GET /access-requests/{id} | 当前处理资格检查后的独立管理视图，含内部绑定、全期覆盖/缺口预览、委派期限上限、能否长期批准、申请人快照与当前账号回填、本单授权状态 |
+| POST /access-requests/{id}/decisions | 必须带 Idempotency-Key；action 为 resolve/request_info/approve/reject，expectedVersion 与公开 note 必填；批准可用 longTerm 代替 durationDays |
 | GET /me/access-notifications | 本人最近 50 条决定通知，可凭 requestId 恢复详情；不包含内部映射 |
 
-提交 input：entryId/catalogVersion（目录选择时必须匹配启用条目的当前版本），或 clusterName；namespace 为具体名称或待定位时留空；application、environment、team 为业务定位信息；capabilities 为 diagnose/operate/exec 的非空无重复集合；durationDays 为 1–30，reason 非空、最多 2000 字。禁止 applicantId、clusterId、角色和任意 actions 等额外字段。首次建议 7 天。诊断映射 read/logs，运维映射 read/operate，容器诊断映射 read/operate/exec。
+提交 input：entryId/catalogVersion（目录选择时必须匹配启用条目的当前版本），或 clusterName；namespace 为具体名称或待定位时留空；application、environment、team 为业务定位信息；capabilities 为 diagnose/operate/exec 的非空无重复集合；longTerm=true 表示长期使用且 durationDays 必须为 0，否则 durationDays 为 1–30；reason 非空、最多 2000 字。禁止 applicantId、clusterId、角色和任意 actions 等额外字段。首次建议 7 天。诊断映射 read/logs，运维映射 read/operate，容器诊断映射 read/operate/exec。
 
-每人每分钟最多新建 5 单、同时最多 20 单未结；限额判断不按目标存在性分支。同一键的重复受理不重复计数。纯手填名称不查集群注册表，统一进入 pending_location；目录目标明确且含 Namespace 时进入 pending_review。响应公开输入、动作、状态、version、时间与时间线；确认前不含内部 clusterId。批准后的 approval 才包含实际获授的集群 ID、Namespace、动作及截止时间。
+每人每分钟最多新建 5 单、同时最多 20 单未结；限额判断不按目标存在性分支。同一键的重复受理不重复计数。纯手填名称不查集群注册表，统一进入 pending_location；目录目标明确且含 Namespace 时进入 pending_review。响应公开输入、动作、状态、version、时间与时间线；确认前不含内部 clusterId。提交与每次决定写入操作当时的身份快照（用户名、显示名、来源、内部 ID）；旧记录缺少快照时管理端回填当前账号信息并标记。批准后的 approval 才包含实际获授的集群 ID、Namespace、动作、截止时间或长期标记。管理端详情另有 grantState（active/partial/inactive/unverifiable/none），与审批结果分开展示。
 
-resolve 仅平台管理员可用，携带 clusterId、publicName、namespace，将目标交本人按新版本确认；不会直接批准。approve 携带 capabilities 和 durationDays，仅允许原动作的子集及更短期限，并受当前委派上限约束。request_info/reject 只需公开说明，不能夹带目标或授权字段。批准时计算全期缺口，不修改旧 Grant，原依据和新依据逐动作关联。竞争返回 409，越界对象 404，操作无资格 403，参数错误 400；决定拒绝用业务状态 rejected 表示。
+resolve 仅平台管理员可用，携带 clusterId、publicName、namespace，将目标交本人按新版本确认；不会直接批准。approve 携带 capabilities 和 durationDays，仅允许原动作的子集及更短期限，并受当前委派上限约束；长期申请可由平台管理员以 longTerm=true 批准为长期（不设到期时间），也可改为限时；限时申请只能维持或缩短期限，委派处理人不能签发长期授权。request_info/reject 只需公开说明，不能夹带目标或授权字段。批准时计算全期缺口，不修改旧 Grant，原依据和新依据逐动作关联。竞争返回 409，越界对象 404，操作无资格 403，参数错误 400；决定拒绝用业务状态 rejected 表示。
 
 `platform.self_service_enabled=false` 是静态暂停开关：新写入返回中性 403，历史、通知及有效授权保留。新表由 schema V26–V28 迁移，SQLite/MySQL 共用。操作说明见[申请权限与处理申请](../guides/申请权限与处理申请.md)。
 

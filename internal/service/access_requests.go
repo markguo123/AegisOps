@@ -23,6 +23,9 @@ func NewAccessRequests(st store.Store) *AccessRequests {
 func (s *AccessRequests) Queue(ctx context.Context, actor string, offset, limit int) ([]store.AdminAccessRequest, error) {
 	return s.st.AccessRequests().ReviewQueue(ctx, actor, offset, limit)
 }
+func (s *AccessRequests) History(ctx context.Context, actor string, f store.AccessRequestSearch) ([]store.AdminAccessRequest, error) {
+	return s.st.AccessRequests().Search(ctx, actor, f)
+}
 func (s *AccessRequests) Review(ctx context.Context, actor, id string) (store.AdminAccessRequest, error) {
 	r, err := s.st.AccessRequests().ReviewDetail(ctx, actor, id)
 	if err != nil {
@@ -30,7 +33,7 @@ func (s *AccessRequests) Review(ctx context.Context, actor, id string) (store.Ad
 	}
 	r.CoveredActions = []string{}
 	r.MissingActions = []string{}
-	r.MaxDurationDays = r.Request.Input.DurationDays
+	r.MaxDurationDays = store.MaxApprovalDays(r.Request.Input)
 	u, err := s.st.Users().Get(ctx, actor)
 	if err != nil {
 		return r, err
@@ -39,6 +42,7 @@ func (s *AccessRequests) Review(ctx context.Context, actor, id string) (store.Ad
 	if err != nil {
 		return r, err
 	}
+	r.CanApproveLongTerm = role.Name == "admin"
 	if role.Name != "admin" {
 		r.MaxDurationDays = 0
 		bindings, err := s.st.ClusterRoleBindings().List(ctx, actor)
@@ -49,7 +53,7 @@ func (s *AccessRequests) Review(ctx context.Context, actor, id string) (store.Ad
 			if b.ClusterID != r.ClusterID || b.Delegation == nil {
 				continue
 			}
-			days := min(b.Delegation.MaxDays, r.Request.Input.DurationDays)
+			days := min(b.Delegation.MaxDays, store.MaxApprovalDays(r.Request.Input))
 			if b.ExpiresAt != nil {
 				r.MaxExpiresAt = b.ExpiresAt
 				remaining := time.Until(*b.ExpiresAt)
@@ -57,6 +61,10 @@ func (s *AccessRequests) Review(ctx context.Context, actor, id string) (store.Ad
 			}
 			r.MaxDurationDays = days
 		}
+	}
+	r.GrantState = "none"
+	if r.Request.Approval != nil {
+		r.GrantState = "unverifiable"
 	}
 	if r.ClusterID == "" || r.Request.Target == nil {
 		return r, nil
@@ -71,11 +79,26 @@ func (s *AccessRequests) Review(ctx context.Context, actor, id string) (store.Ad
 	if err != nil {
 		return r, err
 	}
-	end := time.Now().AddDate(0, 0, r.Request.Input.DurationDays)
+	var end *time.Time
+	if !r.Request.Input.LongTerm {
+		v := time.Now().AddDate(0, 0, r.Request.Input.DurationDays)
+		end = &v
+	}
 	for _, action := range r.Request.Actions {
 		covered := false
 		for _, rule := range a.Rules {
-			if rule.ScopeType == authz.ScopeNamespace && (slices.Contains(rule.Namespaces, r.Request.Target.Namespace) || slices.Contains(rule.Namespaces, "*")) && slices.Contains(rule.Actions, action) && (rule.ExpiresAt == nil || !rule.ExpiresAt.Before(end)) {
+			if rule.ScopeType != authz.ScopeNamespace || (!slices.Contains(rule.Namespaces, r.Request.Target.Namespace) && !slices.Contains(rule.Namespaces, "*")) || !slices.Contains(rule.Actions, action) {
+				continue
+			}
+			// 长期申请的全期覆盖只认不设到期的来源；限时申请按申请截止时间比较。
+			if end == nil {
+				if rule.ExpiresAt == nil {
+					covered = true
+					break
+				}
+				continue
+			}
+			if rule.ExpiresAt == nil || !rule.ExpiresAt.Before(*end) {
 				covered = true
 				break
 			}
@@ -84,6 +107,23 @@ func (s *AccessRequests) Review(ctx context.Context, actor, id string) (store.Ad
 			r.CoveredActions = append(r.CoveredActions, action)
 		} else {
 			r.MissingActions = append(r.MissingActions, action)
+		}
+	}
+	// 审批结果与当前授权状态分开：这里只回答本单批准的动作现在能否核实到。
+	if r.Request.Approval != nil {
+		active := 0
+		for _, action := range r.Request.Approval.Actions {
+			if a.Check(authz.Target{ClusterID: r.ClusterID, Namespace: r.Request.Target.Namespace, Actions: []string{action}}) == nil {
+				active++
+			}
+		}
+		switch {
+		case active == len(r.Request.Approval.Actions):
+			r.GrantState = "active"
+		case active > 0:
+			r.GrantState = "partial"
+		default:
+			r.GrantState = "inactive"
 		}
 	}
 	return r, nil

@@ -16,10 +16,11 @@ import (
 )
 
 type RequestApproval struct {
-	ClusterID string    `json:"clusterId"`
-	Namespace string    `json:"namespace"`
-	Actions   []string  `json:"actions"`
-	ExpiresAt time.Time `json:"expiresAt"`
+	ClusterID string     `json:"clusterId"`
+	Namespace string     `json:"namespace"`
+	Actions   []string   `json:"actions"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	LongTerm  bool       `json:"longTerm,omitempty"`
 }
 type AdminAccessRequest struct {
 	Request         AccessRequest `json:"request"`
@@ -29,6 +30,14 @@ type AdminAccessRequest struct {
 	MissingActions  []string      `json:"missingActions"`
 	MaxDurationDays int           `json:"maxDurationDays"`
 	MaxExpiresAt    *time.Time    `json:"maxExpiresAt,omitempty"`
+	// CanApproveLongTerm 仅平台管理员为 true；委派批准必须随来源到期。
+	CanApproveLongTerm bool `json:"canApproveLongTerm"`
+	// CurrentApplicant 仅在旧记录缺少申请时快照时回填当前账号信息，
+	// 供管理端明确区分「申请当时」与「当前」。
+	CurrentApplicant         *IdentitySnapshot `json:"currentApplicant,omitempty"`
+	ApplicantSnapshotMissing bool              `json:"applicantSnapshotMissing,omitempty"`
+	// GrantState 表示本单批准动作当前是否仍可核实：none / active / partial / inactive / unverifiable。
+	GrantState string `json:"grantState,omitempty"`
 }
 type RequestDecision struct {
 	Action          string   `json:"action"`
@@ -38,7 +47,9 @@ type RequestDecision struct {
 	Namespace       string   `json:"namespace,omitempty"`
 	Capabilities    []string `json:"capabilities,omitempty"`
 	DurationDays    int      `json:"durationDays,omitempty"`
-	Note            string   `json:"note"`
+	// LongTerm 仅允许把长期申请批准为长期；限时申请只能维持或缩短。
+	LongTerm bool   `json:"longTerm,omitempty"`
+	Note     string `json:"note"`
 }
 type AccessNotification struct {
 	ID        string    `json:"id"`
@@ -100,6 +111,20 @@ func reviewBinding(ctx context.Context, tx *sql.Tx, actor string, r AccessReques
 		return "", ErrAccessRequestForbidden
 	}
 	return id, nil
+}
+
+// fillApplicantIdentity 为缺少申请时快照的旧记录回填当前账号信息。
+func fillApplicantIdentity(ctx context.Context, tx *sql.Tx, out *AdminAccessRequest) error {
+	if out.Request.Applicant != nil {
+		return nil
+	}
+	out.ApplicantSnapshotMissing = true
+	s, err := identitySnapshot(ctx, tx, out.ApplicantID, out.Request.CreatedAt)
+	if err != nil {
+		return err
+	}
+	out.CurrentApplicant = s
+	return nil
 }
 
 func canReview(ctx context.Context, tx *sql.Tx, actor string, admin bool, r AccessRequest) error {
@@ -186,7 +211,110 @@ func (st *accessRequestStore) ReviewQueue(ctx context.Context, actor string, off
 				continue
 			}
 			out = append(out, AdminAccessRequest{Request: r, ApplicantID: r.ApplicantID, ClusterID: r.ClusterID})
+			if err = fillApplicantIdentity(ctx, tx, &out[len(out)-1]); err != nil {
+				return nil, err
+			}
 			if len(out) == limit {
+				return out, nil
+			}
+		}
+		if len(batch) < 200 {
+			return out, nil
+		}
+		scanOffset += 200
+	}
+}
+
+// accessRequestStatuses 是管理端可筛选的全部状态。
+var accessRequestStatuses = []string{RequestPendingLocation, RequestPendingConfirmation, RequestPendingReview, RequestNeedsInfo, RequestApproved, RequestRejected, RequestWithdrawn}
+
+func requestSearchLike(term string) string {
+	return "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(term)) + "%"
+}
+
+// Search 返回管理员权限范围内的历史申请。状态与时间在数据库侧过滤；
+// q 按用户名、显示名、集群名与申请数据（含 Namespace）做字面模糊匹配。
+func (st *accessRequestStore) Search(ctx context.Context, actor string, f AccessRequestSearch) ([]AdminAccessRequest, error) {
+	if f.Offset < 0 || f.Limit < 1 || f.Limit > 100 || utf8.RuneCountInString(f.Query) > 100 || strings.IndexFunc(f.Query, unicode.IsControl) >= 0 {
+		return nil, ErrInvalidAccessRequest
+	}
+	if f.Status != "" && !slices.Contains(accessRequestStatuses, f.Status) {
+		return nil, ErrInvalidAccessRequest
+	}
+	if f.From != nil && f.To != nil && !f.From.Before(*f.To) {
+		return nil, ErrInvalidAccessRequest
+	}
+	tx, err := st.s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	admin, err := decisionActor(ctx, tx, st.s.dialect, actor)
+	if err != nil {
+		return nil, err
+	}
+	conditions := []string{"a.applicant_id<>?"}
+	args := []any{actor}
+	if f.Status != "" {
+		conditions = append(conditions, "a.status=?")
+		args = append(args, f.Status)
+	}
+	if f.From != nil {
+		conditions = append(conditions, "a.created_at>=?")
+		args = append(args, f.From.UTC())
+	}
+	if f.To != nil {
+		conditions = append(conditions, "a.created_at<?")
+		args = append(args, f.To.UTC())
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		like := requestSearchLike(q)
+		conditions = append(conditions, "(LOWER(u.username) LIKE ? ESCAPE '!' OR LOWER(COALESCE(u.display_name,'')) LIKE ? ESCAPE '!' OR LOWER(COALESCE(c.name,'')) LIKE ? ESCAPE '!' OR LOWER(a.data) LIKE ? ESCAPE '!')")
+		args = append(args, like, like, like, like)
+	}
+	query := `SELECT a.data,a.applicant_id,a.cluster_id FROM access_requests a JOIN users u ON u.id=a.applicant_id LEFT JOIN clusters c ON c.id=a.cluster_id WHERE ` + strings.Join(conditions, " AND ")
+	out := []AdminAccessRequest{}
+	scanOffset, skipped := 0, 0
+	if admin {
+		scanOffset = f.Offset
+		skipped = f.Offset
+	}
+	for {
+		pageArgs := append(append([]any{}, args...), scanOffset)
+		rows, e := tx.QueryContext(ctx, query+" ORDER BY a.created_at DESC,a.id DESC LIMIT 200 OFFSET ?", pageArgs...)
+		if e != nil {
+			return nil, e
+		}
+		batch := []AccessRequest{}
+		for rows.Next() {
+			r, e := scanAccessRequest(rows)
+			if e != nil {
+				rows.Close()
+				return nil, e
+			}
+			batch = append(batch, r)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range batch {
+			if err = canReview(ctx, tx, actor, admin, r); err != nil {
+				if errors.Is(err, ErrAccessRequestForbidden) {
+					continue
+				}
+				return nil, err
+			}
+			if skipped < f.Offset {
+				skipped++
+				continue
+			}
+			out = append(out, AdminAccessRequest{Request: r, ApplicantID: r.ApplicantID, ClusterID: r.ClusterID})
+			if err = fillApplicantIdentity(ctx, tx, &out[len(out)-1]); err != nil {
+				return nil, err
+			}
+			if len(out) == f.Limit {
 				return out, nil
 			}
 		}
@@ -217,7 +345,11 @@ func (st *accessRequestStore) ReviewDetail(ctx context.Context, actor, id string
 		}
 		return AdminAccessRequest{}, err
 	}
-	return AdminAccessRequest{Request: r, ApplicantID: r.ApplicantID, ClusterID: r.ClusterID}, nil
+	result := AdminAccessRequest{Request: r, ApplicantID: r.ApplicantID, ClusterID: r.ClusterID}
+	if err = fillApplicantIdentity(ctx, tx, &result); err != nil {
+		return AdminAccessRequest{}, err
+	}
+	return result, nil
 }
 
 func (st *accessRequestStore) Decide(ctx context.Context, actor, id, key string, d RequestDecision) (AdminAccessRequest, error) {
@@ -230,7 +362,10 @@ func (st *accessRequestStore) Decide(ctx context.Context, actor, id, key string,
 	if d.Action != "resolve" && (d.ClusterID != "" || d.PublicName != "" || d.Namespace != "") {
 		return AdminAccessRequest{}, ErrInvalidAccessRequest
 	}
-	if d.Action != "approve" && (len(d.Capabilities) > 0 || d.DurationDays != 0) {
+	if d.Action != "approve" && (len(d.Capabilities) > 0 || d.DurationDays != 0 || d.LongTerm) {
+		return AdminAccessRequest{}, ErrInvalidAccessRequest
+	}
+	if d.LongTerm && d.DurationDays != 0 {
 		return AdminAccessRequest{}, ErrInvalidAccessRequest
 	}
 	secret, err := st.s.sessionIdempotencySecret(ctx)
@@ -273,6 +408,10 @@ func (st *accessRequestStore) Decide(ctx context.Context, actor, id, key string,
 	if err != nil {
 		return AdminAccessRequest{}, err
 	}
+	actorSnapshot, err := identitySnapshot(ctx, tx, actor, time.Now().UTC())
+	if err != nil {
+		return AdminAccessRequest{}, err
+	}
 	r, err := scanAccessRequest(tx.QueryRowContext(ctx, "SELECT data,applicant_id,cluster_id FROM access_requests WHERE id=?", id))
 	if err != nil {
 		return AdminAccessRequest{}, err
@@ -289,7 +428,11 @@ func (st *accessRequestStore) Decide(ctx context.Context, actor, id, key string,
 		if oldFP != fp {
 			return AdminAccessRequest{}, ErrIdempotencyConflict
 		}
-		return AdminAccessRequest{Request: r, ApplicantID: r.ApplicantID, ClusterID: r.ClusterID}, nil
+		result := AdminAccessRequest{Request: r, ApplicantID: r.ApplicantID, ClusterID: r.ClusterID}
+		if err = fillApplicantIdentity(ctx, tx, &result); err != nil {
+			return AdminAccessRequest{}, err
+		}
+		return result, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return AdminAccessRequest{}, err
@@ -333,7 +476,19 @@ func (st *accessRequestStore) Decide(ctx context.Context, actor, id, key string,
 			}
 		}
 		actions, e := RequestActions(d.Capabilities)
-		if e != nil || d.DurationDays < 1 || d.DurationDays > r.Input.DurationDays {
+		if e != nil {
+			return AdminAccessRequest{}, ErrInvalidAccessRequest
+		}
+		if d.LongTerm {
+			// 限时申请只能维持或缩短；长期授权只能由平台管理员签发，
+			// 委派批准必须随来源到期。
+			if !r.Input.LongTerm {
+				return AdminAccessRequest{}, ErrInvalidAccessRequest
+			}
+			if !admin {
+				return AdminAccessRequest{}, ErrAccessRequestForbidden
+			}
+		} else if d.DurationDays < 1 || d.DurationDays > MaxApprovalDays(r.Input) {
 			return AdminAccessRequest{}, ErrInvalidAccessRequest
 		}
 		for _, a := range actions {
@@ -348,14 +503,14 @@ func (st *accessRequestStore) Decide(ctx context.Context, actor, id, key string,
 				return AdminAccessRequest{}, err
 			}
 		}
-		if err = approveRequestTx(ctx, tx, &r, actor, binding, actions, d.DurationDays); err != nil {
+		if err = approveRequestTx(ctx, tx, &r, actor, binding, actions, d.DurationDays, d.LongTerm); err != nil {
 			return AdminAccessRequest{}, err
 		}
 		r.Status = RequestApproved
 	}
 	r.Version++
 	r.UpdatedAt = time.Now().UTC()
-	if err = requestHistory(ctx, tx, &r, actor, d.Action, note); err != nil {
+	if err = requestHistory(ctx, tx, &r, actor, actorSnapshot, d.Action, note); err != nil {
 		return AdminAccessRequest{}, err
 	}
 	data, _ := json.Marshal(r)
@@ -380,7 +535,11 @@ func (st *accessRequestStore) Decide(ctx context.Context, actor, id, key string,
 	if _, err = tx.ExecContext(ctx, "INSERT INTO access_notifications(id,request_id,user_id,event,created_at) VALUES(?,?,?,?,?)", nid, id, r.ApplicantID, d.Action, r.UpdatedAt); err != nil {
 		return AdminAccessRequest{}, err
 	}
-	return AdminAccessRequest{Request: r, ApplicantID: r.ApplicantID, ClusterID: r.ClusterID}, tx.Commit()
+	result := AdminAccessRequest{Request: r, ApplicantID: r.ApplicantID, ClusterID: r.ClusterID}
+	if err = fillApplicantIdentity(ctx, tx, &result); err != nil {
+		return AdminAccessRequest{}, err
+	}
+	return result, tx.Commit()
 }
 
 type requestGrantSource struct {
@@ -389,20 +548,33 @@ type requestGrantSource struct {
 	expiry   *time.Time
 }
 
+// MaxApprovalDays 限定限时批准的最长天数：限时申请不得超过申请值，长期申请可按上限签发限时。
+func MaxApprovalDays(in AccessRequestInput) int {
+	if in.LongTerm {
+		return maxAccessRequestDays
+	}
+	return in.DurationDays
+}
+
 // approveRequestTx evaluates coverage at the requested end time, preserving
 // old grants. Only missing actions are issued; all supporting sources are linked.
-func approveRequestTx(ctx context.Context, tx *sql.Tx, r *AccessRequest, actor, binding string, actions []string, days int) error {
+func approveRequestTx(ctx context.Context, tx *sql.Tx, r *AccessRequest, actor, binding string, actions []string, days int, longTerm bool) error {
 	now := time.Now().UTC()
-	end := now.AddDate(0, 0, days)
+	var end *time.Time
+	if !longTerm {
+		v := now.AddDate(0, 0, days)
+		end = &v
+	}
 	if binding != "" {
 		var expiry sql.NullTime
 		if err := tx.QueryRowContext(ctx, "SELECT expires_at FROM cluster_role_bindings WHERE binding_id=?", binding).Scan(&expiry); err != nil {
 			return err
 		}
-		if expiry.Valid && expiry.Time.Before(end) {
-			end = expiry.Time
+		if expiry.Valid && (end == nil || expiry.Time.Before(*end)) {
+			v := expiry.Time
+			end = &v
 		}
-		if !end.After(now) {
+		if end == nil || !end.After(now) {
 			return ErrAccessRequestForbidden
 		}
 	}
@@ -500,7 +672,14 @@ func approveRequestTx(ctx context.Context, tx *sql.Tx, r *AccessRequest, actor, 
 	for _, action := range actions {
 		covered := false
 		for _, s := range sources {
-			if !slices.Contains(s.actions, action) || (s.expiry != nil && s.expiry.Before(end)) {
+			if !slices.Contains(s.actions, action) {
+				continue
+			}
+			// 长期批准要求来源本身不设到期；限时批准要求来源覆盖到批准全期。
+			if end == nil && s.expiry != nil {
+				continue
+			}
+			if end != nil && s.expiry != nil && s.expiry.Before(*end) {
 				continue
 			}
 			covered = true
@@ -523,13 +702,13 @@ func approveRequestTx(ctx context.Context, tx *sql.Tx, r *AccessRequest, actor, 
 			return e
 		}
 		if binding != "" {
-			if err = createClusterDelegationTx(ctx, tx, ClusterDelegation{ID: id, ParentBindingID: binding, UserID: r.ApplicantID, ClusterID: r.ClusterID, IssuedBy: actor, Namespaces: []string{r.Target.Namespace}, Actions: missing, ExpiresAt: end, Reason: r.Input.Reason}); err != nil {
+			if err = createClusterDelegationTx(ctx, tx, ClusterDelegation{ID: id, ParentBindingID: binding, UserID: r.ApplicantID, ClusterID: r.ClusterID, IssuedBy: actor, Namespaces: []string{r.Target.Namespace}, Actions: missing, ExpiresAt: *end, Reason: r.Input.Reason}); err != nil {
 				return err
 			}
 		} else {
 			ns, _ := json.Marshal([]string{r.Target.Namespace})
 			acts, _ := json.Marshal(missing)
-			if err = createAuthzGrant(ctx, tx, &AuthzGrant{ID: id, PrincipalType: "user", PrincipalID: r.ApplicantID, ClusterID: r.ClusterID, ScopeType: "namespace", ResourceProfile: "builtin_namespaced", Namespaces: string(ns), Permissions: string(acts), ExpiresAt: &end, CreatedBy: actor}); err != nil {
+			if err = createAuthzGrant(ctx, tx, &AuthzGrant{ID: id, PrincipalType: "user", PrincipalID: r.ApplicantID, ClusterID: r.ClusterID, ScopeType: "namespace", ResourceProfile: "builtin_namespaced", Namespaces: string(ns), Permissions: string(acts), ExpiresAt: end, CreatedBy: actor}); err != nil {
 				return err
 			}
 		}
@@ -537,7 +716,7 @@ func approveRequestTx(ctx context.Context, tx *sql.Tx, r *AccessRequest, actor, 
 			snapshot, _ := json.Marshal(struct {
 				ClusterID string
 				Namespace string
-				ExpiresAt time.Time
+				ExpiresAt *time.Time
 			}{r.ClusterID, r.Target.Namespace, end})
 			kind := "grant"
 			if binding != "" {
@@ -549,7 +728,7 @@ func approveRequestTx(ctx context.Context, tx *sql.Tx, r *AccessRequest, actor, 
 		}
 	}
 	r.Actions = actions
-	r.Approval = &RequestApproval{ClusterID: r.ClusterID, Namespace: r.Target.Namespace, Actions: actions, ExpiresAt: end}
+	r.Approval = &RequestApproval{ClusterID: r.ClusterID, Namespace: r.Target.Namespace, Actions: actions, ExpiresAt: end, LongTerm: longTerm}
 	return nil
 }
 

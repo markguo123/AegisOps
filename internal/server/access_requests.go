@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/service"
 	"github.com/k8s-ai/k8s-ai/internal/store"
@@ -183,6 +184,41 @@ func (s *Server) handleAccessReview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if r.URL.Query().Get("view") == "all" {
+		f := store.AccessRequestSearch{
+			Query:  r.URL.Query().Get("q"),
+			Status: r.URL.Query().Get("status"),
+			Offset: offset,
+			Limit:  limit,
+		}
+		parse := func(name string) (*time.Time, bool) {
+			value := r.URL.Query().Get(name)
+			if value == "" {
+				return nil, true
+			}
+			parsed, parseErr := time.Parse(time.RFC3339, value)
+			if parseErr != nil {
+				return nil, false
+			}
+			return &parsed, true
+		}
+		var ok bool
+		if f.From, ok = parse("from"); !ok {
+			writeAccessRequestError(w, r, store.ErrInvalidAccessRequest)
+			return
+		}
+		if f.To, ok = parse("to"); !ok {
+			writeAccessRequestError(w, r, store.ErrInvalidAccessRequest)
+			return
+		}
+		result, err := s.accessRequests.History(r.Context(), u.ID, f)
+		if err != nil {
+			writeAccessRequestError(w, r, err)
+			return
+		}
+		writeOK(w, r, 200, result)
+		return
+	}
 	result, err := s.accessRequests.Queue(r.Context(), u.ID, offset, limit)
 	if err != nil {
 		writeAccessRequestError(w, r, err)
@@ -194,7 +230,7 @@ func (s *Server) handleAccessReview(w http.ResponseWriter, r *http.Request) {
 func writeAccessRequestError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, store.ErrInvalidAccessRequest):
-		writeError(w, r, 400, codeInvalidArgument, "申请无效：请选择普通能力、具体 Namespace、1–30 天期限并填写用途")
+		writeError(w, r, 400, codeInvalidArgument, "申请无效：请选择普通能力、具体 Namespace、限时 1–30 天或长期使用，并填写用途")
 	case errors.Is(err, store.ErrAccessRequestForbidden):
 		writeError(w, r, 403, codeForbidden, "当前账号不能提交或修改申请，平台管理员请直接管理授权")
 	case errors.Is(err, store.ErrDelegationDenied):

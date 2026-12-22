@@ -173,4 +173,14 @@ func TestAccessRequestReviewHTTPDisclosure(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(raw, "approve") {
 		t.Fatalf("notification: %d %s", resp.StatusCode, raw)
 	}
+	resp, raw = c.do(t, "GET", "/api/v1/access-requests?view=all&status=approved&q=review-applicant", admin, "")
+	if resp.StatusCode != 200 || !strings.Contains(raw, `"status":"approved"`) || !strings.Contains(raw, `"username":"review-applicant"`) {
+		t.Fatalf("history search: %d %s", resp.StatusCode, raw)
+	}
+	for _, query := range []string{"view=all&status=unknown", "view=all&from=not-a-date"} {
+		resp, raw = c.do(t, "GET", "/api/v1/access-requests?"+query, admin, "")
+		if resp.StatusCode != 400 {
+			t.Fatalf("invalid history filter accepted %q: %d %s", query, resp.StatusCode, raw)
+		}
+	}
 }

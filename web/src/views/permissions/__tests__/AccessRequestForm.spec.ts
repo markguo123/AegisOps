@@ -50,6 +50,26 @@ describe('申请表单', () => {
     wrapper.unmount()
   })
 
+  it('长期申请不填写限时天数并按 longTerm 提交', async () => {
+    vi.mocked(submitAccessRequest).mockResolvedValue({} as never)
+    const wrapper = mount(AccessRequestForm, { props: { policy } })
+    await flushPromises()
+    await wrapper.get('input#request-application').setValue('payments')
+    await wrapper.get('textarea#request-reason').setValue('长期维护')
+    const longTerm = wrapper
+      .findAll('label.el-radio')
+      .find((node) => node.text() === '长期使用')!
+    await longTerm.get('input').setValue(true)
+    expect(wrapper.find('input#request-days').exists()).toBe(false)
+    await wrapper.get('form').trigger('submit')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    const body = vi.mocked(submitAccessRequest).mock.calls[0][0]
+    expect(body.longTerm).toBe(true)
+    expect(body.durationDays).toBe(0)
+    wrapper.unmount()
+  })
+
   it('提交结果未知时重试相同键和内容', async () => {
     vi.mocked(submitAccessRequest).mockRejectedValue(new Error('网络中断'))
     const wrapper = mount(AccessRequestForm, { props: { policy } })

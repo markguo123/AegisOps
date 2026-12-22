@@ -30,6 +30,8 @@ const (
 	RequestApproved            = "approved"
 	RequestRejected            = "rejected"
 	RequestWithdrawn           = "withdrawn"
+	// maxAccessRequestDays 是限时申请与限时批准的上限；长期申请不设到期时间。
+	maxAccessRequestDays = 30
 )
 
 // AccessRequestInput accepts user choices, never roles, arbitrary actions,
@@ -44,7 +46,9 @@ type AccessRequestInput struct {
 	Team           string   `json:"team"`
 	Capabilities   []string `json:"capabilities"`
 	DurationDays   int      `json:"durationDays"`
-	Reason         string   `json:"reason"`
+	// LongTerm 表示不设到期时间；此时 DurationDays 必须为 0。旧记录缺省为 false。
+	LongTerm bool   `json:"longTerm,omitempty"`
+	Reason   string `json:"reason"`
 }
 
 type RequestTarget struct {
@@ -52,17 +56,29 @@ type RequestTarget struct {
 	Namespace string `json:"namespace"`
 }
 
+// IdentitySnapshot 记录一次操作当时的账号信息。旧记录没有该字段时，
+// 管理端不得把当前姓名当作申请当时的姓名展示。
+type IdentitySnapshot struct {
+	UserID      string    `json:"userId"`
+	Username    string    `json:"username"`
+	DisplayName string    `json:"displayName,omitempty"`
+	Source      string    `json:"source,omitempty"`
+	At          time.Time `json:"at"`
+}
+
 type AccessRequestEvent struct {
-	Version int64     `json:"version"`
-	Event   string    `json:"event"`
-	Status  string    `json:"status"`
-	Note    string    `json:"note"`
-	At      time.Time `json:"at"`
+	Version int64             `json:"version"`
+	Event   string            `json:"event"`
+	Status  string            `json:"status"`
+	Note    string            `json:"note"`
+	At      time.Time         `json:"at"`
+	Actor   *IdentitySnapshot `json:"actor,omitempty"`
 }
 
 type AccessRequest struct {
 	ID          string               `json:"id"`
 	ApplicantID string               `json:"-"`
+	Applicant   *IdentitySnapshot    `json:"applicant,omitempty"`
 	Input       AccessRequestInput   `json:"input"`
 	Target      *RequestTarget       `json:"target,omitempty"`
 	Actions     []string             `json:"actions"`
@@ -82,12 +98,24 @@ type AccessRequestAction struct {
 	Input           *AccessRequestInput `json:"input,omitempty"`
 }
 
+// AccessRequestSearch 是管理端「全部申请」的检索条件；状态与时间在数据库侧过滤，
+// q 同时匹配用户名、显示名、集群名与申请数据（含 Namespace）。
+type AccessRequestSearch struct {
+	Query  string     `json:"q,omitempty"`
+	Status string     `json:"status,omitempty"`
+	From   *time.Time `json:"from,omitempty"`
+	To     *time.Time `json:"to,omitempty"`
+	Offset int        `json:"offset"`
+	Limit  int        `json:"limit"`
+}
+
 type AccessRequestStore interface {
 	Submit(context.Context, string, string, AccessRequestInput) (AccessRequest, error)
 	ListOwn(context.Context, string, int, int) ([]AccessRequest, error)
 	GetOwn(context.Context, string, string) (AccessRequest, error)
 	ActOwn(context.Context, string, string, AccessRequestAction) (AccessRequest, error)
 	ReviewQueue(context.Context, string, int, int) ([]AdminAccessRequest, error)
+	Search(context.Context, string, AccessRequestSearch) ([]AdminAccessRequest, error)
 	ReviewDetail(context.Context, string, string) (AdminAccessRequest, error)
 	Decide(context.Context, string, string, string, RequestDecision) (AdminAccessRequest, error)
 	Notifications(context.Context, string) ([]AccessNotification, error)
@@ -161,7 +189,14 @@ func validateRequest(in AccessRequestInput) error {
 	if _, err := RequestActions(in.Capabilities); err != nil {
 		return err
 	}
-	if in.DurationDays < 1 || in.DurationDays > 30 || strings.TrimSpace(in.Reason) == "" {
+	if in.LongTerm {
+		if in.DurationDays != 0 {
+			return ErrInvalidAccessRequest
+		}
+	} else if in.DurationDays < 1 || in.DurationDays > maxAccessRequestDays {
+		return ErrInvalidAccessRequest
+	}
+	if strings.TrimSpace(in.Reason) == "" {
 		return ErrInvalidAccessRequest
 	}
 	if in.Namespace != "" && len(validation.IsDNS1123Label(in.Namespace)) != 0 {
@@ -223,6 +258,25 @@ func newRequestID() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
+// identitySnapshot 读取操作当时的账号信息，来源口径与用户列表一致。
+// 账号不存在时返回 nil，由调用方按「身份信息缺失」处理。
+func identitySnapshot(ctx context.Context, tx *sql.Tx, userID string, at time.Time) (*IdentitySnapshot, error) {
+	var s IdentitySnapshot
+	err := tx.QueryRowContext(ctx, `SELECT u.id,u.username,COALESCE(u.display_name,''),
+		CASE WHEN NOT EXISTS(SELECT 1 FROM user_identities i WHERE i.user_id=u.id) THEN 'local'
+		 WHEN (SELECT MIN(i.issuer) FROM user_identities i WHERE i.user_id=u.id) LIKE 'portal:%' THEN 'portal'
+		 WHEN u.password_hash='' THEN 'oidc' ELSE 'local+oidc' END
+		FROM users u WHERE u.id=?`, userID).Scan(&s.UserID, &s.Username, &s.DisplayName, &s.Source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.At = at
+	return &s, nil
+}
+
 func scanAccessRequest(row interface{ Scan(...any) error }) (AccessRequest, error) {
 	var r AccessRequest
 	var data string
@@ -265,13 +319,13 @@ func bindRequestCatalog(ctx context.Context, tx *sql.Tx, r *AccessRequest) error
 	return nil
 }
 
-func requestHistory(ctx context.Context, tx *sql.Tx, r *AccessRequest, actor, event, note string) error {
-	r.Timeline = append(r.Timeline, AccessRequestEvent{Version: r.Version, Event: event, Status: r.Status, Note: note, At: r.UpdatedAt})
-	snapshot, err := json.Marshal(r)
+func requestHistory(ctx context.Context, tx *sql.Tx, r *AccessRequest, actor string, snapshot *IdentitySnapshot, event, note string) error {
+	r.Timeline = append(r.Timeline, AccessRequestEvent{Version: r.Version, Event: event, Status: r.Status, Note: note, At: r.UpdatedAt, Actor: snapshot})
+	payload, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO access_request_events(request_id,version,actor_id,event,snapshot,created_at) VALUES(?,?,?,?,?,?)`, r.ID, r.Version, actor, event, string(snapshot), r.UpdatedAt); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO access_request_events(request_id,version,actor_id,event,snapshot,created_at) VALUES(?,?,?,?,?,?)`, r.ID, r.Version, actor, event, string(payload), r.UpdatedAt); err != nil {
 		return err
 	}
 	return writeAuditEvent(ctx, tx, &AuditEvent{UserID: actor, Action: "access_request." + event, ResourceKind: "AccessRequest", ResourceName: r.ID, Status: "success"})
@@ -330,10 +384,13 @@ func (st *accessRequestStore) Submit(ctx context.Context, owner, key string, in 
 	}
 	actions, _ := RequestActions(in.Capabilities)
 	r := AccessRequest{ID: id, ApplicantID: owner, Input: requestSanitize(in), Actions: actions, Version: 1, CreatedAt: now, UpdatedAt: now, Timeline: []AccessRequestEvent{}}
+	if r.Applicant, err = identitySnapshot(ctx, tx, owner, now); err != nil {
+		return AccessRequest{}, err
+	}
 	if err = bindRequestCatalog(ctx, tx, &r); err != nil {
 		return AccessRequest{}, err
 	}
-	if err = requestHistory(ctx, tx, &r, owner, "submitted", "申请已受理，目标与权限以后续确认和批准结果为准"); err != nil {
+	if err = requestHistory(ctx, tx, &r, owner, r.Applicant, "submitted", "申请已受理，目标与权限以后续确认和批准结果为准"); err != nil {
 		return AccessRequest{}, err
 	}
 	data, _ := json.Marshal(r)
@@ -396,6 +453,10 @@ func (st *accessRequestStore) ActOwn(ctx context.Context, owner, id string, a Ac
 	if r.Version != a.ExpectedVersion || r.Status == RequestApproved || r.Status == RequestRejected || r.Status == RequestWithdrawn {
 		return AccessRequest{}, ErrConcurrentUpdate
 	}
+	snapshot, err := identitySnapshot(ctx, tx, owner, time.Now().UTC())
+	if err != nil {
+		return AccessRequest{}, err
+	}
 	switch a.Action {
 	case "withdraw":
 		r.Status = RequestWithdrawn
@@ -420,7 +481,7 @@ func (st *accessRequestStore) ActOwn(ctx context.Context, owner, id string, a Ac
 	}
 	r.Version++
 	r.UpdatedAt = time.Now().UTC()
-	if err = requestHistory(ctx, tx, &r, owner, a.Action, ""); err != nil {
+	if err = requestHistory(ctx, tx, &r, owner, snapshot, a.Action, ""); err != nil {
 		return AccessRequest{}, err
 	}
 	data, _ := json.Marshal(r)
