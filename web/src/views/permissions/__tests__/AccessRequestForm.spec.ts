@@ -70,6 +70,30 @@ describe('申请表单', () => {
     wrapper.unmount()
   })
 
+  it('非安全上下文缺少 randomUUID 时仍可提交，按钮不会一直加载', async () => {
+    vi.mocked(submitAccessRequest).mockResolvedValue({} as never)
+    const original = crypto.randomUUID
+    Object.defineProperty(crypto, 'randomUUID', { value: undefined, configurable: true })
+    try {
+      const wrapper = mount(AccessRequestForm, { props: { policy } })
+      await flushPromises()
+      await wrapper.get('input#request-application').setValue('payments')
+      await wrapper.get('textarea#request-reason').setValue('诊断')
+      await wrapper.get('form').trigger('submit')
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(submitAccessRequest).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(submitAccessRequest).mock.calls[0][1]).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      )
+      expect(wrapper.emitted('pending')?.at(-1)).toEqual([false])
+      expect(wrapper.text()).not.toContain('重试原申请')
+      wrapper.unmount()
+    } finally {
+      Object.defineProperty(crypto, 'randomUUID', { value: original, configurable: true })
+    }
+  })
+
   it('提交结果未知时重试相同键和内容', async () => {
     vi.mocked(submitAccessRequest).mockRejectedValue(new Error('网络中断'))
     const wrapper = mount(AccessRequestForm, { props: { policy } })
