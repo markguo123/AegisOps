@@ -294,16 +294,24 @@ func (a *Agent) systemPromptFor(mode string) string {
 }
 
 func (a *Agent) visibleSpecs() []llm.ToolSpec {
-	if a.Session != nil && a.Session.Mode == session.ModeGeneral {
-		return nil
+	general := a.Session != nil && a.Session.Mode == session.ModeGeneral
+	scope := a.AccessScope
+	if general {
+		scope = nil
 	}
-	specs := a.Tools.SchemasFor(a.AccessScope)
+	specs := a.Tools.SchemasFor(scope)
 	hidden := make(map[string]bool)
 	for _, tool := range a.unavailableTools {
 		hidden[tool.Name] = true
 	}
 	kept := specs[:0]
 	for _, spec := range specs {
+		if general {
+			t, ok := a.Tools.Lookup(spec.Name)
+			if !ok || !generalAllowedTool(spec.Name) || !generalToolImplementation(t) {
+				continue
+			}
+		}
 		if !hidden[spec.Name] {
 			kept = append(kept, spec)
 		}
@@ -317,10 +325,17 @@ func (a *Agent) renderPrompt(mode string, specs []llm.ToolSpec) string {
 		// 能力口径同样由配置渲染，避免模块关闭后仍按“产品支持”回答。
 		// 身份段使用 generalIdentityPrompt：agentPrompt 含集群工具口径，
 		// 不能直接进通用对话提示词。
-		return generalIdentityPrompt + "\n" + productKnowledgeProtocol + "\n" + generalConversationProtocol +
+		prompt := generalIdentityPrompt + "\n" + productKnowledgeProtocol + "\n" + generalConversationProtocol +
 			"\n" + scriptDraftProtocol + "\n" + untrustedInputProtocol +
 			"\n" + responseProtocol + "\n" + styleProtocol +
 			RenderCapabilityFacts(a.effectiveCapabilities("general"))
+		if mode == "shim" {
+			encoded, err := llm.ToolSpecsToJSON(specs)
+			if err == nil {
+				prompt += "\n## 本地交互工具\n<tools>\n" + encoded + "\n</tools>\n需要本地交互时只输出 JSON：{\"thought\":\"说明\",\"action\":{\"name\":\"工具名\",\"arguments\":{}}}；完成时只输出 JSON：{\"thought\":\"说明\",\"answer\":\"最终中文回答\"}。这些工具不连接集群，也不提交权限申请。"
+			}
+		}
+		return prompt
 	}
 	visible := map[string]bool{}
 	names := make([]string, 0, len(specs))

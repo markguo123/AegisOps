@@ -307,8 +307,10 @@ type MCPServerConfig struct {
 // 唯一事实来源是 DB settings 表；本段只承载"这台实例想跑成什么样"的启动参数
 // （监听地址/存储/管理员账号），修改需改配置文件并重启服务生效。
 type PlatformConfig struct {
-	Server PlatformServerConfig `mapstructure:"server"`
-	Store  PlatformStoreConfig  `mapstructure:"store"`
+	// SelfServiceEnabled controls new application writes; history and grants survive disabling it.
+	SelfServiceEnabled bool                 `mapstructure:"self_service_enabled"`
+	Server             PlatformServerConfig `mapstructure:"server"`
+	Store              PlatformStoreConfig  `mapstructure:"store"`
 	// Blobs 是二进制对象后端（附件/报告产物/可选会话正文外置，P8.1 / D-32）。
 	Blobs PlatformBlobsConfig `mapstructure:"blobs"`
 	Auth  PlatformAuthConfig  `mapstructure:"auth"`
@@ -566,6 +568,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("mcp.enabled", false)
 
 	// 四期平台静态启动基线（P6.12）。
+	v.SetDefault("platform.self_service_enabled", true)
 	v.SetDefault("platform.server.addr", ":8080")
 	v.SetDefault("platform.server.static_enabled", true)
 	v.SetDefault("platform.server.tls.enabled", false)

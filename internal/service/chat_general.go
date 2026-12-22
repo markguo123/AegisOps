@@ -38,7 +38,9 @@ func (s *chatService) generalChat(ctx context.Context, cfg *config.Config, selec
 	})
 	recorder := s.newAuditRecorder(sess, scope)
 	ag := agent.New(agent.Options{
-		LLM: client, Tools: tools.NewRegistry(), Session: sess, Ask: req.Ask,
+		DisableAccessRequestDraft: !cfg.Platform.SelfServiceEnabled,
+		DisabledTools:             cfg.Agent.DisabledTools,
+		LLM:                       client, Tools: tools.NewRegistry(), Session: sess, Ask: req.Ask,
 		Flow: agentFlow(writer), Recorder: recorder, Tracer: tracer,
 		ConfigSnapshot: chatConfigSnapshot(cfg, selected),
 		MaxIterations:  cfg.Agent.MaxIterations, MaxToolCalls: cfg.Agent.MaxToolCalls,

@@ -1204,7 +1204,16 @@ func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approve
 // general mode. Product knowledge tools arrive later through the same review.
 func generalAllowedTool(name string) bool {
 	switch name {
-	case "ask_user_question", "update_plan":
+	case "ask_user_question", "update_plan", "prepare_access_request":
+		return true
+	default:
+		return false
+	}
+}
+
+func generalToolImplementation(t tools.Tool) bool {
+	switch t.(type) {
+	case *questionTool, *planTool, *requestDraftTool:
 		return true
 	default:
 		return false
@@ -1235,6 +1244,11 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 	t, ok := a.Tools.Lookup(call.Name)
 	if !ok {
 		return tools.ResultError("unknown tool: " + call.Name)
+	}
+	if a.Session != nil && a.Session.Mode == session.ModeGeneral {
+		if !generalToolImplementation(t) {
+			return tools.ResultErrorWithCode(tools.ErrorPolicyDenied, "通用对话仅允许已审查的本地交互工具。")
+		}
 	}
 	if provider, ok := t.(tools.AvailabilityProvider); ok {
 		if av := provider.Availability(ctx); av.State != tools.AvailabilityEnabled {

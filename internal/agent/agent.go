@@ -112,9 +112,10 @@ type Options struct {
 	ContextWindow int
 	OutputTokens  int
 	// ModelMaxOutput 是模型真实最大输出 token（profile 声明值），用于给输出预算封顶。
-	ModelMaxOutput int
-	ResultStore    ResultStore
-	DisabledTools  []string
+	ModelMaxOutput            int
+	ResultStore               ResultStore
+	DisabledTools             []string
+	DisableAccessRequestDraft bool
 }
 
 // Agent 是 Agent 实例：消息总线 + 状态机 + Agentic Loop（P2）。
@@ -288,6 +289,18 @@ func New(opts Options) *Agent {
 		// 无 namespace 授权也可用；计划本身不授予任何操作权限。
 		a.Tools.Remove("update_plan")
 		_ = a.Tools.Register(&planTool{agent: a})
+		// Only this reviewed local helper may prepare a permission form. Replacing
+		// an accidental registration prevents name-based privilege substitution.
+		a.Tools.Remove("prepare_access_request")
+		requestDraftEnabled := !opts.DisableAccessRequestDraft
+		for _, name := range opts.DisabledTools {
+			if strings.TrimSpace(name) == "prepare_access_request" {
+				requestDraftEnabled = false
+			}
+		}
+		if a.Session != nil && a.Session.Mode != "" && requestDraftEnabled {
+			_ = a.Tools.Register(&requestDraftTool{agent: a})
+		}
 	}
 	if a.ApprovalPolicy == nil {
 		// 未显式指定时默认 strict + 要求审批，与 v1 行为一致。

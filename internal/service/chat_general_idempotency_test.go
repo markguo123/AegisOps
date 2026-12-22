@@ -212,6 +212,49 @@ func TestGeneralChatZeroGrantDurableLifecycle(t *testing.T) {
 	}
 }
 
+func TestGeneralRequestDraftUsesNoClusterOrSubmissionService(t *testing.T) {
+	fl := &recordingLLM{responses: []*llm.ChatResponse{
+		{ToolCalls: []llm.ToolCall{{ID: "local-draft", Name: "prepare_access_request", Arguments: json.RawMessage(`{"application":"payments"}`)}}},
+		{Content: "已准备草稿，尚未提交，请在页面确认。"},
+	}}
+	svc, st := newGeneralTestService(t, fl)
+	sess, err := svc.NewGeneralSession("request-draft-general", "u", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := svc.Chat(context.Background(), ChatRequest{SessionID: sess.ID, UserID: "u", Query: "请准备权限申请\n应用：payments"}, make(chan string, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for e := range events {
+		if e.Type == ChatEventError {
+			t.Fatal(e.Text)
+		}
+	}
+	calls := fl.requestSnapshot()
+	if len(calls) != 2 {
+		t.Fatalf("model calls=%d", len(calls))
+	}
+	foundSchema, foundResult := false, false
+	for _, spec := range calls[0].Tools {
+		if spec.Name == "prepare_access_request" {
+			foundSchema = true
+		}
+	}
+	for _, msg := range calls[1].Messages {
+		if msg.Role == "tool" && strings.Contains(msg.Content, "access_request_draft") && strings.Contains(msg.Content, "payments") {
+			foundResult = true
+		}
+	}
+	if !foundSchema || !foundResult {
+		t.Fatalf("draft missing schema/result: %v %v", foundSchema, foundResult)
+	}
+	requests, err := st.AccessRequests().ListOwn(context.Background(), "u", 0, 20)
+	if err != nil || len(requests) != 0 {
+		t.Fatalf("model submitted an application: %v %v", requests, err)
+	}
+}
+
 func TestClusterCreateIdempotencyAndTargetConflict(t *testing.T) {
 	ctx := context.Background()
 	svc, st := newGeneralTestService(t, &recordingLLM{})

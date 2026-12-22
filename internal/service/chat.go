@@ -850,17 +850,18 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 		ContextWindow:  cfg.Agent.ContextWindow,
 		// 输出预留按窗口计算，再按模型 profile 声明的真实最大输出封顶（D1）。
 		// cfg.LLM.MaxTokens 保持原值，扫描/诊断路径与配置校验不受影响。
-		OutputTokens:        agent.OutputBudget(cfg.Agent.ContextWindow, cfg.LLM.MaxTokens),
-		ModelMaxOutput:      cfg.LLM.MaxTokens,
-		ModelID:             selected,
-		ResultStore:         s.resultStore,
-		DisabledTools:       cfg.Agent.DisabledTools,
-		TurnUserID:          req.UserID,
-		TurnID:              req.TurnID,
-		UserMessageRecorded: req.PreRegisteredTurn,
-		AccessScope:         req.AccessScope,
-		Capabilities:        s.capabilityFacts(cfg, "cluster"),
-		UsageGuard:          s.usageGuard(cfg),
+		OutputTokens:              agent.OutputBudget(cfg.Agent.ContextWindow, cfg.LLM.MaxTokens),
+		ModelMaxOutput:            cfg.LLM.MaxTokens,
+		ModelID:                   selected,
+		ResultStore:               s.resultStore,
+		DisabledTools:             cfg.Agent.DisabledTools,
+		DisableAccessRequestDraft: !cfg.Platform.SelfServiceEnabled,
+		TurnUserID:                req.UserID,
+		TurnID:                    req.TurnID,
+		UserMessageRecorded:       req.PreRegisteredTurn,
+		AccessScope:               req.AccessScope,
+		Capabilities:              s.capabilityFacts(cfg, "cluster"),
+		UsageGuard:                s.usageGuard(cfg),
 	})
 	handedOff = true
 	go func() {
