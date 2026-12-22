@@ -35,25 +35,46 @@ var allowedRoleNames = map[string]bool{
 
 // CreateUserRequest 是 POST /api/v1/users 的请求体。
 type CreateUserRequest struct {
-	Username    string `json:"username"`
-	DisplayName string `json:"displayName"`
-	Password    string `json:"password"`
-	RoleID      string `json:"roleId"`
-	Status      string `json:"status"`
+	Bindings    *store.UserBindings `json:"-"`
+	Username    string              `json:"username"`
+	DisplayName string              `json:"displayName"`
+	Password    string              `json:"password"`
+	RoleID      string              `json:"roleId"`
+	Status      string              `json:"status"`
 }
 
 // UpdateUserRequest 是 PATCH /api/v1/users/{id} 的部分更新体。
 // 不支持改用户名：内置 admin 用户名受保护，普通用户改名会引入唯一性/权限表
 // 关联复杂度，当前阶段不开放。
 type UpdateUserRequest struct {
-	DisplayName *string `json:"displayName"`
-	Password    *string `json:"password"`
-	RoleID      *string `json:"roleId"`
-	Status      *string `json:"status"`
+	Bindings    *store.UserBindings `json:"-"`
+	DisplayName *string             `json:"displayName"`
+	Password    *string             `json:"password"`
+	RoleID      *string             `json:"roleId"`
+	Status      *string             `json:"status"`
 }
 
 // ListUsers 返回全部用户（敏感字段不回读），并为每个账号补齐来源标识：
 // Store 只在账号绑定外部身份时给出 oidc / local+oidc，其余一律归为 local。
+func (s *Service) SearchUsers(ctx context.Context, filter store.UserSearch) (store.UserPage, error) {
+	users, ok := s.users.(interface {
+		SearchUsers(context.Context, store.UserSearch) (store.UserPage, error)
+	})
+	if !ok {
+		return store.UserPage{}, errors.New("user search is unavailable")
+	}
+	page, err := users.SearchUsers(ctx, filter)
+	if err != nil {
+		return page, err
+	}
+	for _, u := range page.Items {
+		if u.Source == "" {
+			u.Source = store.UserSourceLocal
+		}
+	}
+	return page, nil
+}
+
 func (s *Service) ListUsers(ctx context.Context) ([]*store.User, error) {
 	list, err := s.users.List(ctx)
 	if err != nil {
@@ -150,7 +171,7 @@ func (s *Service) CreateUser(ctx context.Context, req CreateUserRequest) (*store
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
-	if err := s.users.Create(ctx, u); err != nil {
+	if err := s.saveAccount(ctx, u, true, req.Bindings); err != nil {
 		return nil, fmt.Errorf("auth: create user: %w", err)
 	}
 	return u, nil
@@ -193,6 +214,9 @@ func (s *Service) UpdateUser(ctx context.Context, id string, req UpdateUserReque
 		u.RoleID = role.ID
 	}
 	if req.Password != nil {
+		if u.IsBuiltin || u.LegacyProtected {
+			return nil, store.ErrBuiltinUser
+		}
 		if u.PasswordHash == "" {
 			return nil, fmt.Errorf("%w: OIDC-only user has no local password", ErrInvalidUser)
 		}
@@ -206,7 +230,7 @@ func (s *Service) UpdateUser(ctx context.Context, id string, req UpdateUserReque
 		}
 		u.PasswordHash = hash
 	}
-	if err := s.users.Update(ctx, u); err != nil {
+	if err := s.saveAccount(ctx, u, false, req.Bindings); err != nil {
 		return nil, fmt.Errorf("auth: update user: %w", err)
 	}
 	if u.SessionVersion != versionBefore {
@@ -302,4 +326,20 @@ func (s *Service) validateRole(ctx context.Context, roleID string) (*store.Role,
 		return nil, fmt.Errorf("%w: role %q is not allowed", ErrInvalidUser, role.Name)
 	}
 	return role, nil
+}
+
+func (s *Service) saveAccount(ctx context.Context, u *store.User, create bool, b *store.UserBindings) error {
+	if b == nil {
+		if create {
+			return s.users.Create(ctx, u)
+		}
+		return s.users.Update(ctx, u)
+	}
+	st, ok := s.users.(interface {
+		SaveUser(context.Context, *store.User, bool, *store.UserBindings) error
+	})
+	if !ok {
+		return store.ErrInvalidClusterRoleBinding
+	}
+	return st.SaveUser(ctx, u, create, b)
 }

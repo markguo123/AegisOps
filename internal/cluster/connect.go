@@ -220,3 +220,40 @@ func probeReadyz(ctx context.Context, rc rest.Interface, timeout time.Duration) 
 	}
 	return "unknown"
 }
+
+// NamespaceNames returns only names for the platform administrator's delegation editor.
+func (s *Service) NamespaceNames(ctx context.Context, id string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	data, _, err := s.ExecutionConfig(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := buildRESTConfig(data, 8*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	names := []string{}
+	opts := metav1.ListOptions{Limit: 500}
+	for {
+		page, err := cs.CoreV1().Namespaces().List(ctx, opts)
+		if err != nil {
+			return nil, err
+		}
+		for _, ns := range page.Items {
+			if ns.DeletionTimestamp == nil {
+				names = append(names, ns.Name)
+			}
+		}
+		if page.Continue == "" {
+			break
+		}
+		opts.Continue = page.Continue
+	}
+	sort.Strings(names)
+	return names, nil
+}

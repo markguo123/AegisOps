@@ -319,3 +319,29 @@ func TestMigrateRekeysV4LedgerMySQL(t *testing.T) {
 		t.Fatalf("重复迁移应幂等: %v", err)
 	}
 }
+func TestMigrateRekeysV4AuthorizationLedger(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	db := s.(*dbStore).db
+	for _, pair := range [][2]int{{17, 24}, {18, 25}, {19, 26}, {20, 27}, {21, 28}, {22, 29}} {
+		if _, err := db.Exec("DELETE FROM schema_migrations WHERE version=?", pair[0]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("UPDATE schema_migrations SET version=? WHERE version=?", pair[0], pair[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ledger := ledgerVersions(t, s)
+	for _, v := range []int{17, 18, 19, 20, 21, 22, 27, 28, 29} {
+		if ledger[v] != migrationName(t, v) {
+			t.Fatalf("wrong migration %d: %s", v, ledger[v])
+		}
+	}
+	assertControlPlanePresent(t, s)
+}

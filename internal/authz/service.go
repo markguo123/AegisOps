@@ -138,6 +138,17 @@ func (s *Service) EffectiveScope(ctx context.Context, user *store.User, role *st
 			ClusterID: clusterID, Namespaces: []string{}, ClusterScoped: true, IsAdmin: true, CanWrite: true, CanDestroy: true,
 		}, nil
 	}
+	if clusterID != "" && user.Status == "active" {
+		bindings, err := s.st.ClusterRoleBindings().List(ctx, user.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range bindings {
+			if b.ClusterID == clusterID && (b.ExpiresAt == nil || b.ExpiresAt.After(time.Now())) {
+				return &EffectiveScope{ClusterID: clusterID, Namespaces: []string{}, ClusterScoped: true, CanWrite: true}, nil
+			}
+		}
+	}
 	principals := []string{strings.TrimSpace(user.ID)}
 	if username := strings.TrimSpace(user.Username); username != "" && username != user.ID {
 		principals = append(principals, username)
@@ -223,6 +234,18 @@ func (s *Service) AuthorizedClusterIDs(ctx context.Context, user *store.User, ro
 	now := time.Now().UTC()
 	seen := map[string]bool{}
 	var ids []string
+	if user.Status == "active" {
+		bindings, err := s.st.ClusterRoleBindings().List(ctx, user.ID)
+		if err != nil {
+			return false, nil, err
+		}
+		for _, b := range bindings {
+			if b.ExpiresAt == nil || b.ExpiresAt.After(now) {
+				seen[b.ClusterID] = true
+				ids = append(ids, b.ClusterID)
+			}
+		}
+	}
 	for _, principal := range principals {
 		grants, err := s.st.AuthzGrants().ListByPrincipal(ctx, "user", principal)
 		if err != nil {

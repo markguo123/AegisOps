@@ -14,6 +14,9 @@ var v4TurnMigrationRekey = []struct{ legacy, current int }{
 	{17, 24},
 	{18, 25},
 	{19, 26},
+	{20, 27},
+	{21, 28},
+	{22, 29},
 }
 
 // rekeyLegacyV4Migrations 按 (version, name) 精确匹配把 V4 账本行改号到 V5 号段。

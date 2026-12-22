@@ -84,7 +84,8 @@ const displayName = computed(() => auth.loginName || '未登录')
 const displayRole = computed(() => auth.user?.role ?? 'user')
 const userInitial = computed(() => displayName.value.charAt(0).toUpperCase() || 'K')
 
-const PLATFORM_VERSION = 'v4.0.0'
+const PLATFORM_VERSION = import.meta.env.VITE_PLATFORM_VERSION || 'v4.0.8'
+const WEB_BUILD = import.meta.env.VITE_BUILD_REVISION || import.meta.url.split('/').pop()
 
 // P7.1：主题切换（light | dark | system），默认深色，选择持久化到 localStorage。
 const { mode: themeMode, setThemeMode } = useTheme()
@@ -249,6 +250,9 @@ async function submitPasswordChange(): Promise<void> {
                 <el-dropdown-item disabled class="user-version">
                   <span>平台版本</span>
                   <span class="user-version-value">{{ PLATFORM_VERSION }}</span>
+                </el-dropdown-item>
+                <el-dropdown-item disabled class="user-version">
+                  <span>前端构建</span><span class="user-version-value">{{ WEB_BUILD }}</span>
                 </el-dropdown-item>
                 <el-dropdown-item divided command="identity">企业身份绑定</el-dropdown-item>
                 <el-dropdown-item divided command="password">修改密码</el-dropdown-item>

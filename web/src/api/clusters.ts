@@ -120,3 +120,41 @@ export default {
   checkCluster,
   deleteCluster,
 }
+
+export interface DelegatedGrant {
+  id: string
+  userId: string
+  namespaces: string[]
+  actions: string[]
+  expiresAt: string
+  revokedAt?: string
+  reason: string
+}
+
+function delegationsPath(clusterId: string): string {
+  return `/clusters/${encodeURIComponent(clusterId)}/delegations`
+}
+
+export async function getClusterDelegations(clusterId: string) {
+  const response = await apiGet<{
+    binding: { expiresAt: string | null; delegationPolicy: { namespaces: string[]; actions: string[]; maxDays: number } }
+    items: DelegatedGrant[]
+  }>(delegationsPath(clusterId))
+  if (!response.data) throw new Error('委派查询结果为空')
+  return response.data
+}
+
+export async function createClusterDelegation(clusterId: string, input: {
+  username: string; namespaces: string[]; actions: string[]; expiresAt: string; reason: string
+}) {
+  await apiPost(delegationsPath(clusterId), input)
+}
+
+export async function revokeClusterDelegation(clusterId: string, grantId: string) {
+  await apiDelete(`${delegationsPath(clusterId)}/${encodeURIComponent(grantId)}`)
+}
+
+export async function delegationNamespaces(id: string) {
+  const response = await apiGet<string[]>(`/clusters/${encodeURIComponent(id)}/delegation-namespaces`)
+  return response.data ?? []
+}

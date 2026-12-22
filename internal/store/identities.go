@@ -98,6 +98,13 @@ func (st *userStore) changeBinding(ctx context.Context, id string, version int64
 		return err
 	}
 	defer tx.Rollback()
+	var builtin bool
+	if err := tx.QueryRowContext(ctx, "SELECT (builtin_slot IS NOT NULL) FROM users WHERE id=?", id).Scan(&builtin); err != nil {
+		return mapErr(err, "get identity owner")
+	}
+	if builtin || st.s.legacyGuard == id {
+		return ErrBuiltinUser
+	}
 	res, err := tx.ExecContext(ctx, "UPDATE users SET session_version=session_version+1 WHERE id=? AND session_version=? AND status='active' AND password_hash<>''", id, version)
 	if err != nil {
 		return err
