@@ -109,6 +109,10 @@ export async function listSessions(): Promise<SessionSummary[]> {
   return sessionFetch<SessionSummary[]>('/api/v1/sessions')
 }
 
+export function getSession(id: string): Promise<SessionDetail> {
+  return sessionFetch<SessionDetail>(`/api/v1/sessions/${encodeURIComponent(id)}`)
+}
+
 /** 创建新会话；若传 id 则等同“恢复/获取”该会话。
  * 新版 Web 的通用首发把随机 draftId 作为 Idempotency-Key，创建与首条发送复用它；
  * 服务端同键同目标返回原会话，待首发记录不进入历史列表。 */

@@ -233,6 +233,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/sessions", s.handleListSessions)
 	mux.HandleFunc("GET /api/v1/sessions/models", s.handleChatModels)
 	mux.HandleFunc("POST /api/v1/sessions", s.handleCreateSession)
+	mux.HandleFunc("GET /api/v1/sessions/{id}", s.handleGetSession)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/rename", s.handleRenameSession)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/pin", s.handlePinSession)
 	mux.HandleFunc("DELETE /api/v1/sessions/{id}", s.handleDeleteSession)
@@ -592,6 +593,20 @@ func writeCreateSessionError(w http.ResponseWriter, err error) {
 	default:
 		writeSessionAccessError(w, err)
 	}
+}
+
+// handleGetSession reads an existing session without creation parameters.
+func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
+	sess, err := s.readableSession(r, r.PathValue("id"))
+	if err != nil {
+		writeSessionAccessError(w, err)
+		return
+	}
+	if !s.recordCrossUserAction(r, sess, actionAdminSessionRead, store.AuditEventSession, nil) {
+		writeError(w, http.StatusServiceUnavailable, fmt.Errorf("audit unavailable"))
+		return
+	}
+	writeJSON(w, http.StatusOK, sess)
 }
 
 func (s *Server) createSessionByMode(r *http.Request, body createSessionBody, caller requestPrincipal) (*session.Session, error) {

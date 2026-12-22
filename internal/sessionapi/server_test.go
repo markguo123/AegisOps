@@ -679,3 +679,40 @@ func TestApproveFlow(t *testing.T) {
 		t.Fatalf("choice = %q", fake.gotChoice)
 	}
 }
+
+func TestGetSessionForExport(t *testing.T) {
+	for _, mode := range []session.Mode{session.ModeGeneral, session.ModeCluster} {
+		t.Run(string(mode), func(t *testing.T) {
+			chat := newFakeChat()
+			chat.sessions["export"] = &session.Session{ID: "export", UserID: "test-user", Mode: mode, Cluster: "c1", Name: "exported"}
+			srv := httptest.NewServer(testHandler(New(chat, "m")))
+			defer srv.Close()
+			resp, err := http.Get(srv.URL + "/api/v1/sessions/export")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status %d", resp.StatusCode)
+			}
+			var got session.Session
+			if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got.ID != "export" || got.Mode != mode {
+				t.Fatalf("wrong session: %+v", got)
+			}
+			resp2, err := http.Get(srv.URL + "/api/v1/sessions/missing")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp2.Body.Close()
+			if resp2.StatusCode != http.StatusNotFound {
+				t.Fatalf("missing status %d", resp2.StatusCode)
+			}
+			if len(chat.sessions) != 1 {
+				t.Fatal("read created a session")
+			}
+		})
+	}
+}

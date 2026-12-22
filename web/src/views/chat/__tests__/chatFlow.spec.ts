@@ -133,6 +133,8 @@ function installFetch(
       if (url === '/api/v1/sessions' && init.method === 'POST') {
         return new Response(JSON.stringify(SESSION), { status: 200 })
       }
+      if (url === '/api/v1/sessions/s1') return new Response(JSON.stringify({ ...SESSION, messages: [] }), { status: 200 })
+      if (url.includes('/timeline')) return new Response(JSON.stringify(snapshot()), { status: 200 })
       if (url.includes('/stream')) {
         return sseStream(frames, initial ?? snapshot())
       }
@@ -173,6 +175,21 @@ describe('ChatView 全链路冒烟（协议 v2）', () => {
     localStorage.setItem(USER_KEY, JSON.stringify({ userId: 'u1', username: 'admin', role: 'admin' }))
     sessionStorage.clear()
     setActivePinia(createPinia())
+  })
+
+  it('导出通过只读详情接口获取会话，不重新创建会话', async () => {
+    const wrapper = await mountChat()
+    const createURL = vi.fn(() => 'blob:export')
+    const revokeURL = vi.fn()
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: createURL, revokeObjectURL: revokeURL }))
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const before = calls.filter((c) => c.url === '/api/v1/sessions' && c.body).length
+    wrapper.findComponent(ConversationList).vm.$emit('export', SESSION)
+    await vi.waitFor(() => expect(click).toHaveBeenCalled())
+    expect(calls.some((c) => c.url === '/api/v1/sessions/s1' && c.body === null)).toBe(true)
+    expect(calls.filter((c) => c.url === '/api/v1/sessions' && c.body)).toHaveLength(before)
+    expect(revokeURL).toHaveBeenCalledWith('blob:export')
+    click.mockRestore()
   })
 
   it('工作台深链选择集群，重复挂载不创建空会话', async () => {
