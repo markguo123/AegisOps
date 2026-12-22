@@ -33,6 +33,8 @@ type Store interface {
 	Memories() MemoryStore
 	Retention() RetentionStore
 	Clusters() ClusterStore
+	AccessCatalog() AccessCatalogStore
+	AccessRequests() AccessRequestStore
 	Credentials() CredentialStore
 	AuthzGrants() AuthzGrantStore
 	ClusterRoleBindings() ClusterRoleBindingStore

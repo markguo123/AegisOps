@@ -927,6 +927,12 @@ func (st *retentionStore) Delete(ctx context.Context, name string) error {
 type authzGrantStore struct{ s *dbStore }
 
 func (st *authzGrantStore) Create(ctx context.Context, g *AuthzGrant) error {
+	return createAuthzGrant(ctx, st.s.db, g)
+}
+
+func createAuthzGrant(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, g *AuthzGrant) error {
 	now := time.Now()
 	if g.CreatedAt.IsZero() {
 		g.CreatedAt = now
@@ -934,7 +940,7 @@ func (st *authzGrantStore) Create(ctx context.Context, g *AuthzGrant) error {
 	if g.UpdatedAt.IsZero() {
 		g.UpdatedAt = now
 	}
-	_, err := st.s.db.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO authz_grants
 			(id, principal_type, principal_id, cluster_id, scope_type, resource_profile, namespaces, permissions, expires_at, created_by, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1223,6 +1229,9 @@ func (st *clusterStore) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("delete cluster: %w", err)
 	}
 	if err = ensureAffected(res, "delete cluster"); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM access_catalog WHERE cluster_id=?`, id); err != nil {
 		return err
 	}
 	return tx.Commit()

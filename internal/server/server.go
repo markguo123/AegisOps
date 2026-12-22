@@ -57,12 +57,15 @@ type ScanJob struct {
 
 // Server 最小化 HTTP 服务。
 type Server struct {
-	memories      *service.DiagnosticMemories
-	modelChecks   modelChecks
-	modelProfiles modelProfiles
-	platform      *service.PlatformAccess
-	svc           service.ScanService
-	auth          authService
+	accessCatalog       *service.AccessCatalog
+	accessRequests      *service.AccessRequests
+	selfServiceDisabled bool
+	memories            *service.DiagnosticMemories
+	modelChecks         modelChecks
+	modelProfiles       modelProfiles
+	platform            *service.PlatformAccess
+	svc                 service.ScanService
+	auth                authService
 	// settings 是配置中心应用服务（P1.10），nil 时配置端点返回 501。
 	settings settingsService
 	// auditlog 写系统事件（LOGIN/LOGOUT 等，P1.11），nil 时跳过。
@@ -210,6 +213,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/scans/{id}/cancel", s.handleCancelScan)
 	mux.HandleFunc("POST /api/v1/clusters", s.handleCreateCluster)
 	mux.HandleFunc("POST /api/v1/clusters/test", s.handleTestCluster)
+	mux.HandleFunc("GET /api/v1/access-catalog", s.handleAccessCatalog)
+	mux.HandleFunc("GET /api/v1/me/capabilities", s.handleAccessRequests)
+	mux.HandleFunc("GET /api/v1/access-requests", s.handleAccessReview)
+	mux.HandleFunc("GET /api/v1/access-requests/{id}", s.handleAccessReview)
+	mux.HandleFunc("POST /api/v1/access-requests/{id}/decisions", s.handleAccessReview)
+	mux.HandleFunc("GET /api/v1/me/access-notifications", s.handleAccessRequests)
+	mux.HandleFunc("GET /api/v1/me/access", s.handleAccessRequests)
+	mux.HandleFunc("POST /api/v1/access-requests", s.handleAccessRequests)
+	mux.HandleFunc("GET /api/v1/me/access-requests", s.handleAccessRequests)
+	mux.HandleFunc("GET /api/v1/me/access-requests/{id}", s.handleAccessRequests)
+	mux.HandleFunc("POST /api/v1/me/access-requests/{id}/actions", s.handleAccessRequests)
+	mux.HandleFunc("GET /api/v1/clusters/{id}/access-catalog", s.handleAccessCatalog)
+	mux.HandleFunc("PUT /api/v1/clusters/{id}/access-catalog", s.handleAccessCatalog)
 	mux.HandleFunc("POST /api/v1/clusters/contexts", s.handleClusterContexts)
 	mux.HandleFunc("GET /api/v1/clusters/workspace", s.handleClusterWorkspace)
 	mux.HandleFunc("PATCH /api/v1/clusters/{id}", s.handleUpdateCluster)
