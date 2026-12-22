@@ -155,3 +155,25 @@ func TestAuthenticatedSessionCreateAssignsOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionDetailReadIsolation(t *testing.T) {
+	chat := newFakeChat()
+	chat.sessions["alice"] = &session.Session{ID: "alice", UserID: "u-alice", Mode: session.ModeGeneral}
+	srv := httptest.NewServer(New(chat, "m").AuthenticatedHandler(ownershipResolver(
+		map[string]string{"alice-token": "alice", "bob-token": "bob"},
+		map[string][]string{"alice": nil, "bob": nil},
+	)))
+	defer srv.Close()
+	for _, tc := range []struct {
+		token  string
+		status int
+	}{
+		{"", http.StatusUnauthorized}, {"alice-token", http.StatusOK}, {"bob-token", http.StatusNotFound},
+	} {
+		resp := authedRequest(t, http.MethodGet, srv.URL+"/api/v1/sessions/alice", tc.token)
+		resp.Body.Close()
+		if resp.StatusCode != tc.status {
+			t.Fatalf("token %q: status %d", tc.token, resp.StatusCode)
+		}
+	}
+}

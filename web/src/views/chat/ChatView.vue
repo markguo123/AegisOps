@@ -15,6 +15,7 @@ import {
   approveRun,
   cancelRun,
   createSession,
+  getSession,
   deleteSession,
   listSessions,
   pinSession,
@@ -594,7 +595,7 @@ async function handlePin(payload: { id: string; pinned: boolean }): Promise<void
 async function handleExport(target: SessionSummary): Promise<void> {
   try {
     const [detail, timeline] = await Promise.all([
-      createSession({ id: target.id }),
+      getSession(target.id),
       fetchTimeline(target.id),
     ])
     const markdown = buildSessionMarkdown(detail.messages ?? [], {
