@@ -253,9 +253,6 @@ async function submitPasswordChange(): Promise<void> {
                   <span>平台版本</span>
                   <span class="user-version-value">{{ PLATFORM_VERSION }}</span>
                 </el-dropdown-item>
-                <el-dropdown-item disabled class="user-version">
-                  <span>前端构建</span><span class="user-version-value">{{ WEB_BUILD }}</span>
-                </el-dropdown-item>
                 <el-dropdown-item divided command="identity">企业身份绑定</el-dropdown-item>
                 <el-dropdown-item divided command="password">修改密码</el-dropdown-item>
                 <el-dropdown-item command="logout">退出登录</el-dropdown-item>
