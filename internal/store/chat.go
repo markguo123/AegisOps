@@ -25,6 +25,10 @@ const (
 	chatMaxEventsPerSession = 20000
 	// chatSnapshotItemLimit 是首屏快照的条目上限（超出部分靠历史分页）。
 	chatSnapshotItemLimit = 4000
+	// chatInsertBatchRows/chatInsertBatchBytes 限制单条多行 INSERT 的行数与文本字节数。
+	// 逐行写在高延迟数据库上是 O(增量数) 次往返，会把一次提交推到超时。
+	chatInsertBatchRows  = 64
+	chatInsertBatchBytes = 128 << 10
 )
 
 // ErrChatHeadConflict 表示提交时会话水位已变化（另一写者先提交）。
@@ -67,6 +71,8 @@ type ChatCommit struct {
 	Events []sse.Event
 	// Session 非空时在同一事务内同步模型历史（终态提交使用）。
 	Session *session.Session
+	// Idempotency 非空时在同一事务内复核/登记首发幂等键。
+	Idempotency *ChatIdempotency
 }
 
 // ChatCommitResult 是提交结果。
@@ -77,6 +83,8 @@ type ChatCommitResult struct {
 	// Duplicate 表示同 CommandID 已提交过；Events 为当时提交的事件。
 	Duplicate bool
 	Events    []sse.Event
+	// Idempotency 是幂等键命中、失效或新建的结果。
+	Idempotency ChatIdempotencyResult
 }
 
 // ChatStore 是 Chat 展示事实源的存储能力（SQLite/MySQL 同时实现）。
@@ -100,8 +108,32 @@ func (s *dbStore) CommitChat(ctx context.Context, c ChatCommit) (ChatCommitResul
 	case strings.TrimSpace(c.CommandID) == "":
 		return ChatCommitResult{}, fmt.Errorf("commit chat: empty command id")
 	}
+	var idemKey []byte
+	if c.Idempotency != nil {
+		if strings.TrimSpace(c.Idempotency.UserID) == "" || strings.TrimSpace(c.Idempotency.Operation) == "" || strings.TrimSpace(c.Idempotency.Key) == "" {
+			return ChatCommitResult{}, fmt.Errorf("commit chat: invalid idempotency key")
+		}
+		var err error
+		idemKey, err = s.sessionIdempotencySecret(ctx)
+		if err != nil {
+			return ChatCommitResult{}, err
+		}
+	}
 	var result ChatCommitResult
 	err := s.withChatTx(ctx, func(tx *sql.Tx) error {
+		// 0. 首发幂等键必须先于任何写入检查：同键同内容返回原资源，
+		// 同键异内容或失效键按哨兵错误拒绝。
+		if c.Idempotency != nil {
+			found, res, err := s.checkChatIdempotencyTx(ctx, tx, c.Idempotency.UserID, c.Idempotency.Operation,
+				c.Idempotency.Key, c.Idempotency.Material, idemKey, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			if found {
+				result.Idempotency = res
+				return nil
+			}
+		}
 		// 1. 幂等：同命令 ID 已提交时直接返回当时结果。
 		dup, first, last, err := lookupChatCommit(ctx, tx, c.SessionID, c.CommandID)
 		if err != nil {
@@ -146,11 +178,9 @@ func (s *dbStore) CommitChat(ctx context.Context, c ChatCommit) (ChatCommitResul
 				return err
 			}
 		}
-		// 4. 追加文本块。
-		for _, d := range c.Deltas {
-			if err := insertChatChunk(ctx, tx, c.SessionID, d, now); err != nil {
-				return err
-			}
+		// 4. 追加文本块（多行合并写入；远端库单语句往返延迟高，逐行写会拖垮提交预算）。
+		if err := insertChatChunks(ctx, tx, c.SessionID, c.Deltas, now); err != nil {
+			return err
 		}
 		// 5. 消息完成：块行回收（正文已在消息载荷中）。
 		for _, messageID := range c.Collapse {
@@ -162,6 +192,24 @@ func (s *dbStore) CommitChat(ctx context.Context, c ChatCommit) (ChatCommitResul
 		seq := head
 		committed := make([]sse.Event, 0, len(c.Events))
 		revisionOf := map[string]uint64{}
+		var (
+			evValues strings.Builder
+			evArgs   []any
+			evRows   int
+		)
+		flushEvents := func() error {
+			if evRows == 0 {
+				return nil
+			}
+			query := `INSERT INTO chat_events (session_id, seq, event_type, turn_id, payload, created_at) VALUES ` + evValues.String()
+			if _, err := tx.ExecContext(ctx, query, evArgs...); err != nil {
+				return fmt.Errorf("insert chat event: %w", err)
+			}
+			evValues.Reset()
+			evArgs = evArgs[:0]
+			evRows = 0
+			return nil
+		}
 		for _, e := range c.Events {
 			if err := validateChatEvent(e); err != nil {
 				return err
@@ -179,13 +227,21 @@ func (s *dbStore) CommitChat(ctx context.Context, c ChatCommit) (ChatCommitResul
 			if err != nil {
 				return fmt.Errorf("marshal chat event: %w", err)
 			}
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO chat_events (session_id, seq, event_type, turn_id, payload, created_at)
-				VALUES (?, ?, ?, ?, ?, ?)`,
-				c.SessionID, seq, string(e.EventType), e.TurnID, string(raw), now); err != nil {
-				return fmt.Errorf("insert chat event: %w", err)
+			if evRows > 0 {
+				evValues.WriteString(",")
 			}
+			evValues.WriteString("(?, ?, ?, ?, ?, ?)")
+			evArgs = append(evArgs, c.SessionID, seq, string(e.EventType), e.TurnID, string(raw), now)
+			evRows++
 			committed = append(committed, e)
+			if evRows >= chatInsertBatchRows {
+				if err := flushEvents(); err != nil {
+					return err
+				}
+			}
+		}
+		if err := flushEvents(); err != nil {
+			return err
 		}
 		// 7. 规范对象（整对象版本化载荷），revision 与携带它的事件 seq 一致。
 		if err := upsertChatObjects(ctx, tx, s.dialect, c, revisionOf, head, now); err != nil {
@@ -222,12 +278,39 @@ func (s *dbStore) CommitChat(ctx context.Context, c ChatCommit) (ChatCommitResul
 				return err
 			}
 		}
+		// 11. 幂等映射与业务写入同事务提交。原始请求内容不落库，只存带密钥指纹。
+		if c.Idempotency != nil {
+			turnID := ""
+			if c.Turn != nil {
+				turnID = c.Turn.ID
+			}
+			fp := idempotencyFingerprint(idemKey, c.Idempotency.UserID, c.Idempotency.Operation, c.Idempotency.Material)
+			if err := insertChatIdempotencyTx(ctx, tx, c.Idempotency, c.SessionID, turnID, fp, now); err != nil {
+				return err
+			}
+			result.Idempotency = ChatIdempotencyResult{SessionID: c.SessionID, TurnID: turnID}
+		}
 		result.Head, result.FirstSeq, result.LastSeq = seq, firstSeq, lastSeq
 		result.Events = committed
 		return nil
 	})
 	if err != nil {
+		if c.Idempotency != nil && errors.Is(err, ErrExists) {
+			hit, lookupErr := s.LookupChatIdempotency(ctx, c.Idempotency.UserID, c.Idempotency.Operation, c.Idempotency.Key, c.Idempotency.Material)
+			if lookupErr == nil && hit.Duplicate {
+				return ChatCommitResult{Idempotency: hit, Duplicate: true}, nil
+			}
+		}
 		return ChatCommitResult{}, err
+	}
+	if result.Idempotency.Conflict {
+		return result, ErrIdempotencyConflict
+	}
+	if result.Idempotency.Invalidated {
+		return result, ErrIdempotencyExpired
+	}
+	if result.Idempotency.Duplicate {
+		return result, nil
 	}
 	// 观测列在事务提交之后旁路补写：写失败只留痕，不得回滚已提交的交付。
 	for _, turn := range append([]*session.Turn{c.Turn}, c.ExtraTurns...) {
@@ -473,21 +556,50 @@ func upsertChatObjects(ctx context.Context, tx *sql.Tx, d dialect, c ChatCommit,
 	return nil
 }
 
-func insertChatChunk(ctx context.Context, tx *sql.Tx, sessionID string, d ChatDelta, now time.Time) error {
-	if d.MessageID == "" || d.PartID == "" {
-		return fmt.Errorf("insert chat chunk: missing message/part id")
-	}
-	if d.Text == "" {
+// insertChatChunks 把一批文本增量合并成少量多行 INSERT 提交。
+// 每个 deltas 条目本身对应一行；批大小同时受行数与文本字节数约束，
+// 避免单条语句超长或绑定参数过多。
+func insertChatChunks(ctx context.Context, tx *sql.Tx, sessionID string, deltas []ChatDelta, now time.Time) error {
+	var (
+		values strings.Builder
+		args   []any
+		rows   int
+		bytes  int
+	)
+	flush := func() error {
+		if rows == 0 {
+			return nil
+		}
+		query := `INSERT INTO chat_chunks (session_id, message_id, part_id, idx, text, created_at) VALUES ` + values.String()
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			return fmt.Errorf("insert chat chunk: %w", err)
+		}
+		values.Reset()
+		args = args[:0]
+		rows, bytes = 0, 0
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `
-		INSERT INTO chat_chunks (session_id, message_id, part_id, idx, text, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		sessionID, d.MessageID, d.PartID, d.Index, d.Text, now)
-	if err != nil {
-		return fmt.Errorf("insert chat chunk: %w", err)
+	for _, d := range deltas {
+		if d.MessageID == "" || d.PartID == "" {
+			return fmt.Errorf("insert chat chunk: missing message/part id")
+		}
+		if d.Text == "" {
+			continue
+		}
+		if rows > 0 {
+			values.WriteString(",")
+		}
+		values.WriteString("(?, ?, ?, ?, ?, ?)")
+		args = append(args, sessionID, d.MessageID, d.PartID, d.Index, d.Text, now)
+		rows++
+		bytes += len(d.Text)
+		if rows >= chatInsertBatchRows || bytes >= chatInsertBatchBytes {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
 	}
-	return nil
+	return flush()
 }
 
 func validateChatEvent(e sse.Event) error {

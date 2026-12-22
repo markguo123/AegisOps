@@ -10,6 +10,8 @@ import { addCsrfHeader } from './request'
 
 /** 列表项，与服务端 handleListSessions 返回字段一一对应。 */
 export interface SessionSummary {
+  /** general = 通用对话（不绑定集群）；cluster = 集群对话。旧数据可缺省。 */
+  mode?: string
   clusterId?:string
   ownerId?:string
   /** 管理员跨用户列表时的 owner 展示名；缺失时用 ownerId 兜底。 */
@@ -57,6 +59,8 @@ export interface ChatMessage {
 /** 完整 Session，对齐 `internal/session/session.go` 的 Session。 */
 export interface SessionDetail {
   id: string
+  /** general | cluster；服务端持久化后返回。 */
+  mode?: string
   name?: string
   cluster?: string
   namespace?: string
@@ -105,11 +109,31 @@ export async function listSessions(): Promise<SessionSummary[]> {
   return sessionFetch<SessionSummary[]>('/api/v1/sessions')
 }
 
-/** 创建新会话；若传 id 则等同“恢复/获取”该会话。 */
-export async function createSession(payload: { id?: string; name?: string; clusterId?:string } = {}): Promise<SessionDetail> {
+/** 创建新会话；若传 id 则等同“恢复/获取”该会话。
+ * 新版 Web 的通用首发把随机 draftId 作为 Idempotency-Key，创建与首条发送复用它；
+ * 服务端同键同目标返回原会话，待首发记录不进入历史列表。 */
+export async function createSession(payload: {
+  id?: string
+  name?: string
+  clusterId?: string
+  namespace?: string
+  mode?: string
+  idempotencyKey?: string
+} = {}): Promise<SessionDetail> {
+  const body: Record<string, unknown> = {}
+  if (payload.id) body.id = payload.id
+  if (payload.name) body.name = payload.name
+  if (payload.clusterId) body.clusterId = payload.clusterId
+  if (payload.namespace) body.namespace = payload.namespace
+  if (payload.mode) body.mode = payload.mode
+  const headers: HeadersInit = {}
+  if (payload.idempotencyKey) {
+    ;(headers as Record<string, string>)['Idempotency-Key'] = payload.idempotencyKey
+  }
   return sessionFetch<SessionDetail>('/api/v1/sessions', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify(body),
+    headers,
   })
 }
 

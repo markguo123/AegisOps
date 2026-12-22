@@ -63,12 +63,12 @@ func (b *scanToolBase) summarize(result *model.ScanResult) map[string]any {
 	return data
 }
 
-// scanClusterTool：全集群/命名空间体检（规则级，快；LLM 诊断由 Agent 后续分析）。
+// scanClusterTool：全集群/命名空间巡检（规则级，快；LLM 诊断由 Agent 后续分析）。
 type scanClusterTool struct{ scanToolBase }
 
 func (t *scanClusterTool) Name() string { return "scan_cluster" }
 func (t *scanClusterTool) Description() string {
-	return "对集群（或指定命名空间）执行规则体检：复用 Scanner+规则引擎+Incident+历史对比，返回问题清单与健康评分。适合『检查集群有没有异常』类问题。"
+	return "对集群（或指定命名空间）执行规则巡检：复用 Scanner+规则引擎+Incident+历史对比，返回问题清单与健康评分。适合『检查集群有没有异常』类问题。"
 }
 func (t *scanClusterTool) InputSchema() any {
 	return objSchema(map[string]any{"namespace": strProp("命名空间（可选，省略=全集群）")})
@@ -81,7 +81,7 @@ func (t *scanClusterTool) Execute(ctx context.Context, input json.RawMessage) (T
 	opts := t.baseOpts
 	opts.Namespace = args["namespace"]
 	opts.PodTarget = ""
-	opts.LLM.Enabled = false // 规则级体检保持快速，LLM 分析由 Agent 负责
+	opts.LLM.Enabled = false // 规则级巡检保持快速，LLM 分析由 Agent 负责
 	opts.ReportMode = "none"
 	result, err := t.runner.Run(ctx, opts)
 	if err != nil {

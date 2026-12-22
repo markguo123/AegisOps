@@ -16,13 +16,13 @@ import {
 } from '@element-plus/icons-vue'
 
 import type { SessionSummary } from '@/api/sessions'
-import TechEmptyState from '@/components/TechEmptyState.vue'
 import { formatRelativeTime, sessionStateLabel, sessionStateTone } from '@/utils/format'
 
 const props = defineProps<{
   sessions: SessionSummary[]
   activeId: string | null
   loading: boolean
+  failed?: boolean
   collapsed?: boolean
   /** 会话绑定集群的 ID→名称映射；只用于展示，归属与授权仍由后端判定。 */
   clusterNames?: Record<string, string>
@@ -31,6 +31,9 @@ const props = defineProps<{
 }>()
 
 function clusterLabel(session: SessionSummary): string {
+  if (session.mode === 'general') {
+    return '通用对话'
+  }
   if (!session.clusterId) {
     return ''
   }
@@ -87,7 +90,7 @@ const filteredSessions = computed(() => {
   const query = keyword.value.trim().toLowerCase()
   return props.sessions.filter(
     (session) =>
-      (!clusterFilter.value || session.clusterId === clusterFilter.value) &&
+      (!clusterFilter.value || (clusterFilter.value === 'general' ? session.mode === 'general' : session.clusterId === clusterFilter.value)) &&
       (!query ||
         session.name.toLowerCase().includes(query) ||
         session.id.toLowerCase().includes(query) ||
@@ -97,18 +100,21 @@ const filteredSessions = computed(() => {
   )
 })
 
-/**
- * P7.5：置顶组与普通组之间画一条分隔线（对齐 DeepSeek 的会话栏分组）。
- * 后端已保证置顶排最前，这里只需识别"第一条非置顶且前一条是置顶"的那张卡。
- */
-function isGroupStart(index: number): boolean {
-  if (index <= 0) {
-    return false
-  }
-  const prev = filteredSessions.value[index - 1]
-  const current = filteredSessions.value[index]
-  return Boolean(prev?.pinned) && !current?.pinned
+function sessionGroup(session: SessionSummary): string {
+  if (session.pinned) return '置顶'
+  const date = new Date(session.lastModified).toDateString()
+  const yesterday = new Date()
+  const today = yesterday.toDateString()
+  yesterday.setDate(yesterday.getDate() - 1)
+  if (date === today) return '今天'
+  if (date === yesterday.toDateString()) return '昨天'
+  return '更早'
 }
+
+const groups = computed(() => ['置顶', '今天', '昨天', '更早'].map(label => ({
+  label,
+  entries: filteredSessions.value.filter(session => sessionGroup(session) === label),
+})).filter(group => group.entries.length))
 
 function startRename(session: SessionSummary): void {
   editingId.value = session.id
@@ -178,12 +184,13 @@ function onMenuCommand(session: SessionSummary, command: string): void {
       </button>
     </div>
 
-    <select v-if="!collapsed" v-model="clusterFilter" class="cluster-filter" aria-label="按集群筛选会话">
-      <option value="">全部集群</option>
+    <select v-if="!collapsed && sessions.length" v-model="clusterFilter" class="cluster-filter" aria-label="按集群筛选会话">
+      <option value="">全部环境</option>
+      <option value="general">通用对话</option>
       <option v-for="cluster in clusterOptions" :key="cluster.id" :value="cluster.id">{{ cluster.name }}</option>
     </select>
     <el-input
-      v-if="!collapsed"
+      v-if="!collapsed && sessions.length"
       v-model="keyword"
       class="list-search"
       size="small"
@@ -193,25 +200,28 @@ function onMenuCommand(session: SessionSummary, command: string): void {
     />
 
     <div v-if="!collapsed" v-loading="loading" class="list-body">
-      <TechEmptyState
-        v-if="!loading && filteredSessions.length === 0"
-        compact
-        :title="sessions.length === 0 ? '暂无会话' : '没有匹配的会话'"
-        hint="点右上角 + 新建一个会话"
-      />
-      <ul v-else class="session-items">
+      <p v-if="failed" role="status">会话加载失败。 <el-button text @click="emit('refresh')">重试</el-button></p>
+      <p v-else-if="sessions.length && !filteredSessions.length">
+        没有匹配的会话 <el-button text @click="keyword = ''; clusterFilter = ''">清空条件</el-button>
+      </p>
+      <section v-for="group in groups" :key="group.label">
+        <h3 class="session-group">{{ group.label }}</h3>
+        <ul class="session-items">
         <li
-          v-for="(session, index) in filteredSessions"
+          v-for="(session, index) in group.entries"
           :key="session.id"
           class="session-item rise-in"
           :class="{
             active: session.id === activeId,
             pinned: session.pinned,
-            'group-start': isGroupStart(index),
+            'group-start': index === 0 && groups[0]?.label === '置顶' && groups[1]?.label === group.label,
           }"
           @click="emit('select', session.id)"
         >
-          <div class="session-main">
+          <div class="session-main" :tabindex="editingId === session.id ? undefined : 0"
+            :role="editingId === session.id ? undefined : 'button'" :aria-current="session.id === activeId ? 'true' : undefined"
+            @keydown.enter.self.prevent="emit('select', session.id)"
+            @keydown.space.self.prevent="emit('select', session.id)">
             <el-icon class="session-icon"><ChatDotRound /></el-icon>
             <div class="session-text">
               <template v-if="editingId === session.id">
@@ -278,7 +288,8 @@ function onMenuCommand(session: SessionSummary, command: string): void {
             </el-dropdown>
           </div>
         </li>
-      </ul>
+        </ul>
+      </section>
     </div>
   </aside>
 </template>
@@ -332,7 +343,7 @@ function onMenuCommand(session: SessionSummary, command: string): void {
   padding: 0 5px;
   border-radius: 9px;
   background: var(--app-accent-soft);
-  color: var(--app-accent);
+  color: var(--app-text);
   font-size: 11px;
   line-height: 18px;
   text-align: center;
@@ -564,4 +575,5 @@ function onMenuCommand(session: SessionSummary, command: string): void {
   color: var(--app-text);
   background: var(--app-surface-2);
 }
+.session-group { font-size: 14px; font-weight: 500; margin: 8px; }
 </style>

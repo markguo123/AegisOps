@@ -1,6 +1,6 @@
 # AegisOps
 
-> 云原生智能工作台 · 运维伴侣
+> 云原生 AI 助手与智能运维平台
 
 > 当前版本：**v4.0.0-dev**（四期企业平台；版本约定见 [docs/VERSIONING.md](docs/project/%E7%89%88%E6%9C%AC%E8%AE%A1%E5%88%92%E4%B8%8E%E5%8F%91%E5%B8%83%E8%A7%84%E5%88%99.md)，变更见 [docs/CHANGELOG.md](docs/project/%E5%8F%98%E6%9B%B4%E8%AE%B0%E5%BD%95-Changelog.md)）
 

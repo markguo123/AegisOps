@@ -36,6 +36,19 @@ func RoleFrom(ctx context.Context) *store.Role {
 // 访问要求：Public（无需登录）、Authenticated（仅登录）、Permission（登录 + 指定权限）。
 func DefaultAPIPolicy() *permission.Policy {
 	return permission.NewPolicy(
+		permission.Rule{Method: "GET", Path: "/api/v1/access-requests", Access: permission.AccessAuthenticated},
+		permission.Rule{Method: "GET", Path: "/api/v1/access-requests/{id}", Access: permission.AccessAuthenticated},
+		permission.Rule{Method: "POST", Path: "/api/v1/access-requests/{id}/decisions", Access: permission.AccessAuthenticated},
+		permission.Rule{Method: "GET", Path: "/api/v1/me/access-notifications", Access: permission.AccessAuthenticated},
+		permission.Rule{Method: "GET", Path: "/api/v1/me/capabilities", Access: permission.AccessAuthenticated},
+		permission.Rule{Method: "GET", Path: "/api/v1/me/access", Access: permission.AccessAuthenticated},
+		permission.Rule{Method: "POST", Path: "/api/v1/access-requests", Access: permission.AccessAuthenticated},
+		permission.Rule{Method: "GET", Path: "/api/v1/me/access-requests", Access: permission.AccessAuthenticated},
+		permission.Rule{Method: "GET", Path: "/api/v1/me/access-requests/{id}", Access: permission.AccessAuthenticated},
+		permission.Rule{Method: "POST", Path: "/api/v1/me/access-requests/{id}/actions", Access: permission.AccessAuthenticated},
+		permission.Rule{Method: "GET", Path: "/api/v1/access-catalog", Access: permission.AccessAuthenticated},
+		permission.Rule{Method: "GET", Path: "/api/v1/clusters/{id}/access-catalog", Access: permission.AccessPermission, Permission: permission.ClusterManage},
+		permission.Rule{Method: "PUT", Path: "/api/v1/clusters/{id}/access-catalog", Access: permission.AccessPermission, Permission: permission.ClusterManage},
 		permission.Rule{Method: "GET", Path: "/healthz", Access: permission.AccessPublic},
 		permission.Rule{Method: "GET", Path: "/readyz", Access: permission.AccessPublic},
 		permission.Rule{Method: "GET", Path: "/version", Access: permission.AccessPublic},

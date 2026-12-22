@@ -45,6 +45,7 @@ import { hasPermission, PERM, permissionsOf } from '@/utils/permission'
 
 const registered = ref<Awaited<ReturnType<typeof listClusters>>>([])
 const auth = useAuthStore()
+const initialQuery = new URLSearchParams(window.location.search).get('q') || ''
 
 type SectionKey = 'users' | 'roles' | 'grants' | 'enterprise'
 const SECTION_META: Array<{ key: SectionKey; title: string; desc: string }> = [
@@ -182,7 +183,13 @@ function escapeNamespaces(list: string[]): string {
   return list.length ? list.join(' / ') : '—'
 }
 
-const userSearch = reactive({ q: '', role: '', source: '', status: '', page: 1 })
+const userSearch = reactive({
+  q: initialQuery,
+  role: '',
+  source: '',
+  status: '',
+  page: 1,
+})
 const userPage = ref<AuthUser[]>([])
 const userTotal = ref(0)
 const userSearchLoading = ref(false)
@@ -768,7 +775,7 @@ async function handleRevokeGrant(target: AuthzGrant): Promise<void> {
                   <span class="t">普通用户</span>
                   <span class="pill role">user</span>
                 </div>
-                <p class="muted small role-desc">在已授权的集群和资源范围内问诊、巡检或执行操作。</p>
+                <p class="muted small role-desc">在已授权的集群和资源范围内发起集群对话、巡检或执行操作。</p>
                 <div class="perm-list">
                   <span v-for="permission in roles.find(role => role.name === 'user')?.permissions ?? []"
                     :key="permission" class="pill perm">{{ permission }}</span>

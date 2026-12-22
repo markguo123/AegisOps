@@ -55,10 +55,12 @@ function cellTone(key: string, value: unknown): StatusTone | null {
   return null
 }
 
+const safeItems = computed(() => Array.isArray(props.items) ? props.items : [])
+
 const columns = computed<string[]>(() => {
   // 工具可能声明 displayType=table 但返回标量/对象：这里按空表降级，
   // 不让格式化层因载荷形态不符而抛错（渲染层只负责展示，不改变语义）。
-  const source = Array.isArray(props.items) ? props.items : []
+  const source = safeItems.value
   const records = source.slice(0, 6).filter(
     (item): item is Record<string, unknown> =>
       !!item && typeof item === 'object' && !Array.isArray(item),
@@ -92,7 +94,7 @@ const columns = computed<string[]>(() => {
 <template>
   <div class="st-table-wrap" :class="{ labeled: !!label }">
     <div v-if="label" class="st-sub">{{ label }}</div>
-    <div v-if="items.length" class="st-table-scroll">
+    <div v-if="safeItems.length" class="st-table-scroll">
       <table class="st-table">
         <thead>
           <tr>
@@ -100,7 +102,7 @@ const columns = computed<string[]>(() => {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="(item, rowIndex) in items" :key="rowIndex">
+          <tr v-for="(item, rowIndex) in safeItems" :key="rowIndex">
             <td v-for="column in columns" :key="column" class="st-cell">
               <template v-if="item && typeof item === 'object' && !Array.isArray(item)">
                 <span

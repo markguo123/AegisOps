@@ -72,7 +72,8 @@ func (s *Server) handleBranch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		current, err := s.chat.GetSession(id)
-		if err != nil || current.UserID != source.UserID || current.Cluster != source.Cluster ||
+		if err != nil || current.UserID != source.UserID || current.Mode != source.Mode ||
+			current.Cluster != source.Cluster || current.Namespace != source.Namespace ||
 			(s.platform != nil && (!s.covered(r.Context(), source, source.UserID) || !s.covered(r.Context(), current, source.UserID))) {
 			return session.ErrForbidden
 		}

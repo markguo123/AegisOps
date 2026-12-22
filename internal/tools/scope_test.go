@@ -47,7 +47,7 @@ func TestAccessScopeDeniesClusterAndForeignResources(t *testing.T) {
 		{"foreign namespace", "list_resources", `{"kind":"Pod","namespace":"default"}`, `namespace "default"`},
 		{"all namespaces", "list_resources", `{"kind":"Pod"}`, "显式 namespace"},
 		{"foreign Secret", "get_secret_value", `{"namespace":"default","name":"db","keys":["password"],"operation":"read","expose_to_model":true,"reason":"test"}`, `namespace "default"`},
-		{"full scan", "scan_cluster", `{}`, "集群体检"},
+		{"full scan", "scan_cluster", `{}`, "集群巡检"},
 		{"resource kind", "get_resource", `{"kind":"Node","name":"node-1"}`, "集群级资源读取"},
 		{"kubectl nodes", "kubectl", `{"command":"kubectl get nodes"}`, "集群级资源读取权限"},
 		{"kubectl shell", "kubectl", `{"command":"kubectl get pods -n mysql-dev | awk '{print $1}'"}`, "shell 构造"},

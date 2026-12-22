@@ -29,7 +29,7 @@ const router = useRouter()
 const auth = useAuthStore()
 
 const SIDEBAR_KEY = 'aegisops_sidebar_collapsed'
-const sidebarCollapsed = ref(localStorage.getItem(SIDEBAR_KEY) === '1')
+const sidebarCollapsed = ref(window.matchMedia?.('(max-width: 639px)').matches || localStorage.getItem(SIDEBAR_KEY) === '1')
 
 watch(sidebarCollapsed, (collapsed) => {
   localStorage.setItem(SIDEBAR_KEY, collapsed ? '1' : '0')
@@ -39,10 +39,11 @@ const allMenuGroups = [
   {
     title: '工作区',
     items: [
-      { index: '/app/chat', title: '问诊', icon: ChatDotRound },
+      { index: '/app/chat', title: 'AI 助手', icon: ChatDotRound },
+      { index: '/app/permissions', title: '我的权限', icon: User },
       { index: '/app/cluster', title: '集群', icon: Connection },
       // 报告不设权限位：可见范围由后端按 owner + 集群授权判定（三角色都能看见自己该看见的）。
-      { index: '/app/report', title: '体检', icon: Files },
+      { index: '/app/report', title: '智能巡检', icon: Files },
     ],
   },
   {
@@ -51,6 +52,7 @@ const allMenuGroups = [
     // 审批决定作为审计事件在本页查询（方案 28 §1）。
     items: [
       { index: '/app/audit', title: '审计中心', icon: Document, permission: PERM.auditRead },
+      { index: '/app/access-requests', title: '权限申请处理', icon: User },
     ],
   },
   {
@@ -196,7 +198,7 @@ async function submitPasswordChange(): Promise<void> {
       </el-menu>
 
       <div class="sidebar-foot">
-        <span>AegisOps · 云原生智能工作台</span>
+        <span>AegisOps · 云原生 AI 助手与智能运维平台</span>
       </div>
     </el-aside>
 
@@ -250,9 +252,6 @@ async function submitPasswordChange(): Promise<void> {
                 <el-dropdown-item disabled class="user-version">
                   <span>平台版本</span>
                   <span class="user-version-value">{{ PLATFORM_VERSION }}</span>
-                </el-dropdown-item>
-                <el-dropdown-item disabled class="user-version">
-                  <span>前端构建</span><span class="user-version-value">{{ WEB_BUILD }}</span>
                 </el-dropdown-item>
                 <el-dropdown-item divided command="identity">企业身份绑定</el-dropdown-item>
                 <el-dropdown-item divided command="password">修改密码</el-dropdown-item>
@@ -755,6 +754,22 @@ async function submitPasswordChange(): Promise<void> {
 }
 
 /* P7.6：动效降级 */
+@media (max-width: 639px) {
+  .app-shell > .el-container { min-width: 0; }
+  .app-aside {
+    position: fixed;
+    top: 56px;
+    bottom: 0;
+    left: 0;
+    z-index: 30;
+    background: var(--app-chat-nav);
+  }
+  .app-shell.sidebar-collapsed .app-aside { display: none; }
+  .app-header { padding-inline: 12px; }
+  .header-right { gap: 8px; }
+  .user-text { display: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .app-menu :deep(.el-menu-item:hover) {
     transform: none;

@@ -38,7 +38,9 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 	a.decisionUnresolved = false
 	defer a.clearSensitiveValues()
 
-	a.Session.AddMessage(session.Message{Role: "user", Type: "text", Content: query})
+	if !a.userMessageRecorded {
+		a.Session.AddMessage(session.Message{Role: "user", Type: "text", Content: query})
+	}
 	a.Emit(Message{Source: SourceUser, Type: MessageTypeText, Payload: query})
 	a.audit(ctx, audit.ActionUserInput, map[string]any{"query": query})
 
@@ -76,6 +78,18 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			a.trace().TurnUpdated(ctx, a.turn)
 		}
 	}()
+
+	// V4.1.0 步骤 2：平台用量额度必须在任何模型调用与集群操作之前预检。
+	// 额度用尽是中性能力边界，不是故障：交付可读结论，不调用模型，也不产生
+	// 任何集群操作，更不能给出“已完成/已修复”一类未经执行的声明。
+	usageTurn, usageErr := a.UsageGuard.BeginTurn(a.TurnUserID)
+	if usageErr != nil {
+		a.audit(ctx, "usage_limit", map[string]any{"code": usageLimitCode(usageErr)})
+		a.flowNotice(ctx, sse.NoticeWarning, usageLimitCode(usageErr), usageErr.Error())
+		return a.deliverFinal(ctx, nil, usageErr.Error(), llm.TokenUsage{}, "", TerminalReasonUsageLimit, 0, false)
+	}
+	a.usageTurn = usageTurn
+	defer func() { usageTurn.End() }()
 
 	mode := a.ToolCalling
 	if mode != "shim" {
@@ -125,10 +139,15 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 		finalPass := closingReason != "" || iter == a.MaxIterations-1
 		if finalPass {
 			req.JSONMode = false
-		} else if mode == "native" {
-			req.Tools = a.Tools.SchemasForContext(ctx, a.AccessScope)
 		} else {
-			req.JSONMode = true
+			a.unavailableTools = a.Tools.Unavailable(ctx)
+			specs := a.visibleSpecs()
+			msgs[0].Content = a.renderPrompt(mode, specs) + podContext
+			if mode == "native" {
+				req.Tools = specs
+			} else {
+				req.JSONMode = true
+			}
 		}
 		prepared, compactUsage, budgetErr := a.prepareContext(ctx, msgs, req.Tools, query, &compactionRequests, meter)
 		usage = addUsage(usage, compactUsage)
@@ -187,12 +206,24 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			requestAudit["memory_ids"] = memoryIDs
 		}
 		a.audit(ctx, audit.ActionLLMRequest, requestAudit)
+		// 日 token 预算按「输入估算 + 输出预留」预扣；超出即收口，不发起请求。
+		if reserveErr := a.usageTurn.Reserve(rawEstimate + req.MaxTokens); reserveErr != nil {
+			a.audit(ctx, "usage_limit", map[string]any{"code": usageLimitCode(reserveErr)})
+			a.flowNotice(ctx, sse.NoticeWarning, usageLimitCode(reserveErr), reserveErr.Error())
+			return a.deliverFinal(ctx, reason, reserveErr.Error(), usage, "", TerminalReasonUsageLimit, toolCallsTotal, false)
+		}
 		// 每次模型调用有自己的消息与 invocation_id；正文先建立 part 再接收增量。
 		a.beginFlowMessage(ctx)
 		a.flowTurnStatus(ctx, sse.TurnRunning, "", sse.ActivityGenerating, "")
 		modelStarted := time.Now()
 		spanCtx, modelSpan := startModelSpan(ctx, a.modelID)
 		resp, streamed, err := a.chatOnce(spanCtx, mode, req)
+		// 立即按真实用量结算，释放未被使用的预留；失败/重试路径同样结算。
+		actualTokens := 0
+		if resp != nil {
+			actualTokens = resp.Usage.TotalTokens
+		}
+		a.usageTurn.Settle(actualTokens)
 		usageView := tokenUsageView{model: a.modelID}
 		if resp != nil {
 			usageView.prompt = resp.Usage.PromptTokens
@@ -207,6 +238,12 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 			return "", usage, ctx.Err()
 		}
 		if err != nil {
+			var limitErr *UsageLimitError
+			if errors.As(err, &limitErr) {
+				a.interruptFlowMessage(ctx, nil)
+				a.audit(ctx, "usage_limit", map[string]any{"code": limitErr.Code})
+				return a.deliverFinal(ctx, reason, limitErr.Error(), usage, "", TerminalReasonUsageLimit, toolCallsTotal, false)
+			}
 			// Recover once, before any assistant output or new tool execution.
 			if !streamed && !budget.Unavailable && meter.inputLimit == 0 && len(msgs) > 2 && isContextLengthError(err) {
 				a.interruptFlowMessage(ctx, err)
@@ -428,9 +465,9 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 				}
 				a.turn.FailureCounts[code]++
 			}
-		if ok {
-			trackVerification(call, tr, pendingVerify)
-		}
+			if ok {
+				trackVerification(call, tr, pendingVerify)
+			}
 			// P7.4：摘要/形态/耗时/风险在本次执行时一次性计算，事件流与落库共用。
 			summary := a.redactSensitive(tools.ToolSummary(tr.Text))
 			displayType := presentation.DisplayType
@@ -627,6 +664,9 @@ func (a *Agent) chatOnce(ctx context.Context, mode string, req llm.ChatRequest) 
 		}
 		// 流式失败且未发出任何增量：回退非流式 Chat（自带重试），避免双倍 LLM 调用。
 		a.audit(ctx, "stream_fallback", map[string]any{"reason": err.Error()})
+		if reserveErr := a.reserveFallback(req, resp); reserveErr != nil {
+			return nil, false, reserveErr
+		}
 		resp, err = a.LLM.Chat(ctx, req)
 		return resp, false, err
 	}
@@ -640,6 +680,15 @@ func (a *Agent) chatOnce(ctx context.Context, mode string, req llm.ChatRequest) 
 		}
 	}
 	return resp, true, err
+}
+
+func (a *Agent) reserveFallback(req llm.ChatRequest, previous *llm.ChatResponse) error {
+	actual := 0
+	if previous != nil {
+		actual = previous.Usage.TotalTokens
+	}
+	a.usageTurn.Settle(actual)
+	return a.usageTurn.Reserve(EstimateRequestTokens(req.Messages, req.Tools) + req.MaxTokens)
 }
 
 func (a *Agent) chatOnceTyped(ctx context.Context, sc llm.TypedStreamClient, req llm.ChatRequest) (*llm.ChatResponse, bool, error) {
@@ -679,6 +728,9 @@ func (a *Agent) chatOnceTyped(ctx context.Context, sc llm.TypedStreamClient, req
 			return resp, false, err
 		}
 		a.audit(ctx, "stream_fallback", map[string]any{"reason": err.Error()})
+		if reserveErr := a.reserveFallback(req, resp); reserveErr != nil {
+			return nil, false, reserveErr
+		}
 		resp, err = a.LLM.Chat(ctx, req)
 		return resp, false, err
 	}
@@ -1022,6 +1074,11 @@ func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approve
 	if a.decisionUnresolved || a.unknownWrite || a.Approver == nil || len(calls) < 2 {
 		return // 无 approver 或少于 2 个调用，走个体审批
 	}
+	if a.Session != nil && a.Session.Mode == session.ModeGeneral {
+		// General mode has no write/approval capability at all; never open an
+		// approval card even if a tool was registered by mistake.
+		return
+	}
 	// 收集需要审批的调用（非只读 + 未授权 + 未被硬拦截，或 shell 只读）。
 	type pending struct {
 		call llm.ToolCall
@@ -1160,6 +1217,26 @@ func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approve
 // executeTool 校验并执行单个工具调用；写操作先走审批（Approver）。
 // batchApproved=true 时跳过个体审批（已被批量审批预授权）。
 // 错误以 ToolResult 回传 LLM，不中断 Loop。
+// generalAllowedTool is the explicit allowlist for local helpers available in
+// general mode. Product knowledge tools arrive later through the same review.
+func generalAllowedTool(name string) bool {
+	switch name {
+	case "ask_user_question", "update_plan", "prepare_access_request":
+		return true
+	default:
+		return false
+	}
+}
+
+func generalToolImplementation(t tools.Tool) bool {
+	switch t.(type) {
+	case *questionTool, *planTool, *requestDraftTool:
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApproved bool, record *sse.ToolCall) (result tools.ToolResult) {
 	// OTel 工具 span（V4 P3 D8）：span 名即工具名，input/output 脱敏后记录。
 	toolSpanStarted := time.Now()
@@ -1174,9 +1251,21 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 			a.audit(ctx, audit.ActionToolCallResponse, map[string]any{"name": call.Name, "contract_version": tools.CatalogVersion, "tool_call_id": call.ID, "status": "not_executed"})
 		}
 	}()
+	// Persisted mode is the final dispatch boundary even if an assembly error
+	// registers a cluster tool. Only local, non-cluster interaction helpers
+	// are allowed in general mode; new tools default to denied.
+	if a.Session != nil && a.Session.Mode == session.ModeGeneral && !generalAllowedTool(call.Name) {
+		a.audit(ctx, audit.ActionToolCallRequest, map[string]any{"name": call.Name, "tool_call_id": call.ID, "arguments": a.safeArguments(call.Arguments), "reason": "general_mode_boundary"})
+		return tools.ResultErrorWithCode(tools.ErrorPolicyDenied, "通用对话未开放此工具；请在已授权环境中新建集群对话。")
+	}
 	t, ok := a.Tools.Lookup(call.Name)
 	if !ok {
 		return tools.ResultError("unknown tool: " + call.Name)
+	}
+	if a.Session != nil && a.Session.Mode == session.ModeGeneral {
+		if !generalToolImplementation(t) {
+			return tools.ResultErrorWithCode(tools.ErrorPolicyDenied, "通用对话仅允许已审查的本地交互工具。")
+		}
 	}
 	if provider, ok := t.(tools.AvailabilityProvider); ok {
 		if av := provider.Availability(ctx); av.State != tools.AvailabilityEnabled {

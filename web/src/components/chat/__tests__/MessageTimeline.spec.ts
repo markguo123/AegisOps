@@ -5,7 +5,7 @@ import MessageTimeline from '@/components/chat/MessageTimeline.vue'
 import type { ChatInteraction, ChatItem, ChatMessage, ChatToolCall, ChatTurn } from '@/api/chat'
 
 const FULL_REPORT = [
-  '## default 命名空间体检报告',
+  '## default 命名空间巡检报告',
   '',
   '**结论**：发现 3 个异常项',
   '',
@@ -18,7 +18,7 @@ function turn(patch: Partial<ChatTurn> = {}): ChatTurn {
   return {
     turn_id: 't1',
     session_id: 's1',
-    input: '体检 default 命名空间',
+    input: '巡检 default 命名空间',
     status: 'running',
     usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
     revision: 1,
@@ -145,7 +145,7 @@ describe('MessageTimeline（规范对象渲染）', () => {
     Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scroll })
     try {
       const entries = wrapper.findAll('nav[aria-label="提问大纲"] button')
-      expect(entries.map(entry => entry.attributes('aria-label'))).toEqual(['体检 default 命名空间', '检查 Pod 日志'])
+      expect(entries.map(entry => entry.attributes('aria-label'))).toEqual(['巡检 default 命名空间', '检查 Pod 日志'])
       await wrapper.get('#turn-t2 .turn-toggle').trigger('click')
       expect(wrapper.find('#question-t2').exists()).toBe(false)
       await entries[1].trigger('mouseenter')
@@ -168,7 +168,7 @@ describe('MessageTimeline（规范对象渲染）', () => {
       items: items({ type: 'message', item_order: 1, message: message() }),
     })
     expect(wrapper.findAll('.turn')).toHaveLength(1)
-    expect(wrapper.text()).toContain('体检 default 命名空间')
+    expect(wrapper.text()).toContain('巡检 default 命名空间')
     expect(wrapper.findAll('.report-block')).toHaveLength(1)
     expect(wrapper.text()).toContain('诊断回复')
     expect(wrapper.get('.md-body').text().split('发现 3 个异常项')).toHaveLength(2)

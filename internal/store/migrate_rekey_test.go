@@ -278,7 +278,7 @@ func TestMigrateExistingV5At23(t *testing.T) {
 func TestMigrateFreshDatabaseSkipsRekey(t *testing.T) {
 	s := newTestStore(t)
 	after := ledgerVersions(t, s)
-	if len(after) != 26 {
+	if len(after) != schemaVersion {
 		t.Fatalf("全新库应有 26 条账本行，实为 %d", len(after))
 	}
 	for i, name := range v4LedgerNames {
@@ -344,4 +344,85 @@ func TestMigrateRekeysV4AuthorizationLedger(t *testing.T) {
 		}
 	}
 	assertControlPlanePresent(t, s)
+}
+
+func TestMigrateV410ToV5(t *testing.T) {
+	for _, mysql := range []bool{false, true} {
+		t.Run(map[bool]string{false: "sqlite", true: "mysql"}[mysql], func(t *testing.T) {
+			var s Store
+			if mysql {
+				s = openMySQLIsolated(t)
+				if err := s.Migrate(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				s = newTestStore(t)
+			}
+			db := s.(*dbStore).db
+			// Recreate the V4.1.0 migration ledger from the equivalent applied V5 schema.
+			if _, err := db.Exec("DELETE FROM schema_migrations WHERE version BETWEEN 17 AND 23"); err != nil {
+				t.Fatal(err)
+			}
+			for _, pair := range [][2]int{{24, 17}, {25, 18}, {26, 19}, {27, 20}, {28, 21}, {29, 22}, {30, 23}, {31, 24}, {32, 25}, {33, 26}, {34, 27}, {35, 28}} {
+				if _, err := db.Exec("UPDATE schema_migrations SET version=? WHERE version=?", pair[1], pair[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := 0; i < 2; i++ {
+				if err := s.Migrate(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ledger := ledgerVersions(t, s)
+			for _, m := range migrations {
+				if ledger[m.version] != m.name {
+					t.Fatalf("migration %d missing", m.version)
+				}
+			}
+			assertControlPlanePresent(t, s)
+		})
+	}
+}
+
+func TestMigrateV410SchemaToV5(t *testing.T) {
+	for _, mysql := range []bool{false, true} {
+		t.Run(map[bool]string{false: "sqlite", true: "mysql"}[mysql], func(t *testing.T) {
+			var s Store
+			if mysql {
+				s = openMySQLIsolated(t)
+			} else {
+				var err error
+				s, err = OpenSQLite("file:v410-upgrade-" + randID() + "?mode=memory&cache=shared")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { s.Close() })
+			}
+			full := migrations
+			legacy := append([]migration{}, full[:16]...)
+			for i := 23; i < 35; i++ {
+				m := full[i]
+				m.version = i - 6
+				legacy = append(legacy, m)
+			}
+			migrations = legacy
+			err := s.Migrate(context.Background())
+			migrations = full
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 2; i++ {
+				if err := s.Migrate(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ledger := ledgerVersions(t, s)
+			for _, m := range full {
+				if ledger[m.version] != m.name {
+					t.Fatalf("migration %d missing", m.version)
+				}
+			}
+			assertControlPlanePresent(t, s)
+		})
+	}
 }

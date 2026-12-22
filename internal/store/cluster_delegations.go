@@ -69,10 +69,19 @@ func (st *clusterDelegationStore) Create(ctx context.Context, g ClusterDelegatio
 		return err
 	}
 	defer tx.Rollback()
+	if err := createClusterDelegationTx(ctx, tx, g); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// createClusterDelegationTx is shared by direct delegation and request approval.
+// Callers hold the security lock and a serializable database transaction.
+func createClusterDelegationTx(ctx context.Context, tx *sql.Tx, g ClusterDelegation) error {
 	now := time.Now().UTC()
 	var expiry sql.NullTime
 	var raw string
-	err = tx.QueryRowContext(ctx, `SELECT b.expires_at,COALESCE(b.delegation_policy,'null') FROM cluster_role_bindings b JOIN users u ON u.id=b.user_id
+	err := tx.QueryRowContext(ctx, `SELECT b.expires_at,COALESCE(b.delegation_policy,'null') FROM cluster_role_bindings b JOIN users u ON u.id=b.user_id
  JOIN roles r ON r.id=u.role_id JOIN clusters c ON c.id=b.cluster_id
  WHERE b.binding_id=? AND b.user_id=? AND b.cluster_id=? AND u.status='active' AND r.name='user'`, g.ParentBindingID, g.IssuedBy, g.ClusterID).Scan(&expiry, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -110,7 +119,7 @@ func (st *clusterDelegationStore) Create(ctx context.Context, g ClusterDelegatio
 	if err := writeAuditEvent(ctx, tx, &AuditEvent{UserID: g.IssuedBy, ClusterID: g.ClusterID, Action: "grant.delegate.created", GrantID: g.ID, ResourceKind: "User", ResourceName: g.UserID, Status: "success"}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 func policyContains(p *DelegationPolicy, g ClusterDelegation) bool {
@@ -163,7 +172,13 @@ func (st *clusterDelegationStore) Revoke(ctx context.Context, actor, cluster, id
 }
 
 func (st *clusterDelegationStore) Effective(ctx context.Context, user, cluster string, now time.Time) ([]ClusterDelegation, error) {
-	rows, err := st.s.db.QueryContext(ctx, `SELECT g.id,g.parent_binding_id,g.issued_by,g.namespaces,g.actions,g.expires_at,g.reason,b.expires_at,COALESCE(b.delegation_policy,'null')
+	return effectiveClusterDelegations(ctx, st.s.db, user, cluster, now)
+}
+
+func effectiveClusterDelegations(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, user, cluster string, now time.Time) ([]ClusterDelegation, error) {
+	rows, err := db.QueryContext(ctx, `SELECT g.id,g.parent_binding_id,g.issued_by,g.namespaces,g.actions,g.expires_at,g.reason,b.expires_at,COALESCE(b.delegation_policy,'null')
  FROM cluster_delegations g JOIN cluster_role_bindings b ON b.binding_id=g.parent_binding_id AND b.user_id=g.issued_by AND b.cluster_id=g.cluster_id
  JOIN users u ON u.id=g.issued_by JOIN roles r ON r.id=u.role_id JOIN clusters c ON c.id=g.cluster_id
  WHERE g.user_id=? AND g.cluster_id=? AND g.revoked_at IS NULL AND u.status='active' AND r.name='user' ORDER BY g.id`, user, cluster)

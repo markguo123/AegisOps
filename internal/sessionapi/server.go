@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -165,8 +166,8 @@ type Server struct {
 	pending      map[string]chan string        // sessionID → 当前 Chat 的审批响应通道
 	runs         map[string]context.CancelFunc // sessionID → 当前 Chat 运行取消函数
 	branching    map[string]bool
-	// idempotency 保存客户端请求幂等键 → 已分配的 turn_id 与请求安全指纹。
-	// 首版保存在进程内（24h TTL），重启后不再去重；展示事实与游标仍在数据库。
+	// idempotency 是非持久 ChatService 桩的兼容回退；平台真实服务使用
+	// store 中的持久映射。键按用户 + 操作 + 客户端键隔离。
 	idempotency map[string]idempotencyEntry
 }
 
@@ -174,7 +175,9 @@ type idempotencyEntry struct {
 	fingerprint string
 	sessionID   string
 	turnID      string
+	status      session.TurnStatus
 	expires     time.Time
+	invalidated bool
 }
 
 const idempotencyTTL = 24 * time.Hour
@@ -243,6 +246,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/sessions/{id}/branch", s.handleBranch)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/branch", s.handleBranchOrigin)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/secret/reveal", s.handleRevealSecret)
+	mux.HandleFunc("POST /api/v1/sessions/{id}/environment-summary", s.handleEnvironmentSummary)
 	return mux
 }
 
@@ -304,8 +308,9 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type item struct {
-		ClusterID string `json:"clusterId,omitempty"`
-		OwnerID   string `json:"ownerId,omitempty"`
+		Mode      session.Mode `json:"mode,omitempty"`
+		ClusterID string       `json:"clusterId,omitempty"`
+		OwnerID   string       `json:"ownerId,omitempty"`
 		// OwnerName 仅管理员跨用户读列表时回填展示名；缺失时前端用 ownerId 兜底。
 		OwnerName    string    `json:"ownerName,omitempty"`
 		ID           string    `json:"id"`
@@ -335,6 +340,20 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]item, 0, len(list))
 	for _, sess := range list {
+		if sess.PendingFirstTurn || (sess.Mode == session.ModeGeneral && sess.TotalMessages() == 0) {
+			continue
+		}
+		if s.platform != nil {
+			full, e := s.chat.GetSession(sess.ID)
+			if e != nil {
+				continue
+			}
+			mode, e := full.PlatformMode()
+			if e != nil {
+				continue
+			}
+			sess.Mode = mode
+		}
 		if s.platform != nil && !principal.canReadAllSessions() {
 			full, e := s.chat.GetSession(sess.ID)
 			if e != nil || !s.covered(r.Context(), full, principal.User.ID) {
@@ -343,6 +362,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		out = append(out, item{
+			Mode: sess.Mode,
 			ID:   sess.ID,
 			Name: sessionTitle(sess), ClusterID: sess.Cluster, OwnerID: sess.UserID,
 			OwnerName:    ownerNames[sess.UserID],
@@ -369,6 +389,11 @@ func (s *Server) ownedSession(r *http.Request, id string) (*session.Session, err
 	}
 	if !principal.canManageAllSessions() && sess.UserID != principal.User.ID {
 		return nil, session.ErrNotFound
+	}
+	if s.platform != nil {
+		if _, err := sess.PlatformMode(); err != nil {
+			return nil, session.ErrNotFound
+		}
 	}
 	return sess, nil
 }
@@ -428,6 +453,11 @@ func (s *Server) readableSession(r *http.Request, id string) (*session.Session, 
 	if err != nil {
 		return nil, err
 	}
+	if s.platform != nil {
+		if _, err := sess.PlatformMode(); err != nil {
+			return nil, session.ErrNotFound
+		}
+	}
 	if !principal.canReadAllSessions() && s.platform != nil && !s.covered(r.Context(), sess, principal.User.ID) {
 		return nil, session.ErrNotFound
 	}
@@ -438,6 +468,10 @@ func (s *Server) readableSession(r *http.Request, id string) (*session.Session, 
 }
 
 func (s *Server) covered(ctx context.Context, sess *session.Session, uid string) bool {
+	if sess.Mode == session.ModeGeneral {
+		_, err := sess.PlatformMode()
+		return err == nil && sess.UserID == uid
+	}
 	var c authz.Coverage
 	if json.Unmarshal(sess.Coverage, &c) != nil || c.ClusterID != sess.Cluster {
 		return false
@@ -479,16 +513,55 @@ func (s *Server) sessionToken(sessionID string) *session.TokenUsage {
 	return &usage
 }
 
+var errGeneralConversationUnavailable = errors.New("general conversation unavailable")
+
+type createSessionBody struct {
+	Mode      session.Mode `json:"mode"`
+	Namespace string       `json:"namespace"`
+	ClusterID string       `json:"clusterId"`
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+}
+
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ClusterID string `json:"clusterId"`
-		ID        string `json:"id"`
-		Name      string `json:"name"`
+	var body createSessionBody
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, 400, err)
+		return
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body)
-	sess, err := s.createOwnedSession(r, body.ID, body.ClusterID)
+	if body.Mode != "" && body.Mode != session.ModeGeneral && body.Mode != session.ModeCluster ||
+		body.Mode == session.ModeGeneral && (body.ClusterID != "" || body.Namespace != "") ||
+		body.Mode == session.ModeCluster && body.ClusterID == "" {
+		writeError(w, 400, fmt.Errorf("invalid session mode or target"))
+		return
+	}
+	caller, ok := principalFrom(r)
+	if !ok || caller.User == nil {
+		writeSessionAccessError(w, session.ErrForbidden)
+		return
+	}
+	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if len(idemKey) > 128 {
+		writeError(w, 400, fmt.Errorf("Idempotency-Key is too long"))
+		return
+	}
+	var sess *session.Session
+	var err error
+	switch {
+	case idemKey != "" && (body.Mode == session.ModeGeneral || s.platform != nil):
+		creator, ok := s.chat.(sessionIdempotentCreator)
+		if !ok {
+			err = errIdempotencyUnavailable
+			break
+		}
+		sess, err = s.createSessionIdempotent(r, creator, caller, body, idemKey)
+	case idemKey != "":
+		sess, err = s.createSessionFallbackIdempotent(r, body, caller, idemKey)
+	default:
+		sess, err = s.createSessionByMode(r, body, caller)
+	}
 	if err != nil {
-		writeSessionAccessError(w, err)
+		writeCreateSessionError(w, err)
 		return
 	}
 	// admin 经 chat.manage.all 续用他人会话同样要留痕。
@@ -504,6 +577,143 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		sess.Name = body.Name
 	}
 	writeJSON(w, http.StatusOK, sess)
+}
+
+func writeCreateSessionError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrIdempotencyConflict):
+		writeError(w, http.StatusConflict, fmt.Errorf("idempotency key reused with different target or mode"))
+	case errors.Is(err, store.ErrIdempotencyExpired):
+		writeError(w, http.StatusConflict, fmt.Errorf("idempotency key expired or invalidated"))
+	case errors.Is(err, store.ErrExists):
+		writeError(w, http.StatusConflict, fmt.Errorf("session id already exists"))
+	case errors.Is(err, errIdempotencyUnavailable), errors.Is(err, errGeneralConversationUnavailable):
+		writeError(w, http.StatusServiceUnavailable, err)
+	default:
+		writeSessionAccessError(w, err)
+	}
+}
+
+func (s *Server) createSessionByMode(r *http.Request, body createSessionBody, caller requestPrincipal) (*session.Session, error) {
+	if body.Mode == session.ModeGeneral {
+		if body.ID != "" {
+			sess, err := s.chat.GetSession(body.ID)
+			if err != nil && !errors.Is(err, session.ErrNotFound) {
+				return nil, err
+			}
+			if err == nil {
+				if sess.Mode != session.ModeGeneral || sess.UserID != caller.User.ID {
+					return nil, session.ErrNotFound
+				}
+				return s.readableSession(r, sess.ID)
+			}
+		}
+		creator, ok := s.chat.(interface {
+			NewGeneralSession(string, string, string) (*session.Session, error)
+		})
+		if !ok {
+			return nil, errGeneralConversationUnavailable
+		}
+		return creator.NewGeneralSession(body.ID, caller.User.ID, s.model)
+	}
+	if s.platform != nil && body.ClusterID == "" {
+		return nil, fmt.Errorf("session mode and target required")
+	}
+	sess, err := s.createOwnedSession(r, body.ID, body.ClusterID)
+	if err == nil && sess.Mode == session.ModeGeneral {
+		return nil, session.ErrForbidden
+	}
+	return sess, err
+}
+
+func (s *Server) createSessionIdempotent(r *http.Request, creator sessionIdempotentCreator, caller requestPrincipal, body createSessionBody, key string) (*session.Session, error) {
+	req := service.SessionCreateRequest{
+		ID: body.ID, UserID: caller.User.ID, Model: s.model,
+		Namespace: body.Namespace, IdempotencyKey: key,
+	}
+	mode := body.Mode
+	if mode == "" {
+		mode = session.ModeCluster
+	}
+	req.Mode = mode
+	if mode == session.ModeCluster {
+		req.Cluster = body.ClusterID
+	}
+	if lookup, ok := s.chat.(sessionIdempotentLookup); ok {
+		hit, err := lookup.LookupCreateSessionIdempotency(r.Context(), req)
+		if err != nil {
+			return nil, err
+		}
+		if hit != nil {
+			if hit.UserID != caller.User.ID {
+				return nil, session.ErrNotFound
+			}
+			return s.readableSession(r, hit.ID)
+		}
+	}
+	if mode == session.ModeCluster {
+		if s.platform == nil || s.platform.Grants == nil {
+			return nil, session.ErrForbidden
+		}
+		access, err := s.platform.Grants.EffectiveAccess(r.Context(), caller.User.ID, body.ClusterID)
+		if err != nil || len(access.Coverage().Targets) == 0 {
+			return nil, session.ErrForbidden
+		}
+		coverage, err := json.Marshal(access.Coverage())
+		if err != nil {
+			return nil, err
+		}
+		req.Coverage = coverage
+	}
+	sess, _, err := creator.CreateSessionIdempotent(r.Context(), req)
+	if err != nil {
+		return nil, err
+	}
+	if sess.UserID != caller.User.ID {
+		return nil, session.ErrNotFound
+	}
+	if _, err := s.readableSession(r, sess.ID); err != nil {
+		return nil, err
+	}
+	return sess, nil
+}
+
+func (s *Server) createSessionFallbackIdempotent(r *http.Request, body createSessionBody, caller requestPrincipal, key string) (*session.Session, error) {
+	scope := idempotencyScopeKey(caller.User.ID, store.IdempotencyOperationCreateSession, key)
+	fingerprint := fallbackIdempotencyFingerprint(caller.User.ID, store.IdempotencyOperationCreateSession,
+		createRequestFingerprint(body.Mode, body.ClusterID, body.Namespace))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry, ok := s.idempotency[scope]; ok {
+		now := time.Now()
+		if entry.invalidated || !now.Before(entry.expires) {
+			if !entry.invalidated {
+				entry.invalidated = true
+				s.idempotency[scope] = entry
+			}
+			return nil, store.ErrIdempotencyExpired
+		}
+		if entry.fingerprint != fingerprint {
+			return nil, store.ErrIdempotencyConflict
+		}
+		sess, err := s.chat.GetSession(entry.sessionID)
+		if err != nil || sess.UserID != caller.User.ID {
+			entry.invalidated = true
+			s.idempotency[scope] = entry
+			return nil, store.ErrIdempotencyExpired
+		}
+		return sess, nil
+	}
+	sess, err := s.createSessionByMode(r, body, caller)
+	if err != nil {
+		return nil, err
+	}
+	sess.PendingFirstTurn = true
+	s.idempotency[scope] = idempotencyEntry{
+		fingerprint: fingerprint, sessionID: sess.ID,
+		expires: time.Now().Add(idempotencyTTL),
+	}
+	return sess, nil
 }
 
 func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
@@ -840,6 +1050,11 @@ func (s *Server) canStream(r *http.Request, sess *session.Session) bool {
 		principal.User = user
 		principal.Role = role
 	}
+	if s.platform != nil {
+		if _, err := sess.PlatformMode(); err != nil {
+			return false
+		}
+	}
 	return s.platform == nil || principal.canReadAllSessions() || sess.UserID == principal.User.ID && s.covered(r.Context(), sess, principal.User.ID)
 }
 func (s *Server) handleChatModels(w http.ResponseWriter, r *http.Request) {
@@ -852,7 +1067,7 @@ func (s *Server) handleChatModels(w http.ResponseWriter, r *http.Request) {
 	}
 	models, err := catalog.ChatModels(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "暂时无法获取问诊模型"})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "暂时无法获取AI 助手模型"})
 		return
 	}
 	writeJSON(w, http.StatusOK, models)
@@ -861,8 +1076,10 @@ func (s *Server) handleChatModels(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		Query   string `json:"query"`
-		ModelID string `json:"modelId"`
+		Mode      session.Mode `json:"mode"`
+		ClusterID string       `json:"clusterId"`
+		Query     string       `json:"query"`
+		ModelID   string       `json:"modelId"`
 		// Skills 用户显式 @ 指定的 Skill 名称（P3.8.4），由 service 层强校验。
 		Skills []string `json:"skills"`
 	}
@@ -879,44 +1096,77 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("query must not be empty"))
 		return
 	}
+	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if len(idemKey) > 128 {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("Idempotency-Key is too long"))
+		return
+	}
 	sess, err := s.ownedSession(r, id)
 	if err != nil {
 		writeSessionAccessError(w, err)
 		return
 	}
-	caller, _ := principalFrom(r)
-	if caller.User == nil || sess.UserID != caller.User.ID {
+	if body.Mode != "" && body.Mode != sess.Mode || body.ClusterID != "" && body.ClusterID != sess.Cluster {
+		writeError(w, http.StatusConflict, fmt.Errorf("session mode or target is immutable"))
+		return
+	}
+	caller, ok := principalFrom(r)
+	if !ok || caller.User == nil || sess.UserID != caller.User.ID {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only the session owner can perform this action"})
 		return
 	}
-	// 请求幂等：同一操作者 + 会话 + 动作 + 内容指纹在 24h 内复用同一个 turn_id，
-	// 重复键不创建第二轮；键相同但内容变化返回 409。
-	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	fingerprint := ""
-	if idemKey != "" {
-		fingerprintBody, _ := json.Marshal(body)
-		sum := sha256.Sum256(append([]byte(caller.User.ID+"\x00"+id+"\x00send-message\x00"), fingerprintBody...))
-		fingerprint = fmt.Sprintf("%x", sum)
-		s.mu.Lock()
-		if entry, ok := s.idempotency[idemKey]; ok {
-			if time.Now().Before(entry.expires) {
-				s.mu.Unlock()
-				if entry.fingerprint != fingerprint || entry.sessionID != id {
-					writeError(w, http.StatusConflict, fmt.Errorf("idempotency key reused with different content"))
-					return
-				}
-				writeJSON(w, http.StatusAccepted, map[string]any{
-					"sessionId": id, "turnId": entry.turnID, "protocolVersion": sse.ProtocolVersion, "duplicate": true,
-				})
+	// Visibility changes after this in-memory copy are rechecked from the store
+	// before any accepted response and by the reservation transaction.
+	sess.PendingFirstTurn = false
+
+	turnID := "turn_" + rand.Text()
+	req := service.TurnReservationRequest{
+		SessionID: id, TurnID: turnID, UserID: caller.User.ID,
+		Query: body.Query, ModelID: body.ModelID, Skills: body.Skills,
+		IdempotencyKey: idemKey,
+	}
+	_, hasLookup := s.chat.(turnIdempotencyLookup)
+	_, hasReserve := s.chat.(turnReserver)
+	persistent := idemKey != "" && hasLookup && hasReserve
+	if idemKey != "" && hasLookup && !hasReserve {
+		writeError(w, http.StatusServiceUnavailable, errIdempotencyUnavailable)
+		return
+	}
+	if persistent {
+		lookup := s.chat.(turnIdempotencyLookup)
+		hit, err := lookup.LookupTurnIdempotency(r.Context(), req)
+		if err != nil {
+			writeSendIdempotencyError(w, err)
+			return
+		}
+		if hit != nil && hit.Duplicate {
+			if err := s.checkSendVisibility(r, id, caller.User.ID); err != nil {
+				writeSessionAccessError(w, err)
 				return
 			}
-			delete(s.idempotency, idemKey)
+			writeSendDuplicate(w, hit)
+			return
 		}
+	} else if idemKey != "" {
+		s.mu.Lock()
+		entry, err := s.fallbackSendDuplicateLocked(req)
 		s.mu.Unlock()
+		if err != nil {
+			writeSendIdempotencyError(w, err)
+			return
+		}
+		if entry != nil {
+			if err := s.checkSendVisibility(r, id, caller.User.ID); err != nil {
+				writeSessionAccessError(w, err)
+				return
+			}
+			writeSendFallbackDuplicate(w, id, entry)
+			return
+		}
 	}
-	turnID := "turn_" + rand.Text()
+
 	var bound *service.BoundRun
-	if s.platform != nil {
+	if s.platform != nil && sess.Mode != session.ModeGeneral {
 		var c authz.Coverage
 		if json.Unmarshal(sess.Coverage, &c) != nil || c.ClusterID != sess.Cluster {
 			writeError(w, 403, session.ErrForbidden)
@@ -940,62 +1190,21 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 			bound.Close()
 		}
 	}()
-	s.mu.Lock()
-	if _, running := s.pending[id]; running || s.branching[id] {
-		s.mu.Unlock()
-		writeError(w, http.StatusConflict, fmt.Errorf("a chat is already running for this session"))
-		return
-	}
-	respond := make(chan string, 1)
-	chatCtx, cancelChat := context.WithCancel(context.Background())
-	if bound != nil {
-		go bound.Watch(chatCtx, cancelChat)
-	}
-	s.pending[id] = respond
-	s.runs[id] = cancelChat
-	if idemKey != "" {
-		s.idempotency[idemKey] = idempotencyEntry{
-			fingerprint: fingerprint, sessionID: id, turnID: turnID,
-			expires: time.Now().Add(idempotencyTTL),
-		}
-	}
-	s.mu.Unlock()
 
-	// Chat 生命周期独立于 HTTP 请求：请求返回后 SSE 仍需持续推送。
-	principal, ok := principalFrom(r)
-	if !ok {
-		cancelChat()
-		s.mu.Lock()
-		delete(s.pending, id)
-		delete(s.runs, id)
-		s.mu.Unlock()
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
-		return
-	}
 	var accessScope *tools.AccessScope
-	if s.scope != nil {
-		resolved, err := s.scope(r.Context(), principal.User, principal.Role)
+	if s.scope != nil && sess.Mode != session.ModeGeneral {
+		resolved, err := s.scope(r.Context(), caller.User, caller.Role)
 		if err != nil {
-			cancelChat()
-			s.mu.Lock()
-			delete(s.pending, id)
-			delete(s.runs, id)
-			s.mu.Unlock()
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
 		if resolved == nil {
-			cancelChat()
-			s.mu.Lock()
-			delete(s.pending, id)
-			delete(s.runs, id)
-			s.mu.Unlock()
 			writeError(w, 403, session.ErrForbidden)
 			return
 		}
 		accessScope = resolved
 		accessScope.Refresh = func(ctx context.Context) (*tools.AccessScope, error) {
-			u, role, err := principal.recheck(ctx)
+			u, role, err := caller.recheck(ctx)
 			if err != nil || u == nil || role == nil {
 				return nil, session.ErrForbidden
 			}
@@ -1015,7 +1224,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 			if e != nil {
 				return nil, e
 			}
-			_, role, err := principal.recheck(ctx)
+			_, role, err := caller.recheck(ctx)
 			if err != nil || role == nil {
 				return nil, session.ErrForbidden
 			}
@@ -1030,7 +1239,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		check = bound.CheckRequest
 	}
 	var confirm service.Confirmation
-	if s.platform != nil {
+	if s.platform != nil && sess.Mode != session.ModeGeneral {
 		confirm = func(ctx context.Context, data sse.Interaction) (string, <-chan string, func(), error) {
 			if s.audit == nil {
 				return "", nil, nil, fmt.Errorf("audit unavailable")
@@ -1038,8 +1247,8 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 			operation := audit.OperationFrom(ctx)
 			key, ch, done := s.newConfirmation(id, data.InteractionID, operation)
 			raw, _ := json.Marshal(data)
-			payload, _ := json.Marshal(map[string]any{"planSHA256": fmt.Sprintf("%x", sha256.Sum256(raw)), "sessionVersion": principal.User.SessionVersion, "credentialVersion": bound.CredentialVersion, "expiresAt": time.Now().UTC().Add(5 * time.Minute), "target": data.Target})
-			event := store.AuditEvent{Action: "approval.request", EventType: store.AuditEventApproval, SessionID: id, TurnID: operation.TurnID, StepID: operation.StepID, UserID: principal.User.ID, ClusterID: sess.Cluster, ApprovalID: key, Payload: string(payload), Operation: data.Operation, Risk: data.Risk, Status: "pending"}
+			payload, _ := json.Marshal(map[string]any{"planSHA256": fmt.Sprintf("%x", sha256.Sum256(raw)), "sessionVersion": caller.User.SessionVersion, "credentialVersion": bound.CredentialVersion, "expiresAt": time.Now().UTC().Add(5 * time.Minute), "target": data.Target})
+			event := store.AuditEvent{Action: "approval.request", EventType: store.AuditEventApproval, SessionID: id, TurnID: operation.TurnID, StepID: operation.StepID, UserID: caller.User.ID, ClusterID: sess.Cluster, ApprovalID: key, Payload: string(payload), Operation: data.Operation, Risk: data.Risk, Status: "pending"}
 			if data.Target != nil {
 				event.ResourceKind, event.ResourceName = data.Target.Kind, data.Target.Name
 				if data.Target.Namespace != "" && event.ResourceName != "" {
@@ -1061,25 +1270,141 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	if bound != nil {
 		approvalContext = fmt.Sprintf("%x", sha256.Sum256([]byte(bound.CredentialVersion+":"+bearerToken(r))))
 	}
-	events, err := s.chat.Chat(chatCtx, service.ChatRequest{ApprovalContext: approvalContext, CoverageSnapshot: coverageSnapshot, Confirmation: confirm, Ask: s.askQuestion, KubeconfigPath: kubePath, RequestCheck: check, TargetCheck: targetCheck,
-		SessionID:       id,
-		TurnID:          turnID,
-		Query:           body.Query,
-		ModelID:         body.ModelID,
-		UserID:          principal.User.ID,
-		AllowAnySession: principal.canManageAllSessions(),
-		AccessScope:     accessScope,
-		Skills:          body.Skills,
+
+	var (
+		respond     chan string
+		cancelChat  context.CancelFunc
+		reservation *service.TurnReservation
+		fallbackKey string
+	)
+	s.mu.Lock()
+	if persistent {
+		lookup := s.chat.(turnIdempotencyLookup)
+		hit, lerr := lookup.LookupTurnIdempotency(r.Context(), req)
+		if lerr != nil {
+			s.mu.Unlock()
+			writeSendIdempotencyError(w, lerr)
+			return
+		}
+		if hit != nil && hit.Duplicate {
+			s.mu.Unlock()
+			if err := s.checkSendVisibility(r, id, caller.User.ID); err != nil {
+				writeSessionAccessError(w, err)
+				return
+			}
+			writeSendDuplicate(w, hit)
+			return
+		}
+	} else if idemKey != "" {
+		entry, lerr := s.fallbackSendDuplicateLocked(req)
+		if lerr != nil {
+			s.mu.Unlock()
+			writeSendIdempotencyError(w, lerr)
+			return
+		}
+		if entry != nil {
+			s.mu.Unlock()
+			if err := s.checkSendVisibility(r, id, caller.User.ID); err != nil {
+				writeSessionAccessError(w, err)
+				return
+			}
+			writeSendFallbackDuplicate(w, id, entry)
+			return
+		}
+	}
+	if _, running := s.pending[id]; running || s.branching[id] {
+		s.mu.Unlock()
+		writeError(w, http.StatusConflict, fmt.Errorf("a chat is already running for this session"))
+		return
+	}
+	if persistent {
+		reserver := s.chat.(turnReserver)
+		res, rerr := reserver.ReserveTurn(r.Context(), req)
+		if rerr != nil {
+			s.mu.Unlock()
+			writeSendIdempotencyError(w, rerr)
+			return
+		}
+		if res.Duplicate {
+			s.mu.Unlock()
+			if err := s.checkSendVisibility(r, id, caller.User.ID); err != nil {
+				writeSessionAccessError(w, err)
+				return
+			}
+			writeSendDuplicate(w, res)
+			return
+		}
+		reservation = res
+	}
+	respond = make(chan string, 1)
+	chatCtx, cancelChat := context.WithCancel(context.Background())
+	if bound != nil {
+		go bound.Watch(chatCtx, cancelChat)
+	}
+	s.pending[id] = respond
+	s.runs[id] = cancelChat
+	if idemKey != "" && !persistent {
+		fallbackKey = idempotencyScopeKey(caller.User.ID, store.IdempotencyOperationSendMessage, idemKey)
+		s.idempotency[fallbackKey] = idempotencyEntry{
+			fingerprint: fallbackIdempotencyFingerprint(caller.User.ID, store.IdempotencyOperationSendMessage, sendRequestFingerprint(req)),
+			sessionID:   id, turnID: turnID, status: session.TurnPending,
+			expires: time.Now().Add(idempotencyTTL),
+		}
+	}
+	s.mu.Unlock()
+
+	// Visibility can change while the reservation transaction runs; recheck
+	// before handing the accepted turn to the runner and returning 202.
+	if err := s.checkSendVisibility(r, id, caller.User.ID); err != nil {
+		cancelChat()
+		s.mu.Lock()
+		delete(s.pending, id)
+		delete(s.runs, id)
+		if fallbackKey != "" {
+			delete(s.idempotency, fallbackKey)
+		}
+		s.mu.Unlock()
+		if reservation != nil && !reservation.Duplicate {
+			if interrupter, ok := s.chat.(runInterrupter); ok {
+				abortCtx, cancelAbort := context.WithTimeout(context.Background(), 15*time.Second)
+				_ = interrupter.InterruptRun(abortCtx, id)
+				cancelAbort()
+			}
+		}
+		writeSessionAccessError(w, err)
+		return
+	}
+
+	events, err := s.chat.Chat(chatCtx, service.ChatRequest{
+		ApprovalContext: approvalContext, CoverageSnapshot: coverageSnapshot,
+		Confirmation: confirm, Ask: s.askQuestion, KubeconfigPath: kubePath,
+		RequestCheck: check, TargetCheck: targetCheck,
+		SessionID:         id,
+		TurnID:            turnID,
+		PreRegisteredTurn: reservation != nil && !reservation.Duplicate,
+		Query:             body.Query,
+		ModelID:           body.ModelID,
+		UserID:            caller.User.ID,
+		AllowAnySession:   caller.canManageAllSessions(),
+		AccessScope:       accessScope,
+		Skills:            body.Skills,
 	}, respond)
 	if err != nil {
 		cancelChat()
 		s.mu.Lock()
 		delete(s.pending, id)
 		delete(s.runs, id)
-		if idemKey != "" {
-			delete(s.idempotency, idemKey)
+		if fallbackKey != "" {
+			delete(s.idempotency, fallbackKey)
 		}
 		s.mu.Unlock()
+		if reservation != nil && !reservation.Duplicate {
+			if interrupter, ok := s.chat.(runInterrupter); ok {
+				abortCtx, cancelAbort := context.WithTimeout(context.Background(), 15*time.Second)
+				_ = interrupter.InterruptRun(abortCtx, id)
+				cancelAbort()
+			}
+		}
 		if errors.Is(err, service.ErrChatModelUnavailable) {
 			writeError(w, http.StatusConflict, err)
 			return
@@ -1118,8 +1443,12 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 			b.broadcast(raw)
 		}
 	}()
+	status := session.TurnPending
+	if reservation != nil {
+		status = reservation.Status
+	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
-		"sessionId": id, "turnId": turnID, "protocolVersion": sse.ProtocolVersion,
+		"sessionId": id, "turnId": turnID, "status": status, "protocolVersion": sse.ProtocolVersion,
 	})
 }
 
@@ -1167,6 +1496,10 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
 	sess, err := s.ownedSession(r, id)
 	if err != nil {
 		writeSessionAccessError(w, err)
+		return
+	}
+	if sess.Mode == session.ModeGeneral {
+		writeSessionAccessError(w, session.ErrForbidden)
 		return
 	}
 	caller, _ := principalFrom(r)

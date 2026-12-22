@@ -57,7 +57,7 @@ func (s *Server) handleCancelScan(w http.ResponseWriter, r *http.Request) {
 	}
 	if job.Status != StatusPending && job.Status != StatusRunning {
 		s.mu.Unlock()
-		writeError(w, r, http.StatusConflict, codeConflict, "该次体检已经结束，无需停止")
+		writeError(w, r, http.StatusConflict, codeConflict, "该次巡检已经结束，无需停止")
 		return
 	}
 	if s.platform != nil && job.Owner != u.ID {

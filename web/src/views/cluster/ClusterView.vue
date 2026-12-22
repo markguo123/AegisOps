@@ -8,7 +8,7 @@
  *  - "连接成功"不等于"具备全部业务权限"；成功、失败、未检查、已过期分开标注。
  *  - 所有管理动作（连测/更新凭据/删除/接入）只对有 cluster.manage 的角色出现，
  *    后端每个请求仍逐次核权。
- *  - 问诊/体检/报告入口携带明确 ClusterID 跳到对应页面，由目标页面创建新会话
+ *  - AI 助手/巡检/报告入口携带明确 ClusterID 跳到对应页面，由目标页面创建新会话
  *    或预选目标；不会改写已有会话的绑定。
  */
 import { computed, onMounted, ref, watch } from 'vue'
@@ -33,6 +33,7 @@ import type {
   ClusterWorkspaceItem,
 } from '@/api/types'
 import ClusterDelegationPanel from './ClusterDelegationPanel.vue'
+import AccessCatalogPanel from './AccessCatalogPanel.vue'
 import { useAuthStore } from '@/stores/auth'
 import { hasPermission, PERM, permissionsOf } from '@/utils/permission'
 
@@ -198,7 +199,7 @@ async function handleDelete(item: ClusterWorkspaceItem): Promise<void> {
 
 function goChat(item: ClusterWorkspaceItem): void {
   if (!item.canChat) {
-    ElMessage.warning('当前账号对该集群没有可用授权，无法发起问诊')
+    ElMessage.warning('当前账号对该集群没有可用授权，无法发起集群对话')
     return
   }
   void router.push({ name: 'chat', query: { cluster: item.cluster.id, new: '1' } })
@@ -206,7 +207,7 @@ function goChat(item: ClusterWorkspaceItem): void {
 
 function goScan(item: ClusterWorkspaceItem): void {
   if (!item.canScan) {
-    ElMessage.warning('当前账号没有发起体检的权限（scan.execute）')
+    ElMessage.warning('当前账号没有发起巡检的权限（scan.execute）')
     return
   }
   void router.push({ name: 'report', query: { cluster: item.cluster.id, scan: '1' } })
@@ -513,7 +514,9 @@ onMounted(loadWorkspace)
 
       <div v-if="loading" class="muted center-hint">加载中…</div>
       <div v-else-if="items.length === 0" class="muted center-hint">
-        当前没有可用集群。管理员可点右上角「接入集群」；普通用户请联系管理员授予目标范围。
+        当前没有可用集群。管理员可点右上角「接入集群」；普通用户可申请所需权限。
+        <el-button text @click="router.push('/app/permissions?apply=1')">申请权限</el-button>
+        <RouterLink to="/app/chat">返回 AI 助手</RouterLink>
       </div>
       <div v-else-if="filteredItems.length === 0" class="muted center-hint">
         没有匹配的集群，试试清空搜索或状态筛选。
@@ -540,8 +543,8 @@ onMounted(loadWorkspace)
             </div>
           </div>
           <div class="row actions">
-            <el-button size="small" text :disabled="!item.canChat" @click="goChat(item)">问诊</el-button>
-            <el-button size="small" text :disabled="!item.canScan" @click="goScan(item)">体检</el-button>
+            <el-button size="small" text :disabled="!item.canChat" @click="goChat(item)">集群对话</el-button>
+            <el-button size="small" text :disabled="!item.canScan" @click="goScan(item)">巡检</el-button>
             <el-button size="small" text :disabled="!item.canViewReports" @click="goReports(item)">报告</el-button>
             <el-button size="small" text :icon="View" @click="openDetail(item)">详情</el-button>
             <el-button
@@ -612,11 +615,12 @@ onMounted(loadWorkspace)
           连测仅确认 API Server 可达，凭据有效性及业务权限未完全验证；实际权限由目标集群 RBAC 与平台授权共同决定。
         </p>
         <div class="row drawer-actions">
-          <el-button :disabled="!detailItem.canChat" @click="goChat(detailItem)">新建问诊会话</el-button>
-          <el-button :disabled="!detailItem.canScan" @click="goScan(detailItem)">发起体检</el-button>
+          <el-button :disabled="!detailItem.canChat" @click="goChat(detailItem)">新建会话</el-button>
+          <el-button :disabled="!detailItem.canScan" @click="goScan(detailItem)">发起巡检</el-button>
           <ClusterDelegationPanel v-if="detailItem.canDelegate" :key="detailItem.cluster.id" :cluster-id="detailItem.cluster.id" :cluster-name="detailItem.cluster.name" />
           <el-button :disabled="!detailItem.canViewReports" @click="goReports(detailItem)">查看报告</el-button>
         </div>
+        <AccessCatalogPanel v-if="canManage" :key="detailItem.cluster.id" :cluster-id="detailItem.cluster.id" />
         <div v-if="canManage" class="row drawer-actions manage">
           <el-button :icon="Refresh" :loading="checkingId === detailItem.cluster.id" @click="handleCheck(detailItem)">
             立即连测

@@ -38,7 +38,7 @@ type reportService interface {
 	Presign(ctx context.Context, id string, scope service.ReportScope, ttl time.Duration) (service.ReportView, string, error)
 	Delete(ctx context.Context, id string, scope service.ReportScope) (service.ReportView, error)
 	Cleanup(ctx context.Context, ids []string, scope service.ReportScope) ([]service.ReportView, []service.CleanupSkip, error)
-	// OpenStructuredReport 读出统一体检报告本体（P9 报告详情页）。它可能顺 scan_id 去开
+	// OpenStructuredReport 读出统一巡检报告本体（P9 报告详情页）。它可能顺 scan_id 去开
 	// 同一轮的 JSON 行，所以不能由 HTTP 层自己拼——只有 service 知道一次扫描的两行产物怎么配。
 	OpenStructuredReport(ctx context.Context, id string, scope service.ReportScope) (service.StructuredReport, error)
 	// Overview 给出可见报告的分类计数（P9.13 列表总览）。
@@ -68,7 +68,7 @@ func (s *Server) handleListReports(w http.ResponseWriter, r *http.Request) {
 	if kind := r.URL.Query().Get("kind"); kind != "" {
 		scope.Kind = kind
 	}
-	// scanId 是「刚发起的体检出报告了没有」的找回路径（P8.13）：任务注册表在内存里，
+	// scanId 是「刚发起的巡检出报告了没有」的找回路径（P8.13）：任务注册表在内存里，
 	// 刷新页面就没了，靠 reports.scan_id 反查是唯一不引入新端点的做法。它是过滤条件，
 	// 不是授权条件——猜中别人的 scanId 也只能看到自己名下的报告。
 	if scanID := r.URL.Query().Get("scanId"); scanID != "" {
@@ -345,7 +345,7 @@ func writeReportError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 // recordReportDownload 只在跨 owner 读取时留审计（含读系统报告）：用户下自己的报告
-// 是日常动作，把它全量写进审计表只会把真正需要追责的那条——管理员翻别人的体检结论——
+// 是日常动作，把它全量写进审计表只会把真正需要追责的那条——管理员翻别人的巡检结论——
 // 淹没在噪声里（方案 15 §12.4）。
 func (s *Server) recordReportDownload(r *http.Request, user *store.User, view service.ReportView) bool {
 	if user != nil && view.CreatedBy == user.ID {
@@ -375,7 +375,7 @@ func (s *Server) recordReportDownload(r *http.Request, user *store.User, view se
 	return true
 }
 
-// reportFilename 生成人可读的下载文件名（方案 17 §7.2）：体检-业务-命名空间arc-20261103-1712.md。
+// reportFilename 生成人可读的下载文件名（方案 17 §7.2）：巡检-业务-命名空间arc-20261103-1712.md。
 //
 // 文件名要回答「这份报告是扫什么、什么时候扫的」，否则下载下来的一堆 .md 只能靠修改时间认。
 func reportFilename(view service.ReportView, ref objectstore.Ref) string {
@@ -392,8 +392,8 @@ func reportFilenameExt(view service.ReportView, ext string) string {
 		// 任何记录的名字，比它的名字不好看更糟。
 		return sanitizeFilename("report-" + view.ID + "-" + view.Kind + ext)
 	}
-	// 本地时区而不是 UTC：文件名是给人核对「上午那次体检」用的。
-	return sanitizeFilename("体检-" + label + "-" + view.CreatedAt.Local().Format("20060102-1504") + ext)
+	// 本地时区而不是 UTC：文件名是给人核对「上午那次巡检」用的。
+	return sanitizeFilename("巡检-" + label + "-" + view.CreatedAt.Local().Format("20060102-1504") + ext)
 }
 
 // reportScopeLabel 把 scope 两列翻成文件名片段；kind 为空（存量行/CLI 产物）时返回空串。
@@ -527,7 +527,7 @@ func (s *Server) handleCleanupReports(w http.ResponseWriter, r *http.Request) {
 // recordReportDelete 为**每一条**删除落一条 report.delete 审计（方案 15 §13.1）。
 //
 // 与 report.download 只记跨 owner 相反：删除低频且不可逆，全量留痕才配得上「谁能说这份
-// 体检结论不存在了」。跨 owner（管理员删别人的报告）在 ResultSummary 里显式标出来。
+// 巡检结论不存在了」。跨 owner（管理员删别人的报告）在 ResultSummary 里显式标出来。
 func (s *Server) recordReportDelete(r *http.Request, user *store.User, view service.ReportView) {
 	if s.auditlog == nil || user == nil {
 		return

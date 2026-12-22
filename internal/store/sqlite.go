@@ -263,7 +263,7 @@ type sessionStore struct{ s *dbStore }
 // 条数与标题来自写入时固化的镜像列，语义见 session.Session.DisplayTitle。
 //
 // session_index_test.go 会逐列断言这里没有 data，改语句时别把正文列加回来。
-const sessionListColumns = `id, user_id, name, cluster_id, namespace, model, state, created_at, last_modified, pinned, message_count, title`
+const sessionListColumns = `id, user_id, name, cluster_id, namespace, model, state, created_at, last_modified, pinned, message_count, title, mode, pending_first_turn`
 
 // sessionWrite 是一次会话写入的落库载荷。索引列（name/message_count/title）与 data 一律
 // 取自同一份脱敏副本，避免可检索列绕过脱敏留下明文；副本只读，不改调用方内存中的会话。
@@ -312,10 +312,10 @@ func insertSession(ctx context.Context, db interface {
 		return err
 	}
 	_, err = db.ExecContext(ctx, `
-		INSERT INTO sessions (id, user_id, name, cluster_id, namespace, model, state, data, created_at, last_modified, pinned, message_count, title, data_size)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO sessions (id, user_id, name, cluster_id, namespace, model, state, data, created_at, last_modified, pinned, message_count, title, data_size, mode, pending_first_turn)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sess.ID, sess.UserID, w.row.Name, w.row.Cluster, w.row.Namespace, w.row.Model, w.row.State,
-		w.data, sess.CreatedAt, sess.LastModified, boolInt(w.row.Pinned), w.row.MessageCount, w.row.Title, w.size)
+		w.data, sess.CreatedAt, sess.LastModified, boolInt(w.row.Pinned), w.row.MessageCount, w.row.Title, w.size, w.row.Mode, boolInt(w.row.PendingFirstTurn))
 	return mapErr(err, "create session")
 }
 
@@ -360,10 +360,10 @@ func updateSession(ctx context.Context, ex execer, sess *session.Session, limit 
 		return rep, err
 	}
 	res, err := ex.ExecContext(ctx, `
-		UPDATE sessions SET user_id=?, name=?, cluster_id=?, namespace=?, model=?, state=?, data=?, last_modified=?, pinned=?, message_count=?, title=?, data_size=?
+		UPDATE sessions SET user_id=?, name=?, cluster_id=?, namespace=?, model=?, state=?, data=?, last_modified=?, pinned=?, message_count=?, title=?, data_size=?, mode=?, pending_first_turn=?
 		WHERE id=?`,
 		sess.UserID, w.row.Name, w.row.Cluster, w.row.Namespace, w.row.Model, w.row.State,
-		w.data, sess.LastModified, boolInt(w.row.Pinned), w.row.MessageCount, w.row.Title, w.size, sess.ID)
+		w.data, sess.LastModified, boolInt(w.row.Pinned), w.row.MessageCount, w.row.Title, w.size, w.row.Mode, boolInt(w.row.PendingFirstTurn), sess.ID)
 	if err != nil {
 		return rep, fmt.Errorf("update session: %w", err)
 	}
@@ -392,14 +392,16 @@ func (st *sessionStore) List(ctx context.Context) ([]*session.Session, error) {
 			sess         session.Session
 			pinned       int
 			messageCount int
+			pending      int
 		)
 		if err := rows.Scan(&sess.ID, &sess.UserID, &sess.Name, &sess.Cluster, &sess.Namespace,
 			&sess.Model, &sess.State, &sess.CreatedAt, &sess.LastModified,
-			&pinned, &messageCount, &sess.Title); err != nil {
+			&pinned, &messageCount, &sess.Title, &sess.Mode, &pending); err != nil {
 			return nil, fmt.Errorf("scan session: %w", err)
 		}
 		sess.Pinned = pinned != 0
 		sess.MessageCount = messageCount
+		sess.PendingFirstTurn = pending != 0
 		out = append(out, &sess)
 	}
 	return out, rows.Err()
@@ -419,20 +421,12 @@ func (st *sessionStore) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("delete session: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, query := range []string{
-		`DELETE FROM steps WHERE session_id = ?`,
-		`DELETE FROM turns WHERE session_id = ?`,
-	} {
-		if _, err := tx.ExecContext(ctx, query, id); err != nil {
-			return fmt.Errorf("delete session: %w", err)
-		}
-	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, id)
+	deleted, err := deleteSessionRowsTx(ctx, tx, id, time.Now().UTC())
 	if err != nil {
-		return fmt.Errorf("delete session: %w", err)
-	}
-	if err := ensureAffected(res, "delete session"); err != nil {
 		return err
+	}
+	if !deleted {
+		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("delete session: %w", err)
@@ -942,6 +936,12 @@ var authzGrantInsertColumns = []string{
 }
 
 func (st *authzGrantStore) Create(ctx context.Context, g *AuthzGrant) error {
+	return createAuthzGrant(ctx, st.s.db, g)
+}
+
+func createAuthzGrant(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, g *AuthzGrant) error {
 	if g.TargetType == "" {
 		g.TargetType = GrantTargetCluster
 	}
@@ -952,7 +952,7 @@ func (st *authzGrantStore) Create(ctx context.Context, g *AuthzGrant) error {
 	if g.UpdatedAt.IsZero() {
 		g.UpdatedAt = now
 	}
-	_, err := st.s.db.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO authz_grants
 			(`+strings.Join(authzGrantInsertColumns, ", ")+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1247,6 +1247,9 @@ func (st *clusterStore) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("delete cluster: %w", err)
 	}
 	if err = ensureAffected(res, "delete cluster"); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM access_catalog WHERE cluster_id=?`, id); err != nil {
 		return err
 	}
 	return tx.Commit()

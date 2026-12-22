@@ -156,6 +156,9 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 				}).
 				WithPlatformAccess(platformAccess).
 				WithClusters(clusterSvc).
+				WithAccessCatalog(service.NewAccessCatalog(st)).
+				WithAccessRequests(service.NewAccessRequests(st)).
+				WithSelfServiceEnabled(cfg.Platform.SelfServiceEnabled).
 				WithSkills(skillPlat).
 				WithAuthz(authzSvc).
 				WithDiagnosticMemories(diagnosticMemories).

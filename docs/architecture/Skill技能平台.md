@@ -2,7 +2,7 @@
 
 适用 V4 main@45248fb。本页覆盖此前只在参考页出现路由名、却没有设计说明的一整个子系统 `internal/skills`。Skill 是**声明式的资源创建方法论与 Agent 可引用的操作知识**，它本身不执行任何动作——所有写入仍经 `create_resource` 落到 [internal/executor](../../internal/executor)。这一点由架构测试守护（Skill 模型不含执行动作字段）。
 
-> 待实施变更：内置 procedural SKILL.md、按 description 匹配、目录一行摘要与 `fetch_skill` 惰性取回见 [V4 Agent 通用能力优化方案](../project/V4Agent通用能力优化方案.md) §3.5。
+> 现行 Agent 按需取回流程见 [prompt.go](../../internal/agent/prompt.go)。通用对话的产品知识子集见 [V4.1.0 主方案](V4.1.0云原生AI助手与自助权限申请体系.md) 第 3.2 节。
 
 ## 1. 两维正交的模型
 
@@ -29,12 +29,12 @@ flowchart TB
     ST -->|"create_resource dry-run 评估清单路径"| EV["evaluator 产出 findings + 风险"]
     EV --> RISK["approval.CreateRiskFor：Escalations 只升不降"]
     RISK --> APR["进入审批与执行链路"]
-    PR -->|"按意图检索，最多注入 2 篇"| CTX["聊天 system prompt 上下文"]
-    PR -->|"list_skills / get_skill 工具"| AG["Agent 按需读取"]
+    PR -->|"每项仅注入名称与描述"| CTX["聊天 system prompt 上下文"]
+    PR -->|"list_skills / fetch_skill 工具"| AG["Agent 按需读取"]
 ```
 
 - **structured**：[evaluator.go](../../internal/skills/evaluator.go) 用点分路径（如 `spec.template.spec.containers[].image`）遍历清单字段，命中规则产出 Skill finding 与风险；`create_resource` 的 dry-run 把这些作为提案风险与提示，交给[审批风险计算](../../internal/approval/create_risk.go)。
-- **procedural**：[registry.go](../../internal/skills/registry.go) 在每轮问诊前按关键词做意图检索，最多同时注入 `intentMaxHits = 2` 篇正文进系统提示词（防止长文撑爆上下文）；用户显式 `@技能名` 不受此限。运行时也可经 [tools/skills.go](../../internal/tools/skills.go) 的 `list_skills`/`get_skill` 主动读取。
+- **procedural** 目录按名称和描述提供摘要。匹配时由 [tools/skills.go](../../internal/tools/skills.go) 的 fetch_skill 取回所需正文。正文只作为参考，不能执行或增加权限。
 
 ## 3. 内置与导入
 
@@ -53,7 +53,7 @@ flowchart TB
 | 变更 | 先看 |
 |---|---|
 | 新增内置规则域 | [skills/](../../internal/skills) YAML + schema 校验；确认 `create_resource` dry-run 能消费 |
-| 调整注入策略 | [registry.go](../../internal/skills/registry.go) 的 `intentMaxHits` 与关键词检索 |
+| 调整注入策略 | [prompt.go](../../internal/agent/prompt.go) 与 [tools/skills.go](../../internal/tools/skills.go) |
 | 导入格式扩展 | [import.go](../../internal/skills/import.go) 的大小/条目上限与资产白名单 |
 
 相关：[Agent 工具契约](Agent工具契约.md)、[资源创建、变更与修复验证](资源创建变更与修复验证.md)、[信任边界与执行链路](信任边界与执行链路.md)。

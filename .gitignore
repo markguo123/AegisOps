@@ -9,7 +9,7 @@ coverage.out
 .DS_Store
 aegisops-test.yaml
 aegisops-v4.yaml
-local-test/
+# Acceptance assets are allowlisted by local-test/.gitignore
 .planning
 
 # 旧品牌本地测试配置与产物：仅本地存在，避免误提交
@@ -35,3 +35,6 @@ dist-install/
 
 # IDE / agent 工具缓存，不入库
 .qoder/
+# Local acceptance legacy artifacts
+.acceptance-*.log
+.gocache-tmp/

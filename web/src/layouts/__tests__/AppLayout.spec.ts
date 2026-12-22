@@ -38,7 +38,7 @@ describe('AppLayout 权限菜单', () => {
   it.each(['user', 'operator'] as const)('%s 不展示配置中心和用户权限', async (role) => {
     const wrapper = await mountLayout(role)
     const menu = wrapper.find('.app-menu').text()
-    expect(menu).toContain('问诊')
+    expect(menu).toContain('AI 助手')
     expect(menu).not.toContain('配置中心')
     expect(menu).not.toContain('用户与权限')
   })
@@ -48,6 +48,15 @@ describe('AppLayout 权限菜单', () => {
     const menu = wrapper.find('.app-menu').text()
     expect(menu).toContain('配置中心')
     expect(menu).toContain('用户与权限')
+  })
+
+  it('工作区导航使用统一术语，不残留旧医疗语义', async () => {
+    const wrapper = await mountLayout('user')
+    const menu = wrapper.find('.app-menu').text()
+    expect(menu).toContain('AI 助手')
+    expect(menu).toContain('智能巡检')
+    expect(menu).not.toContain('问诊')
+    expect(menu).not.toContain('体检')
   })
 
   it('治理菜单只有审计中心：审批不再有独立入口', async () => {

@@ -18,6 +18,21 @@ func NewManager(store Store) *Manager {
 	return &Manager{store: store}
 }
 
+func (m *Manager) NewGeneralSession(id, userID, model string) (*Session, error) {
+	if userID == "" {
+		return nil, ErrForbidden
+	}
+	if id == "" {
+		id = NewID()
+	}
+	now := time.Now()
+	s := &Session{ID: id, UserID: userID, Mode: ModeGeneral, Model: model, State: "idle", CreatedAt: now, LastModified: now}
+	if err := m.store.Create(s); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
 // NewSession 创建会话；id 为空时自动生成。
 func (m *Manager) NewSession(id, cluster, namespace, model string) (*Session, error) {
 	return m.NewSessionForUser(id, "", cluster, namespace, model)
@@ -29,7 +44,7 @@ func (m *Manager) NewSessionForUser(id, userID, cluster, namespace, model string
 }
 func (m *Manager) NewBoundSession(id, userID, cluster, namespace, model string, coverage []byte) (*Session, error) {
 	if id == "" {
-		id = generateID()
+		id = NewID()
 	}
 	now := time.Now()
 	s := &Session{
@@ -42,6 +57,11 @@ func (m *Manager) NewBoundSession(id, userID, cluster, namespace, model string, 
 		State:        "idle",
 		CreatedAt:    now,
 		LastModified: now,
+	}
+	// Only an explicitly bound platform session gets a platform mode here.
+	// Unbound legacy/CLI creation must never imply general mode.
+	if userID != "" && cluster != "" && len(coverage) > 0 {
+		s.Mode = ModeCluster
 	}
 	if err := m.store.Create(s); err != nil {
 		return nil, err
@@ -110,8 +130,8 @@ func (m *Manager) Delete(id string) error {
 	return m.store.Delete(id)
 }
 
-// generateID 生成形如 20260823-XXXX 的可读会话 ID。
-func generateID() string {
+// NewID 生成形如 20260823-XXXX 的可读会话 ID。
+func NewID() string {
 	b := make([]byte, 2)
 	if _, err := rand.Read(b); err != nil {
 		return fmt.Sprintf("%s-%04d", time.Now().Format("20060102"), time.Now().Nanosecond()%10000)

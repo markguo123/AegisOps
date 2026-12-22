@@ -154,3 +154,22 @@ it('shows the persisted partial result status when details are unavailable', () 
   })
   expect(wrapper.find('.toolcard-partial').exists()).toBe(true)
 })
+
+
+describe('工具声明形态与实际结果兼容', () => {
+  it('流式空表完成后仍能继续更新有效表格', async () => {
+    const wrapper = mount(ToolCallCard, { props: { tool: tool({ status: 'running', displayType: 'table', result: null }) } })
+    await wrapper.setProps({ tool: tool({ displayType: 'table', result: { items: [] } }) })
+    expect(wrapper.find('table').exists()).toBe(false)
+    await wrapper.setProps({ tool: tool({ displayType: 'table', result: { items: [{ name: 'web' }] } }) })
+    expect(wrapper.find('table').exists()).toBe(true)
+    expect(wrapper.text()).toContain('web')
+    wrapper.unmount()
+  })
+
+  it.each(['table', 'events'])('声明 %s 但返回对象时保留可展示结果', (displayType) => {
+    const wrapper = mount(ToolCallCard, { props: { tool: tool({ displayType, result: { name: 'web', phase: 'Running' } }) } })
+    expect(wrapper.text()).toContain('web')
+    wrapper.unmount()
+  })
+})

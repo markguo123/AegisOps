@@ -450,7 +450,7 @@ export interface ReportView {
   /** 报告归属人 ID；跨 owner 读取由后端落审计，前端不做安全判定。 */
   createdBy: string
   /**
-   * 体检维度（P8.13）：cluster | namespace | pod。空串 = 这条记录早于范围留痕，
+   * 巡检维度（P8.13）：cluster | namespace | pod。空串 = 这条记录早于范围留痕，
    * 页面显示「未记录」，不参与任何安全判定。
    */
   scopeKind?: string
@@ -475,9 +475,9 @@ export interface ReportView {
  */
 export interface ReportOverview {
   total: number
-  /** 集群体检（全集群范围）。 */
+  /** 集群巡检（全集群范围）。 */
   cluster: number
-  /** 业务体检（命名空间 / 单 Pod 范围）。 */
+  /** 业务巡检（命名空间 / 单 Pod 范围）。 */
   business: number
   /** 范围未记录：早期存量报告与命令行产物。 */
   other: number
@@ -487,7 +487,7 @@ export interface ReportOverview {
   available: number
 }
 
-/** 页面体检任务（后端 server.ScanJob，P8.13）。POST 回 202 时即为 pending。 */
+/** 页面巡检任务（后端 server.ScanJob，P8.13）。POST 回 202 时即为 pending。 */
 export interface ScanJob {
   id: string
   /** cancelled = 发起人主动停止（P9.11），也是一种终态，轮询到此即停。 */
@@ -501,7 +501,7 @@ export interface ScanJob {
   scopeKind?: string
   scopeValue?: string
   /**
-   * 阶段账（P9）：扫描中由后端进度回调实时刷新，页面用它画体检进度步骤条。
+   * 阶段账（P9）：扫描中由后端进度回调实时刷新，页面用它画巡检进度步骤条。
    * 排队中的任务还没有阶段，前端要能接受空。
    */
   stages?: StageRecord[]
@@ -509,7 +509,7 @@ export interface ScanJob {
 }
 
 /**
- * 体检结果里页面会用到的一小块（后端 model.ScanResult 的裁剪视图）。
+ * 巡检结果里页面会用到的一小块（后端 model.ScanResult 的裁剪视图）。
  * 完整结果在对象存储的 latest.json 里，这里只够画完成态的一行摘要。
  */
 export interface ScanJobResult {
@@ -558,7 +558,7 @@ export interface ReportDownloadTicket {
 }
 
 /* ---------------------------------------------------------------------------
- * 四期 P9：统一体检报告（方案 18）。
+ * 四期 P9：统一巡检报告（方案 18）。
  *
  * 这一组类型是后端 internal/model 的镜像，不是前端自己设计的一套模型：字段名逐字对应
  * JSON tag，新增区块一律可选（后端 omitempty），这样 v1 老报告解出来是 undefined 而不是
@@ -714,7 +714,7 @@ export interface Conclusion {
   dataCaveats?: string[]
 }
 
-/** 体检阶段账的一格。没有百分比是设计决定：采了多久就是多久。 */
+/** 巡检阶段账的一格。没有百分比是设计决定：采了多久就是多久。 */
 export interface StageRecord {
   name: string
   title: string
@@ -785,7 +785,7 @@ export interface LLMSummary {
   degradations?: LLMDegradation[]
 }
 
-/** 一类资源的体检小结。 */
+/** 一类资源的巡检小结。 */
 export interface DomainHealth {
   domain: string
   total: number
@@ -842,7 +842,7 @@ export interface HealthScore {
   capReason?: string
 }
 
-/** 与上一轮体检的对比。recovered 是好消息，也要显示。 */
+/** 与上一轮巡检的对比。recovered 是好消息，也要显示。 */
 export interface HistoryDiff {
   previousScanAt?: string
   added: FindingRef[]
@@ -850,7 +850,7 @@ export interface HistoryDiff {
   recovered: FindingRef[]
 }
 
-/** 统一体检报告本体（后端 model.InspectionReport，即 ScanResult 的别名）。 */
+/** 统一巡检报告本体（后端 model.InspectionReport，即 ScanResult 的别名）。 */
 export interface InspectionReport {
   meta: {
     toolVersion?: string

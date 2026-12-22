@@ -1,0 +1,18 @@
+platform:
+  server:
+    addr: "127.0.0.1:8080"
+    static_enabled: true
+    allow_loopback_http: true
+  store:
+    driver: mysql
+    dsn: ""
+  blobs:
+    driver: db
+  auth:
+    admin_username: admin
+    session_store: memory
+agent:
+  session_dir: "./local-test/.local/sessions"
+  audit_dir: "./local-test/.local/audit"
+report:
+  directory: "./local-test/.local/reports"

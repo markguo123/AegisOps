@@ -23,7 +23,8 @@ func (s *chatService) BranchSession(ctx context.Context, source *session.Session
 	}
 	if existing, err := s.store.Sessions().Get(ctx, branchID); err == nil {
 		if existing.UserID == source.UserID && existing.Branch != nil &&
-			existing.Branch.SessionID == source.ID && existing.Branch.TurnID == turnID {
+			existing.Branch.SessionID == source.ID && existing.Branch.TurnID == turnID &&
+			existing.Mode == source.Mode && existing.Cluster == source.Cluster && existing.Namespace == source.Namespace {
 			return recheck()
 		}
 		return store.ErrExists
@@ -49,7 +50,8 @@ func (s *chatService) BranchSession(ctx context.Context, source *session.Session
 		return ErrBranchCutUnavailable
 	}
 	branch := &session.Session{
-		ID: branchID, UserID: source.UserID, Name: "问诊分支",
+		Mode: source.Mode,
+		ID:   branchID, UserID: source.UserID, Name: "会话分支",
 		Cluster: source.Cluster, Namespace: source.Namespace, Coverage: append([]byte(nil), source.Coverage...),
 		State: "idle", CreatedAt: time.Now().UTC(),
 		Branch: &session.BranchOrigin{SessionID: source.ID, TurnID: turnID},

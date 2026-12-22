@@ -41,20 +41,20 @@ func (MarkdownRenderer) Format() string { return "markdown" }
 func (MarkdownRenderer) Render(r *model.ScanResult) ([]byte, error) {
 	r = redactResult(r) // 渲染边界字段级脱敏（ADR-006）
 	var b strings.Builder
-	// 标题与范围：全集群是"集群体检"，指定 namespace/Pod 是"业务体检"——报告标题、报告
+	// 标题与范围：全集群是"集群巡检"，指定 namespace/Pod 是"业务巡检"——报告标题、报告
 	// 列表、筛选器三处用同一套类别词，用户在页面上看到的分类名和下载下来的文件名对得上。
-	title := "Kubernetes 集群体检报告"
+	title := "Kubernetes 集群巡检报告"
 	scope := "cluster"
 	switch {
 	case r.Meta.Pod != "":
-		title = fmt.Sprintf("Kubernetes 业务体检报告：Pod %s/%s", r.Meta.Namespace, r.Meta.Pod)
+		title = fmt.Sprintf("Kubernetes 业务巡检报告：Pod %s/%s", r.Meta.Namespace, r.Meta.Pod)
 		scope = "pod " + r.Meta.Namespace + "/" + r.Meta.Pod
 	case r.Meta.Namespace != "":
-		title = fmt.Sprintf("Kubernetes 业务体检报告：命名空间 %s", r.Meta.Namespace)
+		title = fmt.Sprintf("Kubernetes 业务巡检报告：命名空间 %s", r.Meta.Namespace)
 		scope = "namespace " + r.Meta.Namespace
 	}
 	fmt.Fprintf(&b, "# %s\n\n", title)
-	fmt.Fprintf(&b, "## 1. 体检概览\n\n")
+	fmt.Fprintf(&b, "## 1. 巡检概览\n\n")
 	fmt.Fprintf(&b, "- Scan Scope: %s\n", scope)
 	fmt.Fprintf(&b, "- Cluster: %s\n", orDash(r.Meta.Cluster))
 	fmt.Fprintf(&b, "- ServerVersion: %s\n", r.Meta.ServerVersion)
@@ -80,7 +80,7 @@ func (MarkdownRenderer) Render(r *model.ScanResult) ([]byte, error) {
 	// v2 区块：结论 → 采集质量 → 诊断口径 → 异常摘要（v1 报告缺这些区块，整段跳过）。
 	section := 3
 	if r.Conclusion != nil {
-		fmt.Fprintf(&b, "## %d. 体检结论\n\n", section)
+		fmt.Fprintf(&b, "## %d. 巡检结论\n\n", section)
 		section++
 		renderConclusion(&b, r.Conclusion)
 	}

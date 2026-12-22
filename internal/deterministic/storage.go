@@ -235,7 +235,7 @@ func (pvcPendingDiagnoser) Diagnose(c *Case) Result {
 		}
 	}
 	r.RemediationDirection = "先确认这个卷该不该自动供应：该有动态供应就去修 CSI 组件与 StorageClass，走静态供应就补上匹配的 PV 或改正 volumeName"
-	r.RemediationText = "按核对结果三选一：修正 PVC 的 spec.storageClassName；为静态供应场景预置匹配的 PV；或恢复缺失的 CSI provisioner。本次体检只读，修复动作请由变更流程执行。"
+	r.RemediationText = "按核对结果三选一：修正 PVC 的 spec.storageClassName；为静态供应场景预置匹配的 PV；或恢复缺失的 CSI provisioner。本次巡检只读，修复动作请由变更流程执行。"
 	r.Remediation = []model.Command{
 		rem(fmt.Sprintf("kubectl %sedit pvc %s  # 修正 spec.storageClassName 或 spec.volumeName",
 			nsArg(f.Resource.Namespace), f.Resource.Name), model.RiskHigh),
@@ -328,7 +328,7 @@ func (pvStateDiagnoser) Diagnose(c *Case) Result {
 			r.CausalEdges = append(r.CausalEdges, edge)
 		}
 	}
-	r.RemediationText = "确认底层卷与数据去留后再操作：可复用就清理 PV 的 spec.claimRef，需重建则按变更流程删除 PV 并重建 PVC。本次体检只读，不会代执行。"
+	r.RemediationText = "确认底层卷与数据去留后再操作：可复用就清理 PV 的 spec.claimRef，需重建则按变更流程删除 PV 并重建 PVC。本次巡检只读，不会代执行。"
 	r.Remediation = []model.Command{
 		rem("kubectl patch pv "+f.Resource.Name+" -p '{\"spec\":{\"claimRef\":null}}'  # 让 Released 的 PV 重新可绑定", model.RiskHigh),
 	}
@@ -369,7 +369,7 @@ func (storageClassDiagnoser) Diagnose(c *Case) Result {
 		},
 		Verification:         []model.Command{ver("kubectl get sc " + f.Resource.Name)},
 		RemediationDirection: "二选一：给这个场景配上真实 provisioner 并装好对应 CSI 组件；或者明确它只做静态供应，让业务改用带 volumeName 的静态绑定方式",
-		RemediationText:      "StorageClass 的 provisioner 字段不可原地修改，需要新建一个配置正确的 StorageClass 并把业务切过去；本次体检只读，变更请走发布流程。",
+		RemediationText:      "StorageClass 的 provisioner 字段不可原地修改，需要新建一个配置正确的 StorageClass 并把业务切过去；本次巡检只读，变更请走发布流程。",
 		Remediation: []model.Command{
 			rem("kubectl apply -f storageclass-fix.yaml  # 新建带正确 provisioner 的 StorageClass", model.RiskMedium),
 		},
@@ -444,7 +444,7 @@ func (volumeAttachmentDiagnoser) Diagnose(c *Case) Result {
 	r.Impact = "对应的卷无法附加到节点，使用该卷的 Pod 会长期停在 ContainerCreating（MountVolume.SetUp failed 或 Waiting for volume to be attached）"
 	r.ImpactChain = []string{"VolumeAttachment/" + f.Resource.Name + "（" + orDash(storageStatusOf(va)) + "，driver=" + driver + "）", "对应 PV 无法附加到节点", "使用该卷的 Pod 停在 ContainerCreating"}
 	r.RemediationDirection = "先确认该 driver 的控制面与节点插件是否都在运行且注册成功，再看存储后端是否有凭据或限流问题；不要靠反复删除 VolumeAttachment 强行重试来掩盖驱动异常"
-	r.RemediationText = "恢复对应 CSI 组件（重启缺失的 driver Pod、重新注册驱动、修正后端凭据）后，等待控制器自动重放附加请求。本次体检只读，不会代执行。"
+	r.RemediationText = "恢复对应 CSI 组件（重启缺失的 driver Pod、重新注册驱动、修正后端凭据）后，等待控制器自动重放附加请求。本次巡检只读，不会代执行。"
 	r.Remediation = []model.Command{
 		rem("kubectl -n <csi-namespace> rollout restart deploy/<csi-controller>  # 恢复 CSI 控制面", model.RiskMedium),
 	}

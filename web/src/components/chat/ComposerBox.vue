@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { Lock, Promotion, VideoPause } from '@element-plus/icons-vue'
 
 import { listSkills } from '@/api/skills'
@@ -16,6 +16,7 @@ import type { Skill } from '@/api/types'
 
 const props = withDefaults(
   defineProps<{
+    general?: boolean
     modelValue: string
     model?: string
     models?: string[]
@@ -124,7 +125,9 @@ function selectMention(skill: Skill): void {
 }
 
 /** Enter 发送（Shift+Enter 换行）；引用提示打开时优先选中技能。 */
-function handleEnter(): void {
+function handleEnter(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
   if (mentionOpen.value) {
     const target = mentionSkills.value[mentionIndex.value] ?? mentionSkills.value[0]
     if (target) {
@@ -156,18 +159,21 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 }
 
-onMounted(() => {
-  if (!props.canUseSkills) {
+watch(() => props.canUseSkills, async (enabled, _, onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
+  availableSkills.value = []
+  if (!enabled) {
+    closeMention()
     return
   }
-  void listSkills()
-    .then((skills) => {
-      availableSkills.value = skills ?? []
-    })
-    .catch(() => {
-      availableSkills.value = []
-    })
-})
+  try {
+    const skills = await listSkills()
+    if (current) availableSkills.value = skills ?? []
+  } catch {
+    if (current) availableSkills.value = []
+  }
+}, { immediate: true })
 
 defineExpose({ focus, availableSkills })
 </script>
@@ -176,7 +182,7 @@ defineExpose({ focus, availableSkills })
   <div class="composer">
     <div
       class="composer-input"
-      @keydown.enter.exact.prevent="handleEnter"
+      @keydown.enter.exact="handleEnter"
       @keydown="handleKeydown"
     >
       <div v-if="mentionOpen && mentionSkills.length" class="mention-popup" role="listbox">
@@ -201,7 +207,8 @@ defineExpose({ focus, availableSkills })
         class="composer-textarea"
         :disabled="disabled"
         rows="3"
-        placeholder="描述你的运维问题，例如：查看 default 命名空间异常工作负载…（Enter 发送，Shift+Enter 换行）"
+        aria-label="输入消息"
+        :placeholder="general ? '描述需求，或粘贴脱敏的日志、配置和脚本…' : '描述运维需求…（Enter 发送，Shift+Enter 换行）'"
         @input="
           emit('update:modelValue', ($event.target as HTMLTextAreaElement).value);
           recomputeMention($event.target as HTMLTextAreaElement);
@@ -209,7 +216,9 @@ defineExpose({ focus, availableSkills })
       ></textarea>
     </div>
     <div class="composer-toolbar">
+      <slot name="environment" />
       <el-tooltip
+        v-if="!general"
         content="只读检查按授权执行；需要确认的操作由你审批。读取指定 Secret 前会单独征得你的同意。"
         placement="top"
         :trigger="['hover', 'focus', 'click']"
@@ -250,9 +259,7 @@ defineExpose({ focus, availableSkills })
   padding: 10px 12px;
   border: 1px solid var(--app-border);
   border-radius: 12px;
-  /* P7.6：输入区是玻璃层，不做纯黑方块 */
-  background: var(--app-surface);
-  backdrop-filter: blur(16px) saturate(120%);
+  background: var(--app-chat-input, var(--app-surface));
   transition:
     border-color 0.15s ease,
     box-shadow 0.15s ease;
@@ -394,6 +401,8 @@ defineExpose({ focus, availableSkills })
   justify-content: flex-end;
   gap: 8px;
   margin-left: auto;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 .composer-model {
   width: min(180px, 35vw);

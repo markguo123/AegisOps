@@ -32,8 +32,8 @@ func TestBasePromptIncludesR6CreateProtocol(t *testing.T) {
 func TestBasePromptUsesAegisOpsIdentity(t *testing.T) {
 	p := basePrompt()
 	for _, want := range []string{
-		"你是 AegisOps（云原生智能工作台）",
-		"你的云原生智能工作台与运维伴侣",
+		"你是 AegisOps（云原生 AI 助手与智能运维平台）",
+		"AegisOps，你的云原生 AI 助手",
 		"必须自称 AegisOps",
 		"不得自称 k8s-ai",
 	} {
@@ -143,6 +143,9 @@ func TestSystemPromptInjectsToolsetInstructionsAndSkillCatalog(t *testing.T) {
 	reg := tools.NewRegistry()
 	executed := 0
 	if err := reg.Register(&stubTool{name: "kubectl", readonly: true, executed: &executed}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register(&stubTool{name: "fetch_skill", readonly: true, executed: &executed}); err != nil {
 		t.Fatal(err)
 	}
 	ag := New(Options{Tools: reg, SkillCatalog: "\n\n## Skill 目录（本轮可用）\n* k8s-crashloop | description: 重启排查"})

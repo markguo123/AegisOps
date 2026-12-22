@@ -12,7 +12,7 @@ import MarkdownView from '../MarkdownView.vue'
  *   2. markdown 一旦真的产出标签，代码块包壳的 DOM 顺序错误会抛 HierarchyRequestError。
  */
 const SAMPLE = [
-  '## 体检报告',
+  '## 巡检报告',
   '',
   '**时间**：2026-10-14 · `default`',
   '',
@@ -48,6 +48,17 @@ describe('MarkdownView', () => {
     expect(wrapper.find('.md-code-wrap').exists()).toBe(true)
     expect(wrapper.get('.md-code-head span').text()).toBe('bash')
     expect(wrapper.get('.md-code-copy').text()).toBe('复制')
+  })
+
+  it('为已知语言着色并保留代码原文，未知语言按纯文本展示', () => {
+    const source = 'kind: Deployment'
+    const text = ['```yaml', source, '```', '', '```unknown-format', '<em>plain</em>', '```'].join('\n')
+    const wrapper = mount(MarkdownView, { props: { text } })
+    const [known, unknown] = wrapper.findAll('.md-code-wrap')
+    expect(known.get('.hljs-attr').text()).toContain('kind')
+    expect(known.get('code').text()).toBe(source)
+    expect(unknown.get('code').text()).toBe('<em>plain</em>')
+    expect(unknown.find('em').exists()).toBe(false)
   })
 
   it('清洗不可信内容：script 与事件属性不落 DOM', () => {

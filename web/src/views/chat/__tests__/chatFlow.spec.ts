@@ -175,7 +175,7 @@ describe('ChatView 全链路冒烟（协议 v2）', () => {
     setActivePinia(createPinia())
   })
 
-  it('工作台新建参数只消费一次，重新挂载不重复创建', async () => {
+  it('工作台深链选择集群，重复挂载不创建空会话', async () => {
     installFetch([])
     const router = createRouter({
       history: createMemoryHistory(),
@@ -184,14 +184,12 @@ describe('ChatView 全链路冒烟（协议 v2）', () => {
     await router.push('/chat?cluster=c1&new=1')
     await router.isReady()
     const first = mount(ChatView, { global: { plugins: [router] } })
-    await vi.waitFor(() =>
-      expect(calls.filter((c) => c.url === '/api/v1/sessions' && c.body).length).toBe(1),
-    )
+    await vi.waitFor(() => expect(first.find('.environment-button').text()).toContain('prod'))
     expect(router.currentRoute.value.query.new).toBeUndefined()
     first.unmount()
     mount(ChatView, { global: { plugins: [router] } })
-    await vi.waitFor(() => expect(router.currentRoute.value.query.cluster).toBeUndefined())
-    expect(calls.filter((c) => c.url === '/api/v1/sessions' && c.body)).toHaveLength(1)
+    expect(router.currentRoute.value.query.cluster).toBeUndefined()
+    expect(calls.filter((c) => c.url === '/api/v1/sessions' && c.body)).toHaveLength(0)
   })
 
   it('审计中心会话入口：?session= 直接订阅该会话且参数只消费一次', async () => {
@@ -202,14 +200,29 @@ describe('ChatView 全链路冒烟（协议 v2）', () => {
     })
     await router.push('/chat?session=s1')
     await router.isReady()
-    mount(ChatView, { global: { plugins: [router] } })
+    const first = mount(ChatView, { global: { plugins: [router] } })
     await vi.waitFor(() =>
       expect(calls.some((c) => c.url.includes('/api/v1/sessions/s1/stream'))).toBe(true),
     )
-    expect(router.currentRoute.value.query.session).toBeUndefined()
+    await vi.waitFor(() => expect(router.currentRoute.value.query.session).toBeUndefined())
+    expect(sessionStorage.getItem('aegisops_active_session')).toBe('s1')
+    first.unmount()
+    const restored = mount(ChatView, { global: { plugins: [router] } })
+    await vi.waitFor(() => expect(restored.find('.draft-page').exists()).toBe(false))
   })
 
-  it('多个集群时点击新建后选择目标，不改变原会话', async () => {
+  it('独立 new 参数创建本地草稿并清理 URL', async () => {
+    installFetch([])
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/chat', component: ChatView }] })
+    await router.push('/chat?new=1')
+    await router.isReady()
+    const wrapper = mount(ChatView, { global: { plugins: [router] } })
+    await vi.waitFor(() => expect(router.currentRoute.value.query.new).toBeUndefined())
+    expect(wrapper.find('.draft-page').exists()).toBe(true)
+    expect(calls.filter((c) => c.url === '/api/v1/sessions' && c.body)).toHaveLength(0)
+  })
+
+  it('新建后可选集群，首次发送才创建绑定目标的会话', async () => {
     installFetch([], [], [SESSION], undefined, [
       { id: 'c1', name: '生产云', access: { rules: [] } },
       { id: 'c2', name: '验收云', access: { rules: [] } },
@@ -217,12 +230,17 @@ describe('ChatView 全链路冒烟（协议 v2）', () => {
     const wrapper = mount(ChatView, { attachTo: document.body })
     await vi.waitFor(() => expect(wrapper.find('.session-item').exists()).toBe(true))
     wrapper.getComponent(ConversationList).vm.$emit('create')
-    await vi.waitFor(() => expect(document.body.textContent).toContain('选择问诊集群'))
+    await wrapper.find('.environment-button').trigger('click')
+    await vi.waitFor(() => expect(document.body.textContent).toContain('选择工作环境'))
     const option = [...document.querySelectorAll<HTMLButtonElement>('.cluster-dialog-option')].find(
       (el) => el.textContent?.includes('验收云'),
     )
     expect(option).toBeTruthy()
     option!.click()
+    await vi.waitFor(() => expect(wrapper.find('.environment-button').text()).toContain('验收云'))
+    expect(calls.filter((c) => c.url === '/api/v1/sessions' && c.body)).toHaveLength(0)
+    await wrapper.find('textarea').setValue('查看授权范围')
+    await wrapper.findAll('button').find(button => button.text() === '发送')!.trigger('click')
     await vi.waitFor(() =>
       expect(
         calls.some(
@@ -357,6 +375,7 @@ describe('ChatView 全链路冒烟（协议 v2）', () => {
     await wrapper.find('.session-item').trigger('click')
     const composer = wrapper.findComponent(ComposerBox)
     await vi.waitFor(() => expect(composer.props('models')).toContain('private-128k'))
+    await vi.waitFor(() => expect(composer.props('disabled')).toBe(false))
     composer.vm.$emit('select-model', 'private-128k')
     await wrapper.find('textarea').setValue('检查资源')
     const send = wrapper.findAll('button').find(button => button.text() === '发送')!

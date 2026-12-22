@@ -113,7 +113,7 @@ async function handleLogin(): Promise<void> {
             </div>
             <div class="brand-text">
               <strong>AegisOps</strong>
-              <span>云原生智能工作台</span>
+              <span>云原生 AI 助手与智能运维平台</span>
             </div>
           </div>
           <div class="status"><i></i>在线</div>
@@ -121,7 +121,7 @@ async function handleLogin(): Promise<void> {
 
         <div class="card-title">
           <h1>欢迎回来</h1>
-          <p>登录后即可体检、诊断并处置集群异常</p>
+          <p>创建应用与服务、分析日志、编写脚本、巡检集群</p>
         </div>
 
         <form class="form" novalidate @submit.prevent="handleLogin">

@@ -48,7 +48,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('scans API（P8.13 页面开始体检）', () => {
+describe('scans API（P8.13 页面开始巡检）', () => {
   it('createScan 只发白名单五项，缺省补 standard 与 json', async () => {
     const fetchMock = vi.fn().mockResolvedValue(envelopeResponse(202, job()))
     vi.stubGlobal('fetch', fetchMock)
@@ -93,7 +93,7 @@ describe('scans API（P8.13 页面开始体检）', () => {
     })
   })
 
-  it('选 markdown 时按所选格式发送（一次体检只归档那一种产物）', async () => {
+  it('选 markdown 时按所选格式发送（一次巡检只归档那一种产物）', async () => {
     const fetchMock = vi.fn().mockResolvedValue(envelopeResponse(202, job()))
     vi.stubGlobal('fetch', fetchMock)
 
@@ -105,7 +105,7 @@ describe('scans API（P8.13 页面开始体检）', () => {
   it('后端没回任务 id 时直接报错，界面不会拿着 undefined 去轮询', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(envelopeResponse(202, undefined)))
 
-    await expect(createScan({ scope: 'namespace', namespace: 'arc' })).rejects.toThrow('未返回体检任务')
+    await expect(createScan({ scope: 'namespace', namespace: 'arc' })).rejects.toThrow('未返回巡检任务')
   })
 
   it('getScan 查询单个任务，路径按 id 转义', async () => {
@@ -146,31 +146,31 @@ describe('scans API（P8.13 页面开始体检）', () => {
   it('停止端点没回任务时报错，页面不会挂着一个假装已停的任务', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(envelopeResponse(200, undefined)))
 
-    await expect(cancelScan('job-1')).rejects.toThrow('停止体检失败')
+    await expect(cancelScan('job-1')).rejects.toThrow('停止巡检失败')
   })
 
   it('错误文案把「并发冲突」和「越权」说清楚', () => {
     expect(describeScanError(new ApiRequestError(409, 'conflict', 'a scan is already running'))).toContain(
-      '已有一次体检正在执行',
+      '已有一次巡检正在执行',
     )
     // 403 原样透传后端文案：点名是哪个命名空间，才看得出没被静默裁剪成别的范围。
     expect(describeScanError(new ApiRequestError(403, 'forbidden', '你没有命名空间 arc 的访问权限'))).toBe(
       '你没有命名空间 arc 的访问权限',
     )
-    expect(describeScanError(new ApiRequestError(501, 'internal_error', 'scan disabled'))).toContain('未开启体检能力')
+    expect(describeScanError(new ApiRequestError(501, 'internal_error', 'scan disabled'))).toContain('未开启巡检能力')
     expect(describeScanError(new Error('boom'))).toBe('boom')
-    expect(describeScanError('x')).toContain('开始体检失败')
+    expect(describeScanError('x')).toContain('开始巡检失败')
   })
 
-  it('停止遇到 409 说「已经结束」，不复用「已有体检在跑」那句', () => {
+  it('停止遇到 409 说「已经结束」，不复用「已有巡检在跑」那句', () => {
     // 同一个状态码在两个端点上意思相反：发起时 409 是抢占失败，停止时 409 是本来就没在跑。
     expect(describeCancelError(new ApiRequestError(409, 'conflict', 'scan not running'))).toContain(
-      '该次体检已经结束，无需停止',
+      '该次巡检已经结束，无需停止',
     )
     expect(describeCancelError(new Error('boom'))).toBe('boom')
   })
 
-  it('三档预设齐备且默认档是标准体检', () => {
+  it('三档预设齐备且默认档是标准巡检', () => {
     expect(SCAN_PRESETS.map((item) => item.value)).toEqual(['quick', 'standard', 'deep'])
     expect(SCAN_PRESETS.every((item) => item.label && item.hint)).toBe(true)
   })

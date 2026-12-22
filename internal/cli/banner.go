@@ -14,7 +14,7 @@ const bannerInnerWidth = 46
 
 // printChatBanner 打印交互模式欢迎横幅：终端显示边框卡片，管道/测试降级纯文本。
 func printChatBanner(w io.Writer, cluster string) {
-	lines := []string{"AegisOps · 云原生智能工作台", "版本 " + version.Version}
+	lines := []string{"AegisOps · 云原生 AI 助手与智能运维平台", "版本 " + version.Version}
 	if cluster != "" {
 		lines = append(lines, "集群 "+cluster)
 	}
@@ -32,7 +32,7 @@ func printChatBanner(w io.Writer, cluster string) {
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "我能帮你：")
-	fmt.Fprintln(w, "  · 为集群做健康体检，定位 Pod/节点/存储/网络故障根因")
+	fmt.Fprintln(w, "  · 为集群做健康巡检，定位 Pod/节点/存储/网络故障根因")
 	fmt.Fprintln(w, "  · 解读资源状态、事件与日志")
 	fmt.Fprintln(w, "  · 执行变更操作（写操作会先征求你确认）")
 	fmt.Fprintln(w)

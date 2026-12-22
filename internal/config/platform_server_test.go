@@ -1,6 +1,25 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestSelfServiceSwitchFromEnvironment(t *testing.T) {
+	t.Setenv("AEGISOPS_PLATFORM_SELF_SERVICE_ENABLED", "false")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(LoadOptions{ConfigFile: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Platform.SelfServiceEnabled {
+		t.Fatal("self-service write switch did not disable")
+	}
+}
 
 // TestPlatformStaticEnabledFromEnv 锁 P6.2 形态 B 的部署开关契约：
 // deploy/separated/deployment.yaml 用环境变量把内嵌静态托管关掉

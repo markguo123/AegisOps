@@ -32,7 +32,7 @@ Pod 启动失败或崩溃时，同时查看 current 与 previous 日志并把它
 	{
 		Name:  "kubernetes/scan",
 		Tools: []string{"scan_cluster"},
-		Instructions: `命名空间级/局部批量健康（这个 ns 有没有异常/这批服务正不正常）首选 scan_cluster namespace=<ns>：规则引擎一次性覆盖全部规则，秒级返回 Findings、故障链聚合与健康评分；不要逐个枚举 Pod 代替规则体检。细节再按需 kubectl -o yaml 深挖单个对象。
+		Instructions: `命名空间级/局部批量健康（这个 ns 有没有异常/这批服务正不正常）首选 scan_cluster namespace=<ns>：规则引擎一次性覆盖全部规则，秒级返回 Findings、故障链聚合与健康评分；不要逐个枚举 Pod 代替规则巡检。细节再按需 kubectl -o yaml 深挖单个对象。
 集群全景（检查集群健康/集群状态）用 scan_cluster() 全量，并结合以下维度：节点状态、资源压力、命名空间与异常 Pod、系统组件、Warning Events、近期变化。根据初步证据选择最有价值的维度，不必为“完整”调用无关工具。
 输出结构：整体状态 → 关键异常 → 关键证据 → 健康评分与整体评估 → 建议。给出两个评分：规则健康评分（scan_cluster 程序计算，0-100）与你的综合健康评分（0-100），并解释两者差异；评分偏低时列出主要扣分项，不要只报一个数字。
 metrics-server 不可用时直接说明，不要臆造资源使用数据。`,

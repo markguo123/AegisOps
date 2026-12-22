@@ -67,7 +67,7 @@ func newClusterServer(t *testing.T, conn cluster.Connector) *clusterEnv {
 	svc := cluster.New(st.Clusters(), st.Credentials(), cipher,
 		cluster.WithConnector(conn), cluster.WithAudit(auditSvc.Record))
 	handler := NewWithPlatform(&fakeScan{}, authSvc, settings.New(st), auditSvc).
-		WithClusters(svc).Handler()
+		WithClusters(svc).WithAccessCatalog(service.NewAccessCatalog(st)).WithAccessRequests(service.NewAccessRequests(st)).Handler()
 	ts := httptest.NewServer(handler)
 	t.Cleanup(ts.Close)
 	return &clusterEnv{ts: ts, store: st, authSvc: authSvc, cipher: cipher}

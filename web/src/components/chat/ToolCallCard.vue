@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ArrowDown, CopyDocument, WarningFilled } from '@element-plus/icons-vue'
 
 import SecretReveal from './SecretReveal.vue'
+import AccessRequestDraftCard from './AccessRequestDraftCard.vue'
 import QuestionRecord from './QuestionRecord.vue'
 import MarkdownView from './MarkdownView.vue'
 import YamlBlock from './render/YamlBlock.vue'
@@ -289,6 +290,10 @@ const view = computed<ResultView>(() => {
     declared &&
     ['terminal', 'table', 'kv', 'events', 'yaml', 'logs', 'text'].includes(declared)
   ) {
+    // 声明形态不能改变实际载荷类型，空结果仍保持空态。
+    if (guessed.type === 'empty') return guessed
+    if ((declared === 'table' || declared === 'events') && !Array.isArray(guessed.parse)) return guessed
+    if (declared === 'kv' && (!guessed.parse || typeof guessed.parse !== 'object' || Array.isArray(guessed.parse))) return guessed
     return { ...guessed, type: declared as ResultView['type'] }
   }
   return guessed
@@ -365,6 +370,7 @@ function toggle(): void {
     </button>
 
     <SecretReveal v-if="sessionId && tool.name === 'get_secret_value' && tool.status === 'done'" :session-id="sessionId" :params="tool.params" />
+    <AccessRequestDraftCard v-if="tool.name === 'prepare_access_request' && tool.status === 'done' && tool.ok" :tool-key="tool.key" :result="maskedResult" />
     <!-- create_resource：提交的 manifest + dry-run→apply 两段式状态 -->
     <div
       v-if="expanded && tool.createResource && tool.createResource.manifest"

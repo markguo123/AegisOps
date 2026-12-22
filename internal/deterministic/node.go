@@ -42,7 +42,7 @@ func (nodeNotReadyDiagnoser) Diagnose(c *Case) Result {
 			"节点宕机、被断电或已从集群摘除",
 		},
 		EvidenceGaps: []string{
-			"kubelet 与容器运行时日志在节点本地，只读体检无法采集，节点内部根因需登节点确认",
+			"kubelet 与容器运行时日志在节点本地，只读巡检无法采集，节点内部根因需登节点确认",
 			"无法区分「节点真挂了」与「仅心跳链路断了」，驱逐是否已发生需看 Pod 状态",
 		},
 		RemediationDirection: "先判节点是否真的失联：能登录就查 kubelet/运行时日志并恢复服务，恢复后用 kubectl uncordon 放回调度；" +
@@ -186,7 +186,7 @@ func (nodePressureDiagnoser) Diagnose(c *Case) Result {
 			inv("节点侧确认占用来源：df -h /var/lib/containerd && du -sh /var/lib/containerd/* ；或 crictl rmi --prune 前先评估"),
 		},
 		AlternativeCauses: []string{"镜像与容器可写层堆积占满磁盘", "日志未轮转（容器 stdout 文件或节点日志目录）", "内存 requests 超卖导致节点整体内存吃紧", "已泄漏的僵尸进程占满 PID"},
-		EvidenceGaps:      []string{"节点磁盘/内存实际水位与占用明细在节点本地，只读体检取不到"},
+		EvidenceGaps:      []string{"节点磁盘/内存实际水位与占用明细在节点本地，只读巡检取不到"},
 		RemediationDirection: "先降低该节点压力再谈调度：磁盘类清镜像/未轮转日志并调整 imageGCHighThresholdPercent，" +
 			"内存类核对该节点 Pod 的 requests 总和是否超卖、必要时扩容节点；不要靠反复删除被驱逐的 Pod 来「恢复」",
 		RemediationText: "压力解除后 kubelet 自动恢复调度；被驱逐的 Pod 由控制器在健康节点上重建。清理镜像或日志属于节点变更，需按运维窗口执行。",

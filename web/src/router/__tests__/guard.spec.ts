@@ -23,7 +23,7 @@ describe('路由守卫（P2.2 未登录不可访问业务页）', () => {
     expect(decodeURIComponent(path)).toContain('/app/audit')
   })
 
-  it('独立审批中心已取消：/app/approval 不再注册，回落问诊页', async () => {
+  it('独立审批中心已取消：/app/approval 不再注册，回落AI 助手页', async () => {
     localStorage.setItem(TOKEN_KEY, 'tok-1')
     localStorage.setItem(USER_KEY, JSON.stringify({ userId: 'u1', username: 'admin', role: 'admin' }))
     setActivePinia(createPinia())
@@ -31,7 +31,7 @@ describe('路由守卫（P2.2 未登录不可访问业务页）', () => {
     expect(await goto('/app/approval')).toBe('/app/chat')
   })
 
-  it('已登录访问 /login 回到问诊页，业务页保持可达', async () => {
+  it('已登录访问 /login 回到AI 助手页，业务页保持可达', async () => {
     localStorage.setItem(TOKEN_KEY, 'tok-1')
     localStorage.setItem(USER_KEY, JSON.stringify({ userId: 'u1', username: 'admin', role: 'admin' }))
     setActivePinia(createPinia())
@@ -53,6 +53,19 @@ describe('路由守卫（P2.2 未登录不可访问业务页）', () => {
   it('未登录访问登录页与根路径不循环跳转', async () => {
     expect(await goto('/login')).toContain('/login')
     expect(await goto('/')).toContain('/login')
+  })
+
+  it('路由标题使用统一术语', async () => {
+    localStorage.setItem(TOKEN_KEY, 'tok-1')
+    localStorage.setItem(USER_KEY, JSON.stringify({ userId: 'u1', username: 'admin', role: 'admin' }))
+    setActivePinia(createPinia())
+
+    expect(await goto('/app/chat')).toBe('/app/chat')
+    expect(router.currentRoute.value.meta.title).toBe('AI 助手')
+    expect(await goto('/app/report')).toBe('/app/report')
+    expect(router.currentRoute.value.meta.title).toBe('智能巡检')
+    expect(await goto('/app/report/r1')).toBe('/app/report/r1')
+    expect(router.currentRoute.value.meta.title).toBe('巡检报告')
   })
 
   it('报告页不设前端权限位：三角色登录后均可进入', async () => {

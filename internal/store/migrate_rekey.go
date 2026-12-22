@@ -6,11 +6,16 @@ import (
 	"fmt"
 )
 
-// v4TurnMigrationRekey 记录 V4 线与 V5 线同号不同义的三条迁移。
-// V4 的 17/18/19 是回合观测列，V5 的 17/18/19 是执行账本。生产库账本里
-// 17/18/19 三行记的是 V4 名字，Migrate 的 `WHERE version = ?` 存在性判定
-// 会认为它们已应用而整段跳过 V5 控制面建表。
+// v4TurnMigrationRekey maps V4 migrations to their V5 identities.
+// Move V4.1.0 versions 23..28 first to release the destinations needed
+// by V4 versions 17..22. Matching names protects existing V5 ledgers.
 var v4TurnMigrationRekey = []struct{ legacy, current int }{
+	{23, 30},
+	{24, 31},
+	{25, 32},
+	{26, 33},
+	{27, 34},
+	{28, 35},
 	{17, 24},
 	{18, 25},
 	{19, 26},

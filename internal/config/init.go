@@ -87,6 +87,10 @@ agent:
     max_output_bytes: 65536
     max_concurrent_per_instance: 8
     max_concurrent_per_user: 2
+  usage:                          # 基础对话额度：按用户分别计量，0 = 该维度不限制
+    requests_per_minute: 20       # 滑动一分钟窗口内的对话回合上限
+    concurrent_turns: 3           # 同时进行中的对话回合上限
+    token_budget_per_day: 2000000 # 每用户每个自然日的模型 token 上限（输入+输出）
   audit_dir: "~/.aegisops/audit"       # 审计落盘（容器内 e.g. /data/audit）
   audit_file_copy: true              # 会话审计 jsonl 副本：审计事实源是平台库 audit_events，
                                      # 置 false 只写库、不再产生文件副本（P8.0）
