@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { Refresh } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { ApiRequestError } from '@/api/request'
+import { randomUuid } from '@/utils/uuid'
 import { listClusters } from '@/api/clusters'
 import type { Cluster } from '@/api/types'
 import {
@@ -224,7 +225,7 @@ async function decide() {
           ? { capabilities: [...form.capabilities], longTerm: true }
           : { capabilities: [...form.capabilities], durationDays: form.durationDays },
       )
-    pending.value = { id: selected.value.request.id, key: crypto.randomUUID(), body }
+    pending.value = { id: selected.value.request.id, key: randomUuid(), body }
   }
   saving.value = true
   error.value = ''

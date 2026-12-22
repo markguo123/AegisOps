@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ApiRequestError } from '@/api/request'
+import { randomUuid } from '@/utils/uuid'
 import {
   accessCatalog,
   actOnRequest,
@@ -136,27 +137,7 @@ function preview() {
   }
   reviewing.value = true
 }
-// newSubmissionKey 生成幂等键；非 HTTPS 的内网地址下 crypto.randomUUID 不可用，
-// 需回退到 getRandomValues/随机数，避免提交抛错导致按钮一直转圈。
-function newSubmissionKey() {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    try {
-      return crypto.randomUUID()
-    } catch {
-      // 非安全上下文会抛错，走下方回退
-    }
-  }
-  const bytes = new Uint8Array(16)
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    crypto.getRandomValues(bytes)
-  } else {
-    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256)
-  }
-  bytes[6] = (bytes[6] & 0x0f) | 0x40
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-}
+// 幂等键兼容非安全上下文，避免提交抛错导致按钮一直转圈。
 async function submit() {
   if (saving.value) return
   saving.value = true
@@ -166,7 +147,7 @@ async function submit() {
     if (!submission.value)
       submission.value = {
         input: JSON.parse(JSON.stringify(input)) as AccessRequestInput,
-        key: props.submissionKey || newSubmissionKey(),
+        key: props.submissionKey || randomUuid(),
       }
     const result = props.existing
       ? await actOnRequest(

@@ -7,6 +7,7 @@ import {
   type RequestCapabilities,
 } from '@/api/access'
 import AccessRequestForm from '@/views/permissions/AccessRequestForm.vue'
+import { randomUuid } from '@/utils/uuid'
 
 const props = defineProps<{ result: unknown; toolKey: string }>()
 const router = useRouter()
@@ -44,10 +45,10 @@ async function show() {
     // Persist only a random deduplication token, never form content or chat.
     const storageKey = `aegisops_access_draft:${props.toolKey}`
     try {
-      submissionKey.value = sessionStorage.getItem(storageKey) || crypto.randomUUID()
+      submissionKey.value = sessionStorage.getItem(storageKey) || randomUuid()
       sessionStorage.setItem(storageKey, submissionKey.value)
     } catch {
-      submissionKey.value ||= crypto.randomUUID()
+      submissionKey.value ||= randomUuid()
     }
     open.value = true
   } catch (e) {
