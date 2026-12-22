@@ -14,6 +14,10 @@
 
 ## auth
 
+V4.1 新增目录路由：`GET /api/v1/access-catalog`（登录即可）；`GET /api/v1/clusters/{id}/access-catalog` 与 `PUT /api/v1/clusters/{id}/access-catalog`（平台管理员）。处理器见 [access_catalog.go](../../internal/server/access_catalog.go)，字段见[平台 HTTP API](平台HTTP-API.md)。
+
+自助申请新增 `GET /api/v1/me/capabilities`、`GET /api/v1/me/access`、`POST /api/v1/access-requests`、`GET /api/v1/me/access-requests`、`GET /api/v1/me/access-requests/{id}`、`POST /api/v1/me/access-requests/{id}/actions`、`GET /api/v1/access-requests`、`GET /api/v1/access-requests/{id}`、`POST /api/v1/access-requests/{id}/decisions`、`GET /api/v1/me/access-notifications`。均需登录，处理器按本人归属或当前委派逐对象核验；见 [access_requests.go](../../internal/server/access_requests.go)。
+
 | 方法 | 路径 | 注册入口 |
 |---|---|---|
 | POST | `/api/v1/auth/login` | [`s.handleLogin`](../../internal/server/server.go#L202) |

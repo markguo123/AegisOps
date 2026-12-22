@@ -9,6 +9,8 @@
 | 发起巡检 | POST /api/v1/scans | 建立按授权范围执行的巡检任务 |
 | 查询与取消巡检 | GET /api/v1/scans/{id}、POST /api/v1/scans/{id}/cancel | 查询任务状态或请求取消 |
 | 管理集群 | GET /api/v1/clusters、POST /api/v1/clusters、PATCH /api/v1/clusters/{id} | 列表、登记与更新 |
+| 发现公开申请目标 | GET /api/v1/access-catalog | 登录即可；q 按公开名称或环境做字面包含搜索，offset 默认 0，limit 默认 20、最大 100；data 为条目数组 |
+| 管理申请目录 | GET /api/v1/clusters/{id}/access-catalog、PUT /api/v1/clusters/{id}/access-catalog | 仅平台管理员；读取和按版本修改配置，不连接 Kubernetes |
 | 检查现有集群 | POST /api/v1/clusters/{id}/check | 执行连通性检查 |
 | 用户与授权 | /api/v1/users、/api/v1/roles、/api/v1/grants | 用户、角色及资源授权管理 |
 | 平台设置 | GET /api/v1/settings/{group}、PATCH /api/v1/settings/{group} | 读取及更新配置组 |
@@ -16,6 +18,35 @@
 | Chat | /api/v1/sessions | 会话、时间线、SSE、问答、审批、停止与分支 |
 
 平台授权和目标集群 RBAC 见[安全架构](../architecture/安全架构.md)。Chat 路由和展示事件见 [Chat 会话 API 与事件](Chat会话API与事件.md)。报告、记忆与审批的设计入口见[文档首页](../README.md)。
+
+V4.1 目录 PUT 字段为 expectedVersion（必填整数，首次为 0）、enabled、name、environment、purpose、instructions。拒绝额外字段及非法控制字符；目的和说明允许换行、制表。名称与环境各最多 100 字，目的 1000 字，说明 2000 字；启用时名称不能为空。成功返回新 version 和随机 entryId，版本竞争返回 409。GET 未配置的现有集群返回 enabled=false、version=0；升级后均不自动公开。配置和审计同事务提交。
+
+公开条目仅返回 entryId、name、environment、purpose、instructions、version，不返回 clusterId、连接信息或 Namespace。目录不授予访问权限。读写沿用登录和浏览器防伪校验；写入再次核验管理员账号状态。目录配置界面见集群详情，本人入口为 `/app/permissions`，处理入口为 `/app/access-requests`。
+
+## V4.1 自助申请
+
+以下均以 `/api/v1` 为前缀，需登录；浏览器写入沿用 Cookie 与 CSRF 校验。详情逐对象核验归属或当前处理资格。
+
+| 方法与路径 | 请求与响应 |
+|---|---|
+| GET /me/capabilities | requestsEnabled、canApply、canConfigureCatalog、默认/最长申请天数和能力选项；不枚举资产 |
+| GET /me/access | 本人当前可读集群的 ID、名称、来源规则及 Namespace 能力期限；不连接集群，无授权返回空数组 |
+| POST /access-requests | 必须带 Idempotency-Key（8–128 字节）；同键同内容返回原申请，同键异文 409；返回 200 与申请对象 |
+| GET /me/access-requests | offset 默认 0，limit 默认 20、最大 100；仅本人申请 |
+| GET /me/access-requests/{id} | 本人详情和公开时间线；跨用户和不存在均为 404 |
+| POST /me/access-requests/{id}/actions | action 为 supplement/confirm/withdraw，expectedVersion 必填；仅 supplement 携带完整 input |
+| GET /access-requests | 按当前资格过滤的未结队列；同样使用 offset/limit，无资格返回空数组 |
+| GET /access-requests/{id} | 当前处理资格检查后的独立管理视图，含内部绑定、全期覆盖/缺口预览和委派期限上限 |
+| POST /access-requests/{id}/decisions | 必须带 Idempotency-Key；action 为 resolve/request_info/approve/reject，expectedVersion 与公开 note 必填 |
+| GET /me/access-notifications | 本人最近 50 条决定通知，可凭 requestId 恢复详情；不包含内部映射 |
+
+提交 input：entryId/catalogVersion（目录选择时必须匹配启用条目的当前版本），或 clusterName；namespace 为具体名称或待定位时留空；application、environment、team 为业务定位信息；capabilities 为 diagnose/operate/exec 的非空无重复集合；durationDays 为 1–30，reason 非空、最多 2000 字。禁止 applicantId、clusterId、角色和任意 actions 等额外字段。首次建议 7 天。诊断映射 read/logs，运维映射 read/operate，容器诊断映射 read/operate/exec。
+
+每人每分钟最多新建 5 单、同时最多 20 单未结；限额判断不按目标存在性分支。同一键的重复受理不重复计数。纯手填名称不查集群注册表，统一进入 pending_location；目录目标明确且含 Namespace 时进入 pending_review。响应公开输入、动作、状态、version、时间与时间线；确认前不含内部 clusterId。批准后的 approval 才包含实际获授的集群 ID、Namespace、动作及截止时间。
+
+resolve 仅平台管理员可用，携带 clusterId、publicName、namespace，将目标交本人按新版本确认；不会直接批准。approve 携带 capabilities 和 durationDays，仅允许原动作的子集及更短期限，并受当前委派上限约束。request_info/reject 只需公开说明，不能夹带目标或授权字段。批准时计算全期缺口，不修改旧 Grant，原依据和新依据逐动作关联。竞争返回 409，越界对象 404，操作无资格 403，参数错误 400；决定拒绝用业务状态 rejected 表示。
+
+`platform.self_service_enabled=false` 是静态暂停开关：新写入返回中性 403，历史、通知及有效授权保留。新表由 schema V26–V28 迁移，SQLite/MySQL 共用。操作说明见[申请权限与处理申请](../guides/申请权限与处理申请.md)。
 
 ## 创建巡检的请求字段
 

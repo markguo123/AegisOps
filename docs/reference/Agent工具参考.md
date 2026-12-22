@@ -4,6 +4,7 @@
 
 | 注册名 | 操作与常用输入 | 约束 |
 |---|---|---|
+| prepare_access_request | 可选 clusterName、namespace、application、environment、team | 平台会话的本地表单草稿；仅接受当前用户明确标注的原值，不访问集群/存储，不提交申请、不签发权限，页面另行编辑和确认。受自助开关及 disabled_tools 控制 |
 | get_resource、list_resources | 按已支持的 kind 查询目标或列出集合 | 资源目录约束类型与范围 |
 | get_events | 按 namespace 或目标 kind、name、uid 等定位事件 | 资源读取范围 |
 | get_logs | 读取目标 Pod 的容器日志 | 日志权限；旧容器日志能力受禁用配置约束 |
