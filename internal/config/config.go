@@ -317,6 +317,29 @@ type PlatformConfig struct {
 	Exec  PlatformExecConfig  `mapstructure:"exec"`
 	// Internal 是 V5 内部服务面（组件 mTLS 控制 API）的静态启动参数。
 	Internal PlatformInternalConfig `mapstructure:"internal"`
+	// Gateway 是 V5 exec Gateway 独立进程的静态启动参数。
+	Gateway PlatformGatewayConfig `mapstructure:"gateway"`
+}
+
+// PlatformGatewayConfig 控制 exec Gateway 独立部署（V5 S1）。Gateway 是唯一
+// 持有并解密目标集群凭据的组件，因此它是单独进程、单独副本组，不与 API 同进程。
+// 它的组件证书同样由内部服务面签发：先用一次性 bootstrap token 换取客户端身份，
+// 再用该身份为自己申请带 ServerAuth 的监听证书（名字必须出现在 API 的
+// platform.internal.names 白名单里）。bootstrap token 只从环境变量
+// AEGISOPS_GATEWAY_BOOTSTRAP_TOKEN 读取，不写配置文件。
+type PlatformGatewayConfig struct {
+	Enabled     bool   `mapstructure:"enabled"`
+	Addr        string `mapstructure:"addr"`
+	StateDir    string `mapstructure:"state_dir"`
+	TrustDomain string `mapstructure:"trust_domain"`
+	Instance    string `mapstructure:"instance"`
+	// Names 是 Gateway 监听证书要覆盖的拨号名（如 Service DNS 名），必须同时
+	// 出现在 API 的 platform.internal.names 里，否则签发被拒。
+	Names []string `mapstructure:"names"`
+	// InternalAPI 是控制 API 的内部 HTTPS 基址，用于注册、续期与申请监听证书。
+	InternalAPI string `mapstructure:"internal_api"`
+	// WorkloadID 是控制 API 里已登记的 Gateway 工作负载标识。
+	WorkloadID string `mapstructure:"workload_id"`
 }
 
 // PlatformInternalConfig 控制内部服务面监听（V5 S1）。与 platform.server 分开
@@ -636,6 +659,14 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("platform.internal.state_dir", "")
 	v.SetDefault("platform.internal.trust_domain", "aegisops.internal")
 	v.SetDefault("platform.internal.instance", "")
+	// exec Gateway 默认关闭：它是独立 Deployments 的一部分，只有多组件部署才跑。
+	v.SetDefault("platform.gateway.enabled", false)
+	v.SetDefault("platform.gateway.addr", ":9444")
+	v.SetDefault("platform.gateway.state_dir", "")
+	v.SetDefault("platform.gateway.trust_domain", "aegisops.internal")
+	v.SetDefault("platform.gateway.instance", "")
+	v.SetDefault("platform.gateway.internal_api", "")
+	v.SetDefault("platform.gateway.workload_id", "")
 }
 
 func expandHome(path string) (string, error) {
@@ -698,6 +729,11 @@ func expandHomePaths(cfg *Config) error {
 		return err
 	}
 	cfg.Platform.Internal.StateDir = stateDir
+	gatewayDir, err := expandHome(cfg.Platform.Gateway.StateDir)
+	if err != nil {
+		return err
+	}
+	cfg.Platform.Gateway.StateDir = gatewayDir
 	return nil
 }
 
@@ -899,12 +935,58 @@ func (p PlatformConfig) Validate() error {
 			}
 		}
 	}
+	if p.Gateway.Enabled {
+		if strings.TrimSpace(p.Gateway.Addr) == "" {
+			return fmt.Errorf("platform.gateway.addr must not be empty when platform.gateway.enabled is true")
+		}
+		if strings.TrimSpace(p.Gateway.StateDir) == "" {
+			return fmt.Errorf("platform.gateway.state_dir must not be empty when platform.gateway.enabled is true (it holds the enrolled client certificate and the listener certificate)")
+		}
+		if !validWorkloadName(p.Gateway.TrustDomain) {
+			return fmt.Errorf("platform.gateway.trust_domain must be a lowercase DNS-like token (letters, digits, dot, hyphen)")
+		}
+		if instance := strings.TrimSpace(p.Gateway.Instance); instance != "" && !validWorkloadName(instance) {
+			return fmt.Errorf("platform.gateway.instance must be a token (letters, digits, dot, hyphen, underscore)")
+		}
+		if !validWorkloadName(p.Gateway.WorkloadID) {
+			return fmt.Errorf("platform.gateway.workload_id must be the registered workload identifier (a token)")
+		}
+		endpoint, err := url.Parse(strings.TrimSpace(p.Gateway.InternalAPI))
+		if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+			return fmt.Errorf("platform.gateway.internal_api must be an https URL of the internal control API")
+		}
+		if len(p.Gateway.Names) > 16 {
+			return fmt.Errorf("platform.gateway.names must list at most 16 host names")
+		}
+		if p.Gateway.TrustDomain != p.Internal.TrustDomain {
+			return fmt.Errorf("platform.gateway.trust_domain must match platform.internal.trust_domain")
+		}
+		for _, name := range p.Gateway.Names {
+			if !validWorkloadName(name) {
+				return fmt.Errorf("platform.gateway.names contains an invalid host name %q", name)
+			}
+			if !containsName(p.Internal.Names, name) {
+				return fmt.Errorf("platform.gateway.names contains %q, which the internal control API does not allow in platform.internal.names", name)
+			}
+		}
+	}
 	// blob 后端放在最后校验：存储驱动与密钥的错误更靠近「服务起不来」的根因，
 	// 先报它们能让现场少绕一圈。
 	if err := p.Blobs.Validate(); err != nil {
 		return err
 	}
 	return nil
+}
+
+// containsName 用与证书 SAN 比较相同的口径（大小写不敏感、去空白）判断名单。
+func containsName(names []string, want string) bool {
+	want = strings.ToLower(strings.TrimSpace(want))
+	for _, name := range names {
+		if strings.ToLower(strings.TrimSpace(name)) == want {
+			return true
+		}
+	}
+	return false
 }
 
 // validWorkloadName 是内部服务面标识的字符口径：SPIFFE 信任域与实例名都只允许

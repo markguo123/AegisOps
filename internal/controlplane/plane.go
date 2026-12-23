@@ -161,6 +161,7 @@ func New(ctx context.Context, opts Options) (*Plane, error) {
 		CertificateActive: registry.WorkloadCertificateActive,
 		CurrentClientCAs:  workloadTLS.CurrentClientCAs,
 		ExecutionControl:  controlService,
+		ServingNames:      opts.Config.Names,
 	})
 	if err != nil {
 		return nil, err

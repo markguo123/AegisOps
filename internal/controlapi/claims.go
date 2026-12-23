@@ -27,6 +27,10 @@ type Config struct {
 	CertificateActive CertificateActive
 	CurrentClientCAs  func(context.Context) (*x509.CertPool, error)
 	ExecutionControl  *executioncontrol.Service
+	// ServingNames is the operator allowlist for component listener certificates
+	// (platform.internal.names). Component dial names must be listed here before
+	// the API will sign them.
+	ServingNames []string
 }
 
 type Handler struct {
@@ -39,6 +43,7 @@ type Handler struct {
 	active     CertificateActive
 	currentCAs func(context.Context) (*x509.CertPool, error)
 	control    *executioncontrol.Service
+	serving    map[string]bool
 	mu         sync.Mutex
 	wake       map[string]chan struct{}
 }
@@ -53,7 +58,19 @@ func New(ledger store.ExecutionClaimAPIStore, cfg Config) (*Handler, error) {
 		cfg.CurrentClientCAs = cfg.Authority.CurrentClientCAs
 	}
 	return &Handler{ledger: ledger, runtime: cfg.Runtime, authority: cfg.Authority, instance: cfg.Instance, ca: cfg.ClientCAs.Clone(), domain: cfg.TrustDomain, active: cfg.CertificateActive, currentCAs: cfg.CurrentClientCAs, control: cfg.ExecutionControl,
-		wake: map[string]chan struct{}{"cluster_tool": make(chan struct{}), "sandbox": make(chan struct{}), "host": make(chan struct{}), "runtime": make(chan struct{})}}, nil
+		serving: servingSet(cfg.ServingNames),
+		wake:    map[string]chan struct{}{"cluster_tool": make(chan struct{}), "sandbox": make(chan struct{}), "host": make(chan struct{}), "runtime": make(chan struct{})}}, nil
+}
+
+func servingSet(names []string) map[string]bool {
+	set := make(map[string]bool, len(names))
+	for _, name := range names {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if token(name) {
+			set[name] = true
+		}
+	}
+	return set
 }
 
 // Notify is a delivery hook for committed outbox notifications. It grants no
@@ -143,11 +160,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	apiNotification := id.Role == "api" && r.URL.Path == "/internal/v1/notifications"
 	certificateRenewal := validServiceRole(id.Role) && strings.HasPrefix(r.URL.Path, "/internal/v1/workloads/") && strings.HasSuffix(r.URL.Path, "/certificates/renew")
 	runtimeRequest := id.Role == "runtime" && strings.HasPrefix(r.URL.Path, "/internal/v1/runs/")
+	peerServing := validServiceRole(id.Role) && strings.HasPrefix(r.URL.Path, "/internal/v1/workloads/") && strings.HasSuffix(r.URL.Path, "/serving-certificates")
 	if runtimeRequest {
 		h.runtimeRequest(w, r, id)
 		return
 	}
-	if executorFor(id.Role) == "" && !gatewayConsume && !gatewayAuthorize && !gatewayDispatch && !apiNotification && !certificateRenewal {
+	if executorFor(id.Role) == "" && !gatewayConsume && !gatewayAuthorize && !gatewayDispatch && !apiNotification && !certificateRenewal && !peerServing {
 		fail(w, r, 403, "PERMISSION_DENIED", "该组件角色不能领取或续租执行")
 		return
 	}
@@ -196,6 +214,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.authorizeTarget(w, r, leaseID)
 	case certificateRenewal:
 		h.renewCertificate(w, r, id)
+	case peerServing:
+		h.peerServingCertificate(w, r, id)
 	case r.URL.Path == "/internal/v1/notifications":
 		if !apiNotification {
 			fail(w, r, 403, "PERMISSION_DENIED", "该角色不能发送内部通知")

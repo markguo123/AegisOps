@@ -81,6 +81,17 @@ platform:
     instance: ""              # 本 API 副本标识，留空取主机名
     names: []                 # 组件拨号用的额外主机名/IP（如 Service 名），进监听证书 SAN
 
+  gateway:                    # V5 exec Gateway 独立进程（V5 S1）
+    enabled: false            # 与 API 分进程部署才开启；Gateway 是唯一持有目标集群凭据的组件
+    addr: ":9444"             # 组件网络监听地址（worker mTLS + API 撤权），不要对用户网络暴露
+    state_dir: ""             # 组件证书目录；enabled=true 时必填且须在持久卷上
+    trust_domain: aegisops.internal  # 必须与 platform.internal.trust_domain 一致
+    instance: ""              # 本 Gateway 副本标识，留空取主机名
+    names: []                 # 监听证书覆盖的拨号名；必须同时出现在 platform.internal.names 里
+    internal_api: ""          # 控制 API 的内部 https 基址（注册、续期、申请监听证书）
+    workload_id: ""           # 控制 API 中已登记的 Gateway 工作负载标识；
+                              # 一次性注册令牌只经 AEGISOPS_GATEWAY_BOOTSTRAP_TOKEN 注入
+
 # 落盘目录（静态键，非动态配置）：本机运行保持默认；容器部署换成可写卷挂载点。
 report:
   directory: "./reports"      # 报告目录（容器内 e.g. /reports）

@@ -46,11 +46,20 @@ func (p AuthorityProvider) load(ctx context.Context) (caState, string, error) {
 	if p.Settings == nil || p.Registry == nil || p.Cipher == nil || !token(p.TrustDomain) {
 		return caState{}, "", errors.New("workload CA storage unavailable")
 	}
-	row, err := p.Settings.Get(ctx, caGroup, caSetting)
+	return loadCAState(ctx, p.Settings, p.Cipher)
+}
+
+// loadCAState decrypts the stored CA state. Both the issuer and the read-only
+// trust reader use it so every component observes the same anchors.
+func loadCAState(ctx context.Context, settingsStore store.SettingsStore, cipher settings.SecretCipher) (caState, string, error) {
+	if settingsStore == nil || cipher == nil {
+		return caState{}, "", errors.New("workload CA storage unavailable")
+	}
+	row, err := settingsStore.Get(ctx, caGroup, caSetting)
 	if err != nil {
 		return caState{}, "", err
 	}
-	bytes, err := p.Cipher.Decrypt(row.Value)
+	bytes, err := cipher.Decrypt(row.Value)
 	if err != nil {
 		return caState{}, "", errors.New("workload CA decryption failed")
 	}
