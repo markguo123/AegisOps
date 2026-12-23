@@ -2,12 +2,16 @@ package k8sgateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/authz"
 )
+
+var ErrAuthorityUnavailable = errors.New("TOOL_UNAVAILABLE: target authority unavailable")
+var ErrDispatchConflict = errors.New("DISPATCH_CONFLICT: inspect the original dispatch; do not resend")
 
 // RequestAuthorizer is shared by client-go and subprocess channels. The context
 // loader owns identity/target binding; requests cannot select another principal.

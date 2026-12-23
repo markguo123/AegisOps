@@ -1,5 +1,51 @@
 # 借鉴来源登记
 
+<a id="v5-reuse"></a>
+## V5 开发复用索引（Codex / DSH）
+
+此处统一记录来源、版本、采用方式与禁用范围。只查当前步骤，按 05 的开发计划和对应技术契约交付。下方历史调研中的备选项目、示例和旧版本不产生实施任务。12 个对象不等于 12 项依赖。
+
+- **原版组件**用发行包或 SDK，固定版本并走公开接口。业务差异留在现有适配层。禁止复制组件内部包、改上游源码、维护补丁或依赖私有格式。
+- **设计参考**先跑已有行为测试。只对缺口提取允许使用的独立资产或移植算法与测试，不引入整套框架。未核对确切版本、文件许可、版权与 NOTICE 前仅参考行为。保留上游标识与修改说明，独立移植须如实注明。
+- **候选**仅在对应步骤用已有样例做小范围对照。省不下开发维护工作、要求增加常驻服务或改变安全边界时，停用候选并沿用原方案。禁止转而自建通用框架。已有能力满足就跳过。
+- 实际采用时在本页对应条目补版本或提交、文件、许可、平台落点、差异与测试依据。05 只记录结果。遇到冲突按产品契约收紧，不允许降低验收门槛。
+
+### S1 仅续接现有实现
+
+| 来源与方式 | 直接检查的代码 | 范围与停止条件 |
+|---|---|---|
+| Kubernetes 官方 Go 模块 · 原版 | `internal/controlapi/tls.go`、`internal/k8sgateway/exec_proxy.go` | 已调用 dynamiccertificates、UpgradeAwareHandler。检查证书轮换、专用端点、目标绑定与连接关闭。不得另写 TLS 文件监听器、升级协议或旁路代理。 |
+
+从 `internal/controlapi/permits.go` 追到 `internal/executioncontrol/service.go`，核对许可、权威授权与派发身份。撤权从 `internal/store/outbox_v21.go` 追到 `internal/notifications`、`internal/k8sgateway/revocations.go` 和 `streams.go`。这些是查找入口，尚不能据此认定生产链路接通。沿用现有数据库、通知和执行账，不引入新消息系统、身份平台或工作流。S1 不验证后续候选。
+
+### S2 至 1.7
+
+| 来源与方式 | 允许复用 | 边界 |
+|---|---|---|
+| [HolmesGPT](https://github.com/HolmesGPT/holmesgpt/blob/6a6a8b78761b7c5148a60cbba03be797f0a39314/holmes/core/conversations_worker/event_publisher.py) · 设计与测试 | S2 失败批次保序与刷新；1.5b 对照下方 12 文件表；2.1 见 03 专题存档 | 不接入外部执行器或第二套会话库，不继承上游自动批准 |
+| eventsource-parser · 原版候选 | S2 仅替换帧解析，版本与对照数据见下 | 保留取消、心跳、游标和重连，不重试发送用户请求 |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) · 设计 | 1.5b–1.6 澄清、计划变化、步骤聚合；先用现有问题卡与 ProcessGroup | 不移植自动继续、权限缓存或整个运行时 |
+| [Eino ADK](https://www.cloudwego.io/docs/eino/core_modules/eino_adk/agent_extension/) · 设计 | 1.5b 对照等待标识、中断后继续和重复恢复测试 | 现有 Runtime 和检查点足够时只补用例。禁止增加第二个 Runner 或存储 |
+| kstatus · 原版候选 | 1.5b 离线对照、1.7 资源状态验证，见 13 | 只读已有对象；Current 不能证明业务恢复，不升级整套 K8s 依赖 |
+| [Argo Rollouts Analysis](https://argo-rollouts.readthedocs.io/en/stable/features/analysis/) · 设计 | 13 的连续窗口、有效失败与无法判定 | 不部署 Controller，不覆盖用户目标或平台证据规则 |
+| [Promptfoo](https://www.promptfoo.dev/docs/providers/custom-script/) · 研发候选 | 按 14 用前三例验证本地批量运行和可比报告 | 不加入生产、不开云端上传，写入和真人审批仍由隔离验收负责 |
+
+### 2.1 至 2.3
+
+| 来源与方式 | 允许复用 | 边界 |
+|---|---|---|
+| kagent · 清单和测试 | 见下方 03 固定版本，选取摘要表达、模板更新及重启断言 | 保留 Job 后端，不安装整套 CRD |
+| [Blackbox Exporter](https://github.com/prometheus/blackbox_exporter) · 原版候选 | 仅当模板有协议缺口时，在隔离 Job 验证固定配置及受控调用 | 无法限制任意目标或重定向即放弃；不开放公共探测服务，不另写协议引擎 |
+| [Receptor](https://github.com/ansible/receptor) · 原版整体接入 | 平台端和节点端同版不同配置，按 03 完成选型验证 | 不自行实现传输和工作单元后端，失败暂停并记录 |
+| [AWX](https://github.com/ansible/awx/blob/devel/awx/main/tasks/receptor.py) · 仅参考 | 查询、取消和回执丢失的对照场景 | 浮动链接不作为复制基线。不部署 AWX，不照搬调度、授权或重投逻辑 |
+
+## V5 版本与隔离验证记录（按当时快照）
+
+- [HolmesGPT](https://github.com/HolmesGPT/holmesgpt/tree/6a6a8b78761b7c5148a60cbba03be797f0a39314) 本地快照，根许可 Apache-2.0。09、12、14 对照事件发布、工具循环、压缩与测试。样例位于 `tests/llm/fixtures/compaction/` 的 002、004、008。新增移植逐文件核对许可并登记，既有引用版本保持原记录。
+- Kubernetes v0.36.3 模块（Apache-2.0）已有依赖。07 对照 [升级代理](https://github.com/kubernetes/apimachinery/blob/v0.36.3/pkg/util/proxy/upgradeaware.go) 和 [证书动态加载](https://github.com/kubernetes/apiserver/tree/v0.36.3/pkg/server/dynamiccertificates)。03 的 [Receptor](https://github.com/ansible/receptor) 仍按原 PoC 选版。
+- [eventsource-parser](https://github.com/rexxars/eventsource-parser) 4.1.3，MIT，要求 Node ≥22.12。15 的两段切分隔离对照中，现有解析器通过 31/48，候选通过 48/48。未验证浏览器完整链路。
+- [cli-utils kstatus](https://github.com/kubernetes-sigs/cli-utils/tree/v0.37.2/pkg/kstatus/status) v0.37.2，Apache-2.0。复制本项目模块文件后在隔离目录运行上游状态包测试通过，client-go 与 apimachinery 保持 v0.36.3。13 的业务反例仍待验证。
+
 ## kagent Chat 输出与交互（方案 25 / ADR-055）
 
 - 来源：kagent，Apache-2.0；本地核查提交 `e3624635`（完整提交哈希以该次核查记录为准，不宣称随上游更新）。
@@ -92,3 +138,60 @@
 - [Codex App Server](https://developers.openai.com/codex/app-server/) 借鉴回合、条目与增量分离。复用已有 SSE v2 和执行身份，未复制协议实现。
 - [Claude 流式消息](https://platform.claude.com/docs/en/build-with-claude/streaming) 借鉴增量块与完整工具输入分离。只显示平台验证后的操作内容。
 - DSH 体验沿用本仓库 V4 ProcessGroup、ProcessStep、TaskStatusBar 与 PlanChecklist，按目标聚合调用。上述外部资料只借鉴交互机制，不引入运行时依赖。
+
+## V5 S1-A 内部领取接口（2026-12-23）
+
+后续 S1 增量复用现有 `outbox_v21`、事务辅助函数、`deploymentSpec` 与平台 `ClusterAuthorizer`。新增代次围栏、独立撤权查询、目标租约 resolver 与连接生命周期登记由本项目实现，无新增运行依赖。检查 HolmesGPT 本地提交 `6a6a8b78761b7c5148a60cbba03be797f0a39314` 的 `holmes/clients/robusta_client.py` 和 `tests/core/test_llm_rate_limit.py` 后，沿用本项目既有 outbox 退避与执行账，不移植其模型重试代码作为跨副本投递实现。Gateway 官方升级代理及动态证书库的正式接线仍待完成。
+
+- 复用本项目 `execution_v19` 的领取/恢复谓词、MySQL `SKIP LOCKED`、代次围栏和 Schema 21 `api_idempotency`。提取事务内领取与续租方法，使业务变更和回执原子提交；不增加队列框架或数据库驱动。
+- 使用 Go 标准库 `net/http`、`crypto/tls`、`crypto/x509`，依据[Go TLS 文档](https://pkg.go.dev/crypto/tls#ConnectionState)与[X.509 文档](https://pkg.go.dev/crypto/x509#Certificate.Verify)实现内部 CA 验证和证书 URI 身份绑定。URI 的 audience/role/instance 编码、注册状态检查和领取协议为本项目实现，不是上游身份系统的移植；生产证书生命周期与服务装配待完成。
+- 依据 [MySQL 8 字符串转换与比较](https://dev.mysql.com/doc/refman/8.0/en/cast-functions.html)，能力名/版本按字节比较，内部服务 principal、持有者与幂等键用摘要引用，避免现有大小写不敏感排序规则混淆不同标识。SQLite 保持自身精确匹配。
+
+## V5 专题来源存档（仅用于追溯，不扩充任务）
+
+### 12 工具循环与压缩
+
+| 上游文件 | AegisOps 落点与差异 |
+|---|---|
+| `holmes/plugins/prompts/generic_ask.jinja2` | 沿用扁平提示词、Toolset 与 Skill，提取缺失的诊断引导。查询和统计不强加根因追踪。 |
+| `holmes/core/tool_calling_llm.py`、`tests/test_tool_calling_llm.py` | 在 `internal/agent/loop.go` 对照未配对工具调用及恢复分支。先核对执行账，等待审批继续等待，结果未知的写操作不重发。 |
+| `holmes/core/truncation/compaction.py`、`tests/core/truncation/test_compaction.py` | 在现有 context、budget 与压缩模板中按缺口移植超长消息分块和大工具结果处理。压缩只影响模型上下文，保留最近用户目标、证据引用和未决动作。 |
+
+### 03 诊断与主机
+
+以下提交仅作为 03 的模板和测试参考。两个仓库的根许可证均为 Apache-2.0。实施时优先提取已满足语义的最小代码、模板和测试夹具，保留原版权头、许可证及适用的 NOTICE，标明修改，在仓库 CREDITS 中登记提交、文件、用途和改动。下表区分可复制的实现片段与需要适配的产品策略。
+
+| 来源与具体资产 | 采用方式与验收 |
+|---|---|
+| kagent [SandboxTemplate 类型](https://github.com/kagent-dev/kagent/blob/eb42f649/go/api/v1alpha3/sandboxtemplate_types.go) | 直接借鉴 workload.image 的 OCI digest 表达及上游校验正则，登记和审批共用。保留命名空间内策略引用语义。AegisOps 绑定批准时的策略版本，策略放宽需要重新批准。仅为一次性 Job 运行时无需安装整套 kagent CRD。 |
+| kagent [Sandbox 生命周期端到端测试](https://github.com/kagent-dev/kagent/blob/eb42f649/go/core/test/e2e/sandbox_test.go) | 直接采用 lifecycle、expiration、template revision retention、controller restart 四类测试场景，适配为 Runner 重启、已批准旧版本校验和 Job 清理。上游 Substrate 与本项目 Job 后端不同，复用断言语义。 |
+| HolmesGPT [Remediation Deployment](https://github.com/HolmesGPT/holmesgpt/blob/0e55d511c/helm/holmes/templates/mcp-servers/kubernetes-remediation/deployment.yaml) 与 [对应 RBAC](https://github.com/HolmesGPT/holmesgpt/blob/0e55d511c/helm/holmes/templates/mcp-servers/kubernetes-remediation/rbac.yaml) | 直接借鉴 Helm 中容器 securityContext、资源限制的适用片段，适配现有 Chart values。借鉴常规读与高权限工具分开启用的产品设计。Runner 的 Role 按实际 Job 生命周期收敛，目标业务集群访问继续逐用户校验。 |
+| HolmesGPT [诊断镜像规格](https://github.com/HolmesGPT/holmesgpt/blob/0e55d511c/specs/kubernetes-remediation-mcp.md) §3.1/§6.1–6.5、[目的地策略与出站 manifest](https://github.com/HolmesGPT/holmesgpt/blob/0e55d511c/docs/data-sources/builtin-toolsets/kubernetes-remediation-mcp.md)、[values.yaml](https://github.com/HolmesGPT/holmesgpt/blob/0e55d511c/helm/holmes/values.yaml) | 复用 `run_preapproved_diagnostic_image` 的机制：固定 tag 镜像白名单（netshoot v0.13 / busybox 1.37.0 / curlimages-curl 8.11.1）、服务端注入加固字段与诊断 Pod 标签、标识符防 flag 注入、创建前目的地拒绝表（含全部 IP 拼写与元数据主机名）、按标签选择的 Egress NetworkPolicy（DNS 规则带 `to:`、只放行 RFC1918）、可自纠拒绝文案。manifest 与拒绝表在文档内联，可直接提取。MCP 服务端实现位于独立仓库 `robusta-dev/holmes-mcp-integrations`（#24、#39），本地参考基线只含规格、文档与 Helm 值，仅补已有模板缺失的策略并登记来源。AegisOps 侧生效口径以03 探针小节为准：服务端逐次真人审批、Gateway/RBAC 授权、Job 后端、并发上限、等价性披露、能力与 root 按载荷分级。 |
+| AegisOps [执行许可](../internal/executor/kubectl_proxy.go)、[Gateway](../internal/k8sgateway/gateway.go)、[SQL 事务](../internal/store/tx.go) | Web 后端复用命令分析、typed 操作、Gateway 请求校验和 store 事务。Web 平台新增跨进程执行许可和受认证的 Gateway 入口，服务发现、工作领取与访问租约由平台侧装配。 |
+
+借鉴 IssuePilot 的设备身份、宿主进程回执和冻结制品流程，适配 AegisOps 独立部署及逐目标授权。AWS Systems Manager 的受管主机和 Run Command 可作为远程操作语义参考。[AWS Run Command](https://docs.aws.amazon.com/systems-manager/latest/userguide/run-command.html)
+
+### 09 写路径调研记录（历史对照，执行以 09 为准）
+
+| 机制 | HolmesGPT | kagent | DSH |
+|---|---|---|---|
+| 历史事实源 | SaaS 路径 append-only 事件表 `ConversationEvents`（`holmes/core/supabase_dal.py:95`）；CLI/API 路径无服务端持久化，history 由客户端传（`server.py:649`、`:812`） | 会话事件逐条独立 insert（`go/adk/pkg/session/session.go:236-296`）；task blob 单独 upsert（`go/adk/pkg/taskstore/store.go:94-131`） | append-only JSONL **就是唯一事实源**，模型历史由 `deriveMessages()` 从日志投影，无第二份历史 |
+| 内容与终态的耦合 | 事件写与状态更新是**两个独立 RPC**（`supabase_dal.py:1743`）；终态失败标 failed + 用户可见错误事件，**已 flush 内容不动** | 终态是独立 `TaskStatusUpdateEvent`，此前非 partial 消息已 durable；partial chunk 落库前剥离 | 崩溃的 turn "closed, never truncated"，读侧补 `interruptedTurnClosers` 合成结果，保证 resumed transcript 仍合法 |
+| 写失败处理 | 3 次指数退避（`supabase_dal.py:1695-1699`）；耗尽后**批次留内存，下次 flush 重试**（`conversations_worker/event_publisher.py:190-204`） | `AppendEvent` 用 detached context，"客户端断连不取消写"（`session.go:243-245`） | 失败批次**原序保留**在新事件之前、暂停自动定时器、下次显式 flush 立即重试 |
+| 遥测隔离 | 独立表 `HolmesUsageEvents` + daemon 线程 fire-and-forget，注释原文 "Telemetry must never block or break the response path"（`holmes/core/usage_recorder.py:8-9`） | — | 元数据在 `SessionHeader`，**out-of-log**，不进可回放状态 |
+| 并发归属 | `assignee + request_sequence` 服务端 fencing，不匹配抛 `ConversationReassignedError` 且**永不重试** | 较弱：`TaskVersion` 硬编码 1，`ON CONFLICT` + user 校验 | 每 id 操作串行化 + 单写者 handle |
+| 提交时机 | 约 1s 批量 flush，终态立即 flush（进程死只丢 ≤1s 未 flush） | 框架按事件驱动 Save（cadence 未 vendored，**待验证**） | checkpoint 策略：模型请求前、工具派发前、step 后强制 drain；200ms **有界合批**（非 debounce） |
+
+三家共同点只有三条：**内容先 durable 且独立于终态写；遥测绝不与回答同事务；写失败保留 + 重试，不是一次性判死。**
+
+## V5 S1 本轮增量复用落点（2026-12-23）
+
+沿用索引中 Kubernetes v0.36.3 原版 dynamiccertificates 与 UpgradeAwareHandler；本轮只补 API 首次 bootstrap HTTPS 配置、现有目标授权接口与通知适配，不复制或修改上游实现。真实 TLS 回归覆盖首次注册同键重放、普通路由拒绝匿名请求及证书动态加载。Gateway 权威授权复用内部 StoreStartReviewSource、ClusterAuthorizationChecker、ClusterLeaseResolver、authz 和 cluster.ExecutionVersion；运行和结果回执复用 api_idempotency/withChatTx/现有执行与检查点实现及 RedactJSONPayload。未新增中间件、工作流或后续阶段依赖；专用 exec 与真实目标转发仍按 S1 接续，不能从组件引用推断生产接通。
+
+## V5 S1 Gateway resolver 只读接线（2026-12-23）
+
+新增 internal/gatewayresolver 薄适配，直接复用现有 executioncontrol.TargetRequest/TargetDecision、cluster.ExecutionConfig/ExecutionVersion、workloadidentity.Authenticator 和 k8sgateway.NewInProcess。Kubernetes 原版公开接口仍为现有 v0.36.3（Apache-2.0）：apiserver/pkg/endpoints/request.RequestInfoFactory 与 client-go/tools/clientcmd.RESTConfigFromKubeConfig；无复制、Fork 或私有接口依赖，无新增 go.mod 依赖。测试入口 internal/controlapi/gateway_resolver_test.go，使用真实持久授权/凭据服务、mTLS HTTP 与 TLS 目标端点核对正常及异常行为。本步只接 Deployment v1 具名只读请求，写请求和生产部署装配另验。
+
+## V5 S1 受控写转发适配（2026-12-23）
+
+沿现有 execution_permits、目标租约、API 权威授权和 Gateway 通道增量接入 Deployment 扩缩容，无新增组件依赖。Kubernetes v0.36.3 原版公开接口：client-go/rest.HTTPClientFor、TransportFor/HTTPWrappersForConfig 的原有封装路径，apimachinery/pkg/util/net.RoundTripperWrapper；只通过公开接口取得底层标准 transport 的克隆，不修改或引用 trackedTransport 等私有类型。标准 net/http 的 Transport.Clone/TLSNextProto/DisableKeepAlives 用于写通道与登记的禁止自动重放，原认证/TLS 封装保留。JSON 快照校验、请求重建、归因注解和单次登记为 AegisOps 薄业务适配；证据见 gateway_dispatch_test.go、gateway_resolver_test.go。未引入其他阶段候选。

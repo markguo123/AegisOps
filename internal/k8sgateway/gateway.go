@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -44,9 +45,12 @@ type Gateway interface {
 
 // BoundTarget is private control-plane configuration, never an RPC payload.
 type BoundTarget struct {
-	Config    *rest.Config
-	Authorize func(*http.Request) error
-	Validate  func(context.Context) error
+	// Set only by the control-plane resolver whose Authorize verifies the full
+	// update against the current object and consumes durable dispatch admission.
+	ConstrainedUpdate bool
+	Config            *rest.Config
+	Authorize         func(*http.Request) error
+	Validate          func(context.Context) error
 }
 type TargetResolver func(context.Context, string) (BoundTarget, error)
 type inProcess struct{ resolve TargetResolver }
@@ -114,7 +118,7 @@ func (g *inProcess) Open(ctx context.Context, request OpenRequest) (Lease, error
 		r.Host = upstream.Host
 		for key := range r.Header {
 			lower := strings.ToLower(key)
-			if lower == "authorization" || lower == "cookie" || lower == "proxy-authorization" || strings.HasPrefix(lower, "impersonate-") || strings.HasPrefix(lower, "x-remote-") || strings.HasPrefix(lower, "x-forwarded-") {
+			if lower == "authorization" || lower == "cookie" || lower == "proxy-authorization" || lower == "idempotency-key" || lower == "x-idempotency-key" || strings.HasPrefix(lower, "impersonate-") || strings.HasPrefix(lower, "x-remote-") || strings.HasPrefix(lower, "x-forwarded-") || strings.HasPrefix(lower, "x-aegisops-") {
 				r.Header.Del(key)
 			}
 		}
@@ -145,15 +149,29 @@ func (g *inProcess) Open(ctx context.Context, request OpenRequest) (Lease, error
 		}
 		if target.Validate != nil {
 			if err := target.Validate(callCtx); err != nil {
+				if errors.Is(err, ErrAuthorityUnavailable) {
+					proxyError(w, 503, "TOOL_UNAVAILABLE: target authority unavailable")
+					return
+				}
 				proxyError(w, 403, "SCOPE_DENIED: execution context invalidated")
 				return
 			}
 		}
-		if err := proxyRequestPolicy(r, request.ReadOnly); err != nil {
-			proxyError(w, 403, err.Error())
-			return
+		if !(target.ConstrainedUpdate && !request.ReadOnly && r.Method == http.MethodPut) {
+			if err := proxyRequestPolicy(r, request.ReadOnly); err != nil {
+				proxyError(w, 403, err.Error())
+				return
+			}
 		}
 		if err := target.Authorize(r); err != nil {
+			if errors.Is(err, ErrDispatchConflict) {
+				proxyError(w, 409, err.Error())
+				return
+			}
+			if errors.Is(err, ErrAuthorityUnavailable) {
+				proxyError(w, 503, "TOOL_UNAVAILABLE: target authority unavailable")
+				return
+			}
 			proxyError(w, 403, err.Error())
 			return
 		}

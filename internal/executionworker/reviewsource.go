@@ -24,6 +24,16 @@ type StoreStartReviewSource struct {
 var _ StartReviewSource = StoreStartReviewSource{}
 
 func (s StoreStartReviewSource) ReviewStart(ctx context.Context, claim store.CanonicalExecutionClaim) (StartReview, error) {
+	return s.review(ctx, claim, false)
+}
+
+// ReviewAccess reuses the same authoritative checks for a claimed or running
+// execution. It never issues another lease while checking an existing access.
+func (s StoreStartReviewSource) ReviewAccess(ctx context.Context, claim store.CanonicalExecutionClaim) (StartReview, error) {
+	return s.review(ctx, claim, true)
+}
+
+func (s StoreStartReviewSource) review(ctx context.Context, claim store.CanonicalExecutionClaim, access bool) (StartReview, error) {
 	if s.Store == nil {
 		return StartReview{}, errors.New("execution start review store unavailable")
 	}
@@ -45,7 +55,7 @@ func (s StoreStartReviewSource) ReviewStart(ctx context.Context, claim store.Can
 
 	now := time.Now()
 	review := StartReview{
-		ClaimCurrent: state.Status == "claimed" && state.ClaimGeneration == claim.Fence.Generation &&
+		ClaimCurrent: (state.Status == "claimed" || access && state.Status == "running") && state.ClaimGeneration == claim.Fence.Generation &&
 			state.ClaimedBy.Valid && state.ClaimedBy.String == claim.Fence.WorkerID && state.LeaseUntil.Valid && state.LeaseUntil.Time.After(now),
 		CancelRequested:   state.Status == "canceling" || state.Status == "canceled",
 		CredentialVersion: state.CredentialVersion,
@@ -58,7 +68,7 @@ func (s StoreStartReviewSource) ReviewStart(ctx context.Context, claim store.Can
 			(!state.TaskID.Valid || state.TaskID.String == approval.TaskID) &&
 			(!state.RunID.Valid || state.RunID.String == approval.RunID),
 	}
-	if s.ResolveTargetLease != nil && review.ClaimCurrent && review.ApprovalValid && review.ActorActive &&
+	if !access && s.ResolveTargetLease != nil && review.ClaimCurrent && review.ApprovalValid && review.ActorActive &&
 		!review.CancelRequested && review.CredentialVersion != "" && review.CredentialVersion == claim.CredentialVersion &&
 		review.SpecDigest != "" && review.SpecDigest == claim.SpecDigest {
 		review.TargetLeaseRef, err = s.ResolveTargetLease(ctx, claim)

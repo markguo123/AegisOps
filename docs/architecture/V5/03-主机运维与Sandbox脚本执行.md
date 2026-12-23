@@ -2,6 +2,8 @@
 
 依赖[控制面执行契约](./02-Web平台服务拆分与运维控制面.md)。Runner 管理平台执行集群的隔离 Job；Host Executor 在已纳管主机上执行本机操作。平台下发的执行记录明确区分目标与运行身份，拒批或失败后不得改道。
 
+**执行边界。** 诊断模板与用户脚本共用 Job 后端。主机适配器持久关联 executionId、dispatchId 与 unitId。提交回执丢失先查询原作业，无法归因时进入待核对。
+
 ## Receptor 接入与升级约束
 
 平台与节点均原样运行上游发布的 Receptor。禁止 fork、维护补丁、嵌入内部包或依赖私有存储格式。平台适配器位于 Receptor 上层，通过公开接口提交、查询、取消和读取结果。节点端按固定工作类型调用独立的 AegisOps 执行程序，由它完成启动前授权和内容复核。
@@ -10,7 +12,7 @@
 
 ### 选型 PoC 清单与 go/no-go
 
-上游 Receptor 处于低维护状态，2.2 开工前必须先完成以下 PoC，全部通过才确认选型；任一项不满足且无配置级解法，即触发 no-go：
+2.2 开工前必须先完成以下 PoC，全部通过才确认选型；任一项不满足且无配置级解法，即触发 no-go：
 
 | 验证项 | 通过判据 |
 |---|---|
@@ -22,7 +24,7 @@
 | 新旧版本短期共存 | 固定版本升级顺序下在途作业不丢 |
 | 依赖与许可 | 上游发布的 Go 版本/依赖与交付链兼容，Apache-2.0 登记 CREDITS |
 
-**no-go 备选**：自建轻量节点 agent，复用同一设备 CA、执行契约（启动许可、回执、游标补报）与 07 派发协议，仅替换传输层；产品语义与安全边界不变。选型结论与证据记录到 05。
+**no-go 处理**：暂停该后端交付并记录失败证据。备选需另行决策，不自动启动自研节点通信。若批准更换后端，复用同一设备 CA、执行契约（启动许可、回执、游标补报）与 07 派发协议，仅替换传输层；产品语义与安全边界不变。选型结论与证据记录到 05。
 
 ## 脚本入口、依赖与文件
 
@@ -34,7 +36,7 @@
 
 **V5 纳管范围** 主机运维目标必须是已显式纳管的 Linux Kubernetes 节点。节点经 systemd+Receptor 主动出站 mTLS 连接平台，执行与授权复核通道不依赖 kubelet 或目标集群 API Server——这正是 kubelet 故障时仍可运维该节点的前提。非 k8s 纳管的独立 Linux 主机：数据模型（hosts 表）已预留登记能力，在满足主机→平台出站 mTLS 连通的前提下属后续按需扩展，V5 暂不提供。
 
-v5 采用上游 Receptor 可执行程序作为远程作业后端，固定交付版本并保留上游许可。平台侧和节点侧使用同一程序的不同配置；交付依赖为 Receptor、平台适配器和节点执行程序。IssuePilot 的设备身份、执行快照和回执设计作为业务语义参考。[Receptor 上游项目](https://github.com/ansible/receptor)
+v5 采用上游 Receptor 可执行程序作为远程作业后端，固定交付版本并保留上游许可。平台侧和节点侧使用同一程序的不同配置；交付依赖为 Receptor、平台适配器和节点执行程序。
 
 | 环节 | 实施契约 |
 |---|---|
@@ -110,7 +112,7 @@ Sandbox 的安全边界是**隔离、凭据作用域与网络出口**，不是�
 
 ### 平台内置诊断与验证模板（探针）
 
-Sandbox 承载两类载荷：**用户脚本**（上文）与**平台内置诊断/验证模板**（本节）。后者是平台随二进制交付的只读诊断与功能验证工具集，不是用户可编辑脚本，也不接受用户提交 PodSpec。机制复用 HolmesGPT `run_preapproved_diagnostic_image`（Apache-2.0），执行后端为 V5 Sandbox Job，审批为服务端逐次真人审批；来源与复用范围见本文末尾清单与 `docs/CREDITS.md`。
+Sandbox 承载用户脚本和平台内置诊断、验证模板。模板随平台交付，用户不能编辑执行代码或提交 PodSpec。每次运行均由服务端逐次取得真人审批，按载荷核验目的地和执行权限。
 
 **为什么需要**：功能与连通性验证所需的工具在业务容器里常缺失（精简镜像、distroless），而往业务 Pod 内安装工具或执行写入类测试会污染业务、改变被诊断对象。工具缺口由预批准诊断镜像补齐，不通过放宽业务容器内 exec 白名单解决：Pod exec 自动层只放行 `ps/top/df/ls/netstat/ss` 六类且排除 `cat` 与 `env`，其余按完整 argv 分类进入审批或硬拒。
 
@@ -164,17 +166,9 @@ Sandbox 承载两类载荷：**用户脚本**（上文）与**平台内置诊断
 
 **验收**：未登记目的地被拒；批准后目标替换被拒；元数据地址在各拼写下被拒且实测超时；`curl -L` 类重定向跟随被拒；以 `-` 开头的标识符被拒；投递后启动前撤权不启动；断网重连进入待核对而非重复启动；并发上限生效且 Quota 拒绝可被模型理解；Job 清理对账无泄漏；上传类测试按写审批并产生验证结论；业务容器缺工具时 v4 话术不假装已验证；label 级策略与 mesh 身份差异被标注为「待验证」；节点侧结果不得表述为业务 Pod 视角结论。
 
-## 上游借鉴与复用清单
+## 诊断协议与执行边界
 
-以以下提交为本次参考基线。两个仓库的根许可证均为 Apache-2.0。实施时优先提取已满足语义的最小代码、模板和测试夹具，保留原版权头、许可证及适用的 NOTICE，标明修改，在仓库 CREDITS 中登记提交、文件、用途和改动。下表区分可复制的实现片段与需要适配的产品策略。
-
-| 来源与具体资产 | 采用方式与验收 |
-|---|---|
-| kagent [SandboxTemplate 类型](https://github.com/kagent-dev/kagent/blob/eb42f649/go/api/v1alpha3/sandboxtemplate_types.go) | 直接借鉴 workload.image 的 OCI digest 表达及上游校验正则，登记和审批共用。保留命名空间内策略引用语义。AegisOps 绑定批准时的策略版本，策略放宽需要重新批准。仅为一次性 Job 运行时无需安装整套 kagent CRD。 |
-| kagent [Sandbox 生命周期端到端测试](https://github.com/kagent-dev/kagent/blob/eb42f649/go/core/test/e2e/sandbox_test.go) | 直接采用 lifecycle、expiration、template revision retention、controller restart 四类测试场景，适配为 Runner 重启、已批准旧版本校验和 Job 清理。上游 Substrate 与本项目 Job 后端不同，复用断言语义。 |
-| HolmesGPT [Remediation Deployment](https://github.com/HolmesGPT/holmesgpt/blob/0e55d511c/helm/holmes/templates/mcp-servers/kubernetes-remediation/deployment.yaml) 与 [对应 RBAC](https://github.com/HolmesGPT/holmesgpt/blob/0e55d511c/helm/holmes/templates/mcp-servers/kubernetes-remediation/rbac.yaml) | 直接借鉴 Helm 中容器 securityContext、资源限制的适用片段，适配现有 Chart values。借鉴常规读与高权限工具分开启用的产品设计。Runner 的 Role 按实际 Job 生命周期收敛，目标业务集群访问继续逐用户校验。 |
-| HolmesGPT [诊断镜像规格](https://github.com/HolmesGPT/holmesgpt/blob/0e55d511c/specs/kubernetes-remediation-mcp.md) §3.1/§6.1–6.5、[目的地策略与出站 manifest](https://github.com/HolmesGPT/holmesgpt/blob/0e55d511c/docs/data-sources/builtin-toolsets/kubernetes-remediation-mcp.md)、[values.yaml](https://github.com/HolmesGPT/holmesgpt/blob/0e55d511c/helm/holmes/values.yaml) | 复用 `run_preapproved_diagnostic_image` 的机制：固定 tag 镜像白名单（netshoot v0.13 / busybox 1.37.0 / curlimages-curl 8.11.1）、服务端注入加固字段与诊断 Pod 标签、标识符防 flag 注入、创建前目的地拒绝表（含全部 IP 拼写与元数据主机名）、按标签选择的 Egress NetworkPolicy（DNS 规则带 `to:`、只放行 RFC1918）、可自纠拒绝文案。manifest 与拒绝表在文档内联，可直接提取。MCP 服务端实现位于独立仓库 `robusta-dev/holmes-mcp-integrations`（#24、#39），本地参考基线只含规格、文档与 Helm 值，按规格重写 Go 版并登记来源。AegisOps 侧生效口径以上文探针小节为准：服务端逐次真人审批、Gateway/RBAC 授权、Job 后端、并发上限、等价性披露、能力与 root 按载荷分级。 |
-| AegisOps [执行许可](../../../internal/executor/kubectl_proxy.go)、[Gateway](../../../internal/k8sgateway/gateway.go)、[SQL 事务](../../../internal/store/tx.go) | Web 后端复用命令分析、typed 操作、Gateway 请求校验和 store 事务。Web 平台新增跨进程执行许可和受认证的 Gateway 入口，服务发现、工作领取与访问租约由平台侧装配。 |
+HTTP、DNS、TCP、TLS 等标准探测优先调用现成探测器，在受控 Job 内按冻结配置单次运行。只开放已登记的探测类型、目的地及参数，不暴露任意目标入口。将协议结果、超时及来源视角映射到现有证据，不能仅凭探测进程退出码判定业务恢复。现有模板能覆盖的场景不重复打包。若候选无法限制重定向、目的地或敏感输出，停用该路径，保留已验证模板。
 
 外部集成优先使用现成 MCP 服务。内部固定工具继续由现有 Go 服务提供，免去重新实现工具协议的工作。上游通用运维服务持有的权限不能替代 AegisOps 的 namespace 授权、Pod exec 完整 argv 分类与一次性许可和 Secret 专用通道。
 
@@ -183,7 +177,7 @@ Sandbox 承载两类载荷：**用户脚本**（上文）与**平台内置诊断
 
 先上线无凭据文件处理，再验证带 mysql 客户端镜像的只读数据库脚本、出站拒绝和凭据撤销；用隔离测试库核验权限与输出。节点执行按登记与吊销、只读诊断、逐次批准的维护操作、脚本快照四步推进。用单个测试节点验证内容替换、重复派发、断线补报、取消、升级回滚、卸载。最后演练总纲中的跨集群与主机维护任务，并保留部分失败证据。
 
-借鉴 IssuePilot 的设备身份、宿主进程回执和冻结制品流程，适配 AegisOps 独立部署及逐目标授权。AWS Systems Manager 的受管主机和 Run Command 可作为远程操作语义参考。[AWS Run Command](https://docs.aws.amazon.com/systems-manager/latest/userguide/run-command.html)
+设备身份、执行快照与宿主进程回执按同一目标关联。节点重连后核对原始回执，不能用新任务覆盖未知结果。
 
 ## 2.1 交付次序与业务验收
 

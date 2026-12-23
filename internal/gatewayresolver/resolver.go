@@ -1,0 +1,202 @@
+package gatewayresolver
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/k8s-ai/k8s-ai/internal/executioncontrol"
+	"github.com/k8s-ai/k8s-ai/internal/k8sgateway"
+	"github.com/k8s-ai/k8s-ai/internal/workloadidentity"
+	"k8s.io/apimachinery/pkg/util/sets"
+	krequest "k8s.io/apiserver/pkg/endpoints/request"
+	"k8s.io/client-go/tools/clientcmd"
+)
+
+type Credentials interface {
+	ExecutionConfig(context.Context, string) ([]byte, string, error)
+	ExecutionVersion(context.Context, string) (string, error)
+}
+
+// Binding carries references supplied by the authenticated execution channel.
+// Its target and permissions are resolved by API, never accepted from a tool.
+type Binding struct {
+	LeaseID, ExecutionID, ClusterID, SpecDigest string
+	PermitID, DispatchID                        string
+	Generation                                  int64
+}
+
+type Resolver struct {
+	Authority   HTTPAuthority
+	Credentials Credentials
+	Identity    workloadidentity.Authenticator
+}
+
+var requestInfo = krequest.RequestInfoFactory{APIPrefixes: sets.NewString("api", "apis"), GrouplessAPIPrefixes: sets.NewString("api")}
+
+func (r Resolver) authorize(ctx context.Context, b Binding, request *http.Request) (*executioncontrol.TargetDecision, error) {
+	if request == nil || request.URL == nil || request.Method != http.MethodGet && request.Method != http.MethodPut || request.URL.IsAbs() || request.URL.RawPath != "" || request.Header.Get("Upgrade") != "" || strings.Contains(request.URL.Path, "//") || strings.Contains(request.URL.Path, "..") || request.URL.RawQuery != "" || request.Method == "GET" && (request.ContentLength != 0 || len(request.TransferEncoding) != 0) {
+		return nil, ErrDenied
+	}
+	// HTTP/2 represents an empty GET with a non-nil request body. Require an
+	// explicitly empty framing and normalize it rather than relying on pointer
+	// equality with http.NoBody. No request payload is forwarded.
+	if request.Method == "GET" && request.Body != nil {
+		_ = request.Body.Close()
+		request.Body = http.NoBody
+	}
+	info, err := requestInfo.NewRequestInfo(request)
+	if err != nil || !info.IsResourceRequest || info.Verb != "get" && info.Verb != "update" || info.Name == "" || info.Subresource != "" || info.APIVersion != "v1" {
+		return nil, ErrDenied
+	}
+	input := executioncontrol.TargetRequest{ExecutionID: b.ExecutionID, Generation: b.Generation, SpecDigest: b.SpecDigest, ClusterID: b.ClusterID, Group: info.APIGroup, Resource: info.Resource, Subresource: info.Subresource, Namespace: info.Namespace, Name: info.Name, Verb: info.Verb}
+	decision, err := r.Authority.Authorize(ctx, b.LeaseID, input)
+	if err != nil {
+		return nil, err
+	}
+	c := decision.Constraints
+	if c.ClaimGeneration != b.Generation || c.SpecDigest != b.SpecDigest || c.CredentialVersion == "" || c.ActorID == "" || c.WorkerID == "" || c.Group != info.APIGroup || c.Resource != info.Resource || c.Namespace != info.Namespace || c.Name != info.Name || !slices.Contains(c.Verbs, info.Verb) {
+		return nil, ErrDenied
+	}
+	return decision, nil
+}
+
+// Resolve first checks API authority, then reads the embedded target credential.
+// Every proxied request rechecks authority synchronously; no allow cache or
+// business database is used here. Writes require single-use dispatch admission.
+func (r Resolver) Resolve(ctx context.Context, b Binding, initial *http.Request) (k8sgateway.BoundTarget, error) {
+	if r.Credentials == nil || !workloadidentity.Identifier(b.LeaseID) || !workloadidentity.Identifier(b.ExecutionID) || !workloadidentity.Identifier(b.ClusterID) || b.Generation <= 0 || b.SpecDigest == "" {
+		return k8sgateway.BoundTarget{}, ErrDenied
+	}
+	if initial == nil || initial.Method != "GET" || r.Identity.Audience != "gateway" || (b.PermitID != "" || b.DispatchID != "") && (!workloadidentity.Identifier(b.PermitID) || !workloadidentity.Identifier(b.DispatchID)) {
+		return k8sgateway.BoundTarget{}, ErrDenied
+	}
+	identity, err := r.Identity.Authenticate(ctx, initial.TLS)
+	if err != nil {
+		return k8sgateway.BoundTarget{}, identityFailure(err)
+	}
+	if identity.Role != "tool-executor" {
+		return k8sgateway.BoundTarget{}, ErrDenied
+	}
+	// The worker has an audience-specific certificate for Gateway. Bind it to
+	// the same role/instance's API principal used by the execution claim fence.
+	principal, _ := url.Parse(identity.Principal)
+	principal.Path = "/api/" + identity.Role + "/" + identity.Instance
+	digest := sha256.Sum256([]byte(principal.String()))
+	holder := "controlapi:" + hex.EncodeToString(digest[:])
+	decision, err := r.authorize(ctx, b, initial)
+	if err != nil {
+		return k8sgateway.BoundTarget{}, err
+	}
+	if decision.Constraints.WorkerID != holder {
+		return k8sgateway.BoundTarget{}, ErrDenied
+	}
+	data, version, err := r.Credentials.ExecutionConfig(ctx, b.ClusterID)
+	if err != nil {
+		return k8sgateway.BoundTarget{}, ErrUnavailable
+	}
+	defer clear(data)
+	if version != decision.Constraints.CredentialVersion {
+		return k8sgateway.BoundTarget{}, ErrDenied
+	}
+	config, err := clientcmd.RESTConfigFromKubeConfig(data)
+	if err != nil {
+		return k8sgateway.BoundTarget{}, ErrUnavailable
+	}
+	// The source is the existing portable, embedded-credential cluster adapter.
+	// Do not enable plugin execution or file credential refresh through this path.
+	if config.ExecProvider != nil || config.AuthProvider != nil || config.BearerTokenFile != "" || config.TLSClientConfig.CAFile != "" || config.TLSClientConfig.CertFile != "" || config.TLSClientConfig.KeyFile != "" {
+		return k8sgateway.BoundTarget{}, ErrDenied
+	}
+	if b.PermitID != "" {
+		config.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
+			t, err := freshTransport(rt)
+			if err != nil {
+				return failedTransport{}
+			}
+			return t
+		}
+	}
+	until := decision.ExpiresAt
+	validate := func(ctx context.Context) error {
+		if _, err := r.Identity.Authenticate(ctx, initial.TLS); err != nil {
+			return identityFailure(err)
+		}
+		if !time.Now().Before(until) {
+			return ErrDenied
+		}
+		current, err := r.Credentials.ExecutionVersion(ctx, b.ClusterID)
+		if err != nil {
+			return ErrUnavailable
+		}
+		if current != version {
+			return ErrDenied
+		}
+		return nil
+	}
+	return k8sgateway.BoundTarget{ConstrainedUpdate: b.PermitID != "" && decision.Constraints.Replicas != nil, Config: config, Validate: validate, Authorize: func(request *http.Request) error {
+		if err := validate(request.Context()); err != nil {
+			return err
+		}
+		current, err := r.authorize(request.Context(), b, request)
+		if err != nil {
+			return err
+		}
+		if current.Constraints.CredentialVersion != version {
+			return ErrDenied
+		}
+		if current.Constraints.WorkerID != holder {
+			return ErrDenied
+		}
+		if request.Method == "PUT" {
+			body, err := r.prepareUpdate(request.Context(), b, request, current, config)
+			if err != nil {
+				return err
+			}
+			if err := validate(request.Context()); err != nil {
+				return err
+			}
+			c := current.Constraints
+			input := executioncontrol.DispatchAdmission{TargetRequest: executioncontrol.TargetRequest{ExecutionID: b.ExecutionID, Generation: b.Generation, SpecDigest: b.SpecDigest, ClusterID: b.ClusterID, Group: c.Group, Resource: c.Resource, Namespace: c.Namespace, Name: c.Name, Verb: "update"}, PermitID: b.PermitID, DispatchID: b.DispatchID, BodyDigest: bodyDigest(body)}
+			if _, err := r.Authority.Admit(request.Context(), b.LeaseID, input); err != nil {
+				return err
+			}
+			request.Body = io.NopCloser(bytes.NewReader(body))
+			request.ContentLength = int64(len(body))
+			request.GetBody = nil
+			request.TransferEncoding = nil
+		}
+		return validate(request.Context())
+	}}, nil
+}
+
+func identityFailure(err error) error {
+	if errors.Is(err, workloadidentity.ErrUnauthenticated) || errors.Is(err, workloadidentity.ErrWrongAudience) {
+		return ErrDenied
+	}
+	return ErrUnavailable
+}
+
+// Open reuses the existing credential-stripping, loopback Gateway transport.
+// It returns only the restricted channel, never target credential material.
+func (r Resolver) Open(ctx context.Context, b Binding, initial *http.Request) (k8sgateway.Lease, error) {
+	target, err := r.Resolve(ctx, b, initial)
+	if err != nil {
+		return k8sgateway.Lease{}, err
+	}
+	gateway := k8sgateway.NewInProcess(func(_ context.Context, targetID string) (k8sgateway.BoundTarget, error) {
+		if targetID != b.ClusterID {
+			return k8sgateway.BoundTarget{}, ErrDenied
+		}
+		return target, nil
+	})
+	return gateway.Open(ctx, k8sgateway.OpenRequest{TargetID: b.ClusterID, ExecutionID: b.ExecutionID, ReadOnly: b.PermitID == ""})
+}

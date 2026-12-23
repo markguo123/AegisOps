@@ -143,7 +143,7 @@ func (s *dbStore) CreateRun(ctx context.Context, spec RunSpec) error {
 	})
 }
 
-const runClaimPredicate = "(status='pending' OR (status='claimed' AND lease_until<=?))"
+const runClaimPredicate = "(status='pending' OR (status IN ('claimed','running') AND lease_until<=?))"
 
 func (s *dbStore) ClaimRun(ctx context.Context, workerID string, lease time.Duration) (*RunClaim, error) {
 	if workerID == "" || lease < time.Millisecond {
@@ -151,33 +151,38 @@ func (s *dbStore) ClaimRun(ctx context.Context, workerID string, lease time.Dura
 	}
 	var claim *RunClaim
 	err := s.withChatTx(ctx, func(tx *sql.Tx) error {
-		now := executionNow()
-		query := "SELECT run_id,task_id,COALESCE(session_id,''),COALESCE(turn_id,''),input,model_id,skills,claim_generation,revision FROM task_runs WHERE " + runClaimPredicate + " ORDER BY created_at,run_id LIMIT 1"
-		if s.dialect.name() == "mysql" {
-			query += " FOR UPDATE SKIP LOCKED"
-		}
-		candidate := RunClaim{LeaseUntil: now.Add(lease).Truncate(time.Millisecond)}
-		spec := &candidate.RunSpec
-		err := tx.QueryRowContext(ctx, query, now).Scan(&spec.RunID, &spec.TaskID, &spec.SessionID, &spec.TurnID, &spec.Input, &spec.ModelID, &spec.Skills, &candidate.Fence.Generation, &candidate.Revision)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if err := executionAffected(ErrRunClaimConflict, tx.ExecContext, ctx, "UPDATE task_runs SET status='claimed',claimed_by=?,lease_until=?,claim_generation=claim_generation+1,revision=revision+1,updated_at=? WHERE run_id=? AND claim_generation=? AND revision=? AND "+runClaimPredicate, workerID, candidate.LeaseUntil, now, spec.RunID, candidate.Fence.Generation, candidate.Revision, now); err != nil {
-			return err
-		}
-		spec.Status = "claimed"
-		candidate.Fence = RunFence{RunID: spec.RunID, WorkerID: workerID, Generation: candidate.Fence.Generation + 1}
-		candidate.Revision++
-		claim = &candidate
-		return nil
+		var err error
+		claim, err = s.claimRunTx(ctx, tx, workerID, lease)
+		return err
 	})
 	if err != nil {
 		return nil, s.mapRunConflict(err)
 	}
 	return claim, nil
+}
+
+func (s *dbStore) claimRunTx(ctx context.Context, tx *sql.Tx, workerID string, lease time.Duration) (*RunClaim, error) {
+	now := executionNow()
+	query := "SELECT run_id,task_id,COALESCE(session_id,''),COALESCE(turn_id,''),input,model_id,skills,claim_generation,revision FROM task_runs WHERE " + runClaimPredicate + " ORDER BY created_at,run_id LIMIT 1"
+	if s.dialect.name() == "mysql" {
+		query += " FOR UPDATE SKIP LOCKED"
+	}
+	candidate := RunClaim{LeaseUntil: now.Add(lease).Truncate(time.Millisecond)}
+	spec := &candidate.RunSpec
+	err := tx.QueryRowContext(ctx, query, now).Scan(&spec.RunID, &spec.TaskID, &spec.SessionID, &spec.TurnID, &spec.Input, &spec.ModelID, &spec.Skills, &candidate.Fence.Generation, &candidate.Revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := executionAffected(ErrRunClaimConflict, tx.ExecContext, ctx, "UPDATE task_runs SET status='claimed',claimed_by=?,lease_until=?,claim_generation=claim_generation+1,revision=revision+1,updated_at=? WHERE run_id=? AND claim_generation=? AND revision=? AND "+runClaimPredicate, workerID, candidate.LeaseUntil, now, spec.RunID, candidate.Fence.Generation, candidate.Revision, now); err != nil {
+		return nil, err
+	}
+	spec.Status = "claimed"
+	candidate.Fence = RunFence{RunID: spec.RunID, WorkerID: workerID, Generation: candidate.Fence.Generation + 1}
+	candidate.Revision++
+	return &candidate, nil
 }
 
 func (s *dbStore) mapRunConflict(err error) error {

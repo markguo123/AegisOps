@@ -120,6 +120,12 @@ var _ AuthorizationChecker = ClusterAuthorizationChecker{}
 var _ ClusterAuthorizer = (*authz.Service)(nil)
 
 func (checker ClusterAuthorizationChecker) CheckStart(ctx context.Context, claim store.CanonicalExecutionClaim) (Authorization, error) {
+	return checker.check(ctx, claim, false)
+}
+func (checker ClusterAuthorizationChecker) CheckAccess(ctx context.Context, claim store.CanonicalExecutionClaim) (Authorization, error) {
+	return checker.check(ctx, claim, true)
+}
+func (checker ClusterAuthorizationChecker) check(ctx context.Context, claim store.CanonicalExecutionClaim, access bool) (Authorization, error) {
 	target, replicas, err := deploymentSpec(claim.ExecutionSpec)
 	if err != nil || claim.Recovery || claim.ExecutionID == "" || claim.Fence.ExecutionID != claim.ExecutionID || claim.Fence.Generation <= 0 || claim.ActorID == "" || claim.ApprovalID == "" {
 		return Authorization{}, nil
@@ -127,11 +133,22 @@ func (checker ClusterAuthorizationChecker) CheckStart(ctx context.Context, claim
 	if checker.Source == nil || checker.Authorizer == nil {
 		return Authorization{}, errors.New("cluster start authority unavailable")
 	}
-	review, err := checker.Source.ReviewStart(ctx, claim)
+	var review StartReview
+	if access {
+		source, ok := checker.Source.(interface {
+			ReviewAccess(context.Context, store.CanonicalExecutionClaim) (StartReview, error)
+		})
+		if !ok {
+			return Authorization{}, errors.New("cluster access authority unavailable")
+		}
+		review, err = source.ReviewAccess(ctx, claim)
+	} else {
+		review, err = checker.Source.ReviewStart(ctx, claim)
+	}
 	if err != nil {
 		return Authorization{}, err
 	}
-	if !review.ClaimCurrent || !review.ActorActive || !review.ApprovalValid || review.CancelRequested || review.SpecDigest == "" || review.SpecDigest != claim.SpecDigest || review.CredentialVersion == "" || review.CredentialVersion != claim.CredentialVersion || review.TargetLeaseRef == "" {
+	if !review.ClaimCurrent || !review.ActorActive || !review.ApprovalValid || review.CancelRequested || review.SpecDigest == "" || review.SpecDigest != claim.SpecDigest || review.CredentialVersion == "" || review.CredentialVersion != claim.CredentialVersion || (!access && review.TargetLeaseRef == "") {
 		return Authorization{}, nil
 	}
 	actions := []string{authz.ActionRead}

@@ -12,7 +12,14 @@ func proxyError(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "v1", "kind": "Status", "status": "Failure", "message": message, "reason": "Forbidden", "code": status})
+	reason := "Forbidden"
+	if status == http.StatusServiceUnavailable {
+		reason = "ServiceUnavailable"
+	}
+	if status == http.StatusConflict {
+		reason = "Conflict"
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "v1", "kind": "Status", "status": "Failure", "message": message, "reason": reason, "code": status})
 }
 
 // Security policy is distinct from the platform resource Authorizer. Creation

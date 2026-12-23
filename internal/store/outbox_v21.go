@@ -14,6 +14,7 @@ var ErrOutboxConflict = errors.New("store: outbox conflict")
 type OutboxEvent struct {
 	EventID, AggregateType, AggregateID, Type, Payload string
 	Revision                                           int64
+	ClaimGeneration                                    int64
 	CreatedAt, NextAttemptAt                           time.Time
 	Attempts                                           int
 	LeaseUntil, DeliveredAt                            sql.NullTime
@@ -34,13 +35,13 @@ type PlatformOutboxStore interface {
 
 var _ PlatformOutboxStore = (*dbStore)(nil)
 
-const outboxSelect = "SELECT event_id,aggregate_type,aggregate_id,revision,`type`,payload,created_at,next_attempt_at,attempts,lease_until,claimed_by,delivered_at FROM platform_outbox"
+const outboxSelect = "SELECT event_id,aggregate_type,aggregate_id,revision,`type`,payload,created_at,next_attempt_at,attempts,lease_until,claimed_by,delivered_at,claim_generation FROM platform_outbox"
 const outboxClaimable = "delivered_at IS NULL AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?)"
 
 func scanOutboxEvent(row scanner) (OutboxEvent, error) {
 	var e OutboxEvent
 	err := row.Scan(&e.EventID, &e.AggregateType, &e.AggregateID, &e.Revision, &e.Type, &e.Payload,
-		&e.CreatedAt, &e.NextAttemptAt, &e.Attempts, &e.LeaseUntil, &e.ClaimedBy, &e.DeliveredAt)
+		&e.CreatedAt, &e.NextAttemptAt, &e.Attempts, &e.LeaseUntil, &e.ClaimedBy, &e.DeliveredAt, &e.ClaimGeneration)
 	return e, err
 }
 
@@ -95,11 +96,12 @@ func (s *dbStore) ClaimOutboxEvent(ctx context.Context, workerID string, lease t
 		}
 		until := now.Add(lease).Truncate(time.Millisecond)
 		if err := executionAffected(ErrOutboxConflict, tx.ExecContext, ctx,
-			"UPDATE platform_outbox SET claimed_by=?,lease_until=? WHERE event_id=? AND "+outboxClaimable,
+			"UPDATE platform_outbox SET claimed_by=?,lease_until=?,claim_generation=claim_generation+1 WHERE event_id=? AND "+outboxClaimable,
 			workerID, until, e.EventID, now, now); err != nil {
 			return err
 		}
 		e.ClaimedBy = sql.NullString{String: workerID, Valid: true}
+		e.ClaimGeneration++
 		e.LeaseUntil = sql.NullTime{Time: until, Valid: true}
 		claimed = &e
 		return nil

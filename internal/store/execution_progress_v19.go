@@ -30,52 +30,62 @@ func (s *dbStore) SubmitExecutionResult(ctx context.Context, fence ExecutionFenc
 	}
 	input.ExecutionID = fence.ExecutionID
 	input.SubmittedBy = fence.WorkerID
-	var saved ExecutionResult
+	var saved *ExecutionResult
 	err := s.withChatTx(ctx, func(tx *sql.Tx) error {
-		status, _, until, err := s.lockCanonicalExecution(ctx, tx, fence)
-		if err != nil {
-			return err
-		}
-		saved = ExecutionResult{ExecutionID: fence.ExecutionID, ResultID: input.ResultID}
-		err = tx.QueryRowContext(ctx, `SELECT status,summary,evidence_refs,COALESCE(output_ref,''),submitted_by,created_at
- FROM execution_results WHERE execution_id=? AND result_id=?`, fence.ExecutionID, input.ResultID).Scan(&saved.Status, &saved.Summary, &saved.EvidenceRefs, &saved.OutputRef, &saved.SubmittedBy, &saved.CreatedAt)
-		if err == nil {
-			if saved.Status != input.Status || saved.Summary != input.Summary || saved.EvidenceRefs != input.EvidenceRefs || saved.OutputRef != input.OutputRef || saved.SubmittedBy != input.SubmittedBy {
-				return ErrExecutionResultConflict
-			}
-			return nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		now := executionNow()
-		if !until.Valid || !until.Time.After(now) || (status != "running" && status != "canceling") {
-			return ErrExecutionClaimConflict
-		}
-		var finishedAt any = now
-		switch input.Status {
-		case "succeeded", "failed", "canceled":
-		case "needs_review":
-			finishedAt = nil
-		default:
-			return ErrExecutionResultConflict
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO execution_results(execution_id,result_id,status,summary,evidence_refs,output_ref,submitted_by,created_at)
- VALUES (?,?,?,?,?,?,?,?)`, fence.ExecutionID, input.ResultID, input.Status, input.Summary, input.EvidenceRefs, optionalExecutionText(input.OutputRef), fence.WorkerID, now)
-		if err != nil {
-			return mapErr(err, "submit execution result")
-		}
-		if err := executionAffected(ErrExecutionClaimConflict, tx.ExecContext, ctx, `UPDATE executions SET status=?,result_summary=?,evidence_refs=?,
- finished_at=?,updated_at=?,revision=revision+1 WHERE execution_id=?`, input.Status, input.Summary, input.EvidenceRefs, finishedAt, now, fence.ExecutionID); err != nil {
-			return err
-		}
-		saved = input
-		saved.CreatedAt = now
-		return nil
+		var err error
+		saved, err = s.submitExecutionResultTx(ctx, tx, fence, input)
+		return err
 	})
+	return saved, err
+}
+
+func (s *dbStore) submitExecutionResultTx(ctx context.Context, tx *sql.Tx, fence ExecutionFence, input ExecutionResult) (*ExecutionResult, error) {
+	if input.ResultID == "" {
+		return nil, ErrExecutionResultConflict
+	}
+	input.ExecutionID = fence.ExecutionID
+	input.SubmittedBy = fence.WorkerID
+	var saved ExecutionResult
+
+	status, _, until, err := s.lockCanonicalExecution(ctx, tx, fence)
 	if err != nil {
 		return nil, err
 	}
+	saved = ExecutionResult{ExecutionID: fence.ExecutionID, ResultID: input.ResultID}
+	err = tx.QueryRowContext(ctx, `SELECT status,summary,evidence_refs,COALESCE(output_ref,''),submitted_by,created_at
+ FROM execution_results WHERE execution_id=? AND result_id=?`, fence.ExecutionID, input.ResultID).Scan(&saved.Status, &saved.Summary, &saved.EvidenceRefs, &saved.OutputRef, &saved.SubmittedBy, &saved.CreatedAt)
+	if err == nil {
+		if saved.Status != input.Status || saved.Summary != input.Summary || saved.EvidenceRefs != input.EvidenceRefs || saved.OutputRef != input.OutputRef || saved.SubmittedBy != input.SubmittedBy {
+			return nil, ErrExecutionResultConflict
+		}
+		return &saved, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	now := executionNow()
+	if !until.Valid || !until.Time.After(now) || (status != "running" && status != "canceling") {
+		return nil, ErrExecutionClaimConflict
+	}
+	var finishedAt any = now
+	switch input.Status {
+	case "succeeded", "failed", "canceled":
+	case "needs_review":
+		finishedAt = nil
+	default:
+		return nil, ErrExecutionResultConflict
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO execution_results(execution_id,result_id,status,summary,evidence_refs,output_ref,submitted_by,created_at)
+ VALUES (?,?,?,?,?,?,?,?)`, fence.ExecutionID, input.ResultID, input.Status, input.Summary, input.EvidenceRefs, optionalExecutionText(input.OutputRef), fence.WorkerID, now)
+	if err != nil {
+		return nil, mapErr(err, "submit execution result")
+	}
+	if err := executionAffected(ErrExecutionClaimConflict, tx.ExecContext, ctx, `UPDATE executions SET status=?,result_summary=?,evidence_refs=?,
+ finished_at=?,updated_at=?,revision=revision+1 WHERE execution_id=?`, input.Status, input.Summary, input.EvidenceRefs, finishedAt, now, fence.ExecutionID); err != nil {
+		return nil, err
+	}
+	saved = input
+	saved.CreatedAt = now
 	return &saved, nil
 }
 
