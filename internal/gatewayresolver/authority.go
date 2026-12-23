@@ -39,12 +39,8 @@ func (a HTTPAuthority) Admit(ctx context.Context, leaseID string, input executio
 }
 func (a HTTPAuthority) call(ctx context.Context, leaseID, action string, input any) (*executioncontrol.TargetDecision, error) {
 	endpoint, err := url.Parse(a.Endpoint)
-	principal, principalErr := url.Parse(a.Principal)
-	if a.Client == nil || err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || endpoint.RawPath != "" || endpoint.Path != "" && endpoint.Path != "/" || !workloadidentity.Identifier(leaseID) || principalErr != nil || principal.Scheme != "spiffe" || principal.Host == "" || principal.User != nil || principal.RawQuery != "" || principal.Fragment != "" || principal.RawPath != "" {
-		return nil, ErrUnavailable
-	}
-	parts := strings.Split(strings.TrimPrefix(principal.Path, "/"), "/")
-	if len(parts) != 3 || parts[0] != "api" || parts[1] != "api" || !workloadidentity.Identifier(parts[2]) {
+	principal, ok := pinnedPrincipal(a.Principal)
+	if a.Client == nil || err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || endpoint.RawPath != "" || endpoint.Path != "" && endpoint.Path != "/" || !workloadidentity.Identifier(leaseID) || !ok {
 		return nil, ErrUnavailable
 	}
 	endpoint.Path = "/internal/v1/access-leases/" + leaseID + "/" + action
@@ -80,7 +76,7 @@ func (a HTTPAuthority) call(ctx context.Context, leaseID, action string, input a
 		return nil, ErrUnavailable
 	}
 	identities := response.TLS.PeerCertificates[0].URIs
-	if len(identities) != 1 || identities[0].String() != a.Principal {
+	if len(identities) != 1 || !principalMatches(principal, identities[0].String()) {
 		return nil, ErrUnavailable
 	}
 	if action == "dispatch" && response.StatusCode == 409 {
@@ -106,4 +102,39 @@ func (a HTTPAuthority) call(ctx context.Context, leaseID, action string, input a
 		return nil, ErrDenied
 	}
 	return envelope.Data, nil
+}
+
+// pinnedPrincipal accepts either one exact API principal
+// (spiffe://{trustDomain}/api/api/{instance}) or the audience+role form
+// (spiffe://{trustDomain}/api/api), which pins every API replica behind the
+// Service. Gateway talks to a load-balanced Service, so pinning one replica's
+// instance name would reject whichever replica answers next.
+func pinnedPrincipal(raw string) (*url.URL, bool) {
+	principal, err := url.Parse(raw)
+	if err != nil || principal.Scheme != "spiffe" || principal.Host == "" || principal.User != nil || principal.RawQuery != "" || principal.Fragment != "" || principal.RawPath != "" {
+		return nil, false
+	}
+	parts := strings.Split(strings.TrimPrefix(principal.Path, "/"), "/")
+	switch {
+	case len(parts) == 2 && parts[0] == "api" && parts[1] == "api":
+		return principal, true
+	case len(parts) == 3 && parts[0] == "api" && parts[1] == "api" && workloadidentity.Identifier(parts[2]):
+		return principal, true
+	default:
+		return nil, false
+	}
+}
+
+// principalMatches compares the peer certificate identity with the pinned
+// principal. Any instance is accepted only when the pin itself omits it.
+func principalMatches(pin *url.URL, peer string) bool {
+	identity, err := url.Parse(peer)
+	if err != nil || identity.Scheme != "spiffe" || identity.Host != pin.Host || identity.User != nil || identity.RawQuery != "" || identity.Fragment != "" || identity.RawPath != "" {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(identity.Path, "/"), "/")
+	if len(parts) != 3 || parts[0] != "api" || parts[1] != "api" || !workloadidentity.Identifier(parts[2]) {
+		return false
+	}
+	return strings.TrimPrefix(pin.Path, "/") == "api/api" || identity.Path == pin.Path
 }

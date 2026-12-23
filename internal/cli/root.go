@@ -34,6 +34,7 @@ func NewRootCmd(deps Dependencies) *cobra.Command {
 	root.AddCommand(newMCPCmd(deps))
 	root.AddCommand(newChatCmd(deps))
 	root.AddCommand(newServerCmd(deps))
+	root.AddCommand(newGatewayCmd(deps))
 	root.AddCommand(newBlobsCmd(deps))
 	return root
 }
