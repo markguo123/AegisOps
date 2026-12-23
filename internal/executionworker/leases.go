@@ -21,12 +21,18 @@ type ClusterLeaseConstraints struct {
 	CredentialVersion string   `json:"credentialVersion"`
 	Group             string   `json:"group"`
 	Resource          string   `json:"resource"`
+	Subresource       string   `json:"subresource,omitempty"`
 	Verbs             []string `json:"verbs"`
 	Namespace         string   `json:"namespace"`
 	Name              string   `json:"name"`
 	UID               string   `json:"uid,omitempty"`
 	ResourceVersion   string   `json:"resourceVersion,omitempty"`
 	Replicas          *int32   `json:"replicas,omitempty"`
+	// pods/exec binding: the target Pod UID, resolved container and full argv
+	// digest are frozen here. The live container instance is verified by Gateway.
+	PodUID     string `json:"podUid,omitempty"`
+	Container  string `json:"container,omitempty"`
+	ArgvDigest string `json:"argvDigest,omitempty"`
 }
 
 var ErrCredentialVersionChanged = errors.New("cluster credential version changed")
@@ -43,12 +49,18 @@ type CredentialVersionSource interface {
 // Resolve plugs into StoreStartReviewSource.ResolveTargetLease. It reuses the
 // existing tool decoder and platform Authorizer before issuing the lease.
 func (r ClusterLeaseResolver) Resolve(ctx context.Context, claim store.CanonicalExecutionClaim) (string, error) {
-	target, replicas, err := deploymentSpec(claim.ExecutionSpec)
-	if err != nil || claim.Recovery || claim.ExecutionID != claim.Fence.ExecutionID || claim.SpecDigest == "" || claim.CredentialVersion == "" {
+	if claim.Recovery || claim.ExecutionID != claim.Fence.ExecutionID || claim.SpecDigest == "" || claim.CredentialVersion == "" {
 		return "", errUnsupportedClusterSpec
 	}
 	if r.Store == nil || r.Authorizer == nil || r.Credentials == nil {
 		return "", errors.New("cluster lease authority unavailable")
+	}
+	if claim.ExecutionSpec.ToolName == PodExecToolName || claim.ExecutionSpec.ToolName == PreparePodExecToolName {
+		return r.resolvePodExec(ctx, claim)
+	}
+	target, replicas, err := deploymentSpec(claim.ExecutionSpec)
+	if err != nil {
+		return "", errUnsupportedClusterSpec
 	}
 	version, err := r.Credentials.ExecutionVersion(ctx, target.ClusterID)
 	if err != nil {
@@ -69,12 +81,38 @@ func (r ClusterLeaseResolver) Resolve(ctx context.Context, claim store.Canonical
 	if replicas != nil {
 		constraints.Verbs = append(constraints.Verbs, "update")
 	}
+	return r.createLease(ctx, claim, target.ClusterID, constraints)
+}
+
+// resolvePodExec mints a create/pods/exec lease bound to the frozen Pod UID,
+// resolved container and argv digest. It is the only lease shape that carries a
+// subresource; every other target keeps an empty subresource.
+func (r ClusterLeaseResolver) resolvePodExec(ctx context.Context, claim store.CanonicalExecutionClaim) (string, error) {
+	target, err := podExecSpec(claim.ExecutionSpec)
+	if err != nil {
+		return "", err
+	}
+	version, err := r.Credentials.ExecutionVersion(ctx, target.ClusterID)
+	if err != nil {
+		return "", err
+	}
+	if version != claim.CredentialVersion {
+		return "", ErrCredentialVersionChanged
+	}
+	if err := r.Authorizer.Authorize(ctx, claim.ActorID, authz.Target{ClusterID: target.ClusterID, Namespace: target.Namespace, Resource: "/pods", Name: target.Name, Subresource: "exec", Actions: []string{authz.ActionExec}}); err != nil {
+		return "", err
+	}
+	constraints := ClusterLeaseConstraints{ActorID: claim.ActorID, WorkerID: claim.Fence.WorkerID, ClaimGeneration: claim.Fence.Generation, SpecDigest: claim.SpecDigest, CredentialVersion: claim.CredentialVersion, Group: target.Group, Resource: target.Resource, Subresource: "exec", Verbs: []string{"create"}, Namespace: target.Namespace, Name: target.Name, UID: target.UID, PodUID: target.PodUID, Container: target.Container, ArgvDigest: target.ArgvDigest}
+	return r.createLease(ctx, claim, target.ClusterID, constraints)
+}
+
+func (r ClusterLeaseResolver) createLease(ctx context.Context, claim store.CanonicalExecutionClaim, clusterID string, constraints ClusterLeaseConstraints) (string, error) {
 	encoded, err := json.Marshal(constraints)
 	if err != nil {
 		return "", err
 	}
 	until := minTime(claim.LeaseUntil, time.Now().UTC().Add(120*time.Second)).Truncate(time.Millisecond)
-	lease := store.TargetAccessLease{LeaseID: rand.Text(), ExecutionID: claim.ExecutionID, ClusterID: target.ClusterID, Constraints: string(encoded), ExpiresAt: until}
+	lease := store.TargetAccessLease{LeaseID: rand.Text(), ExecutionID: claim.ExecutionID, ClusterID: clusterID, Constraints: string(encoded), ExpiresAt: until}
 	if err := r.Store.CreateTargetAccessLease(ctx, claim.Fence, lease); err != nil {
 		return "", err
 	}

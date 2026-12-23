@@ -18,6 +18,7 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/workloadidentity"
 	"k8s.io/apimachinery/pkg/util/sets"
 	krequest "k8s.io/apiserver/pkg/endpoints/request"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
@@ -88,10 +89,7 @@ func (r Resolver) Resolve(ctx context.Context, b Binding, initial *http.Request)
 	}
 	// The worker has an audience-specific certificate for Gateway. Bind it to
 	// the same role/instance's API principal used by the execution claim fence.
-	principal, _ := url.Parse(identity.Principal)
-	principal.Path = "/api/" + identity.Role + "/" + identity.Instance
-	digest := sha256.Sum256([]byte(principal.String()))
-	holder := "controlapi:" + hex.EncodeToString(digest[:])
+	holder := holderFor(identity)
 	decision, err := r.authorize(ctx, b, initial)
 	if err != nil {
 		return k8sgateway.BoundTarget{}, err
@@ -107,14 +105,9 @@ func (r Resolver) Resolve(ctx context.Context, b Binding, initial *http.Request)
 	if version != decision.Constraints.CredentialVersion {
 		return k8sgateway.BoundTarget{}, ErrDenied
 	}
-	config, err := clientcmd.RESTConfigFromKubeConfig(data)
+	config, err := readTargetConfig(data)
 	if err != nil {
-		return k8sgateway.BoundTarget{}, ErrUnavailable
-	}
-	// The source is the existing portable, embedded-credential cluster adapter.
-	// Do not enable plugin execution or file credential refresh through this path.
-	if config.ExecProvider != nil || config.AuthProvider != nil || config.BearerTokenFile != "" || config.TLSClientConfig.CAFile != "" || config.TLSClientConfig.CertFile != "" || config.TLSClientConfig.KeyFile != "" {
-		return k8sgateway.BoundTarget{}, ErrDenied
+		return k8sgateway.BoundTarget{}, err
 	}
 	if b.PermitID != "" {
 		config.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
@@ -183,6 +176,28 @@ func identityFailure(err error) error {
 		return ErrDenied
 	}
 	return ErrUnavailable
+}
+
+// holderFor binds a Gateway-side caller identity to the same role/instance's
+// API principal used by the execution claim fence.
+func holderFor(identity workloadidentity.Identity) string {
+	principal, _ := url.Parse(identity.Principal)
+	principal.Path = "/api/" + identity.Role + "/" + identity.Instance
+	digest := sha256.Sum256([]byte(principal.String()))
+	return "controlapi:" + hex.EncodeToString(digest[:])
+}
+
+// readTargetConfig accepts only the portable embedded-credential adapter. It
+// never enables plugin execution or file credential refresh through this path.
+func readTargetConfig(data []byte) (*rest.Config, error) {
+	config, err := clientcmd.RESTConfigFromKubeConfig(data)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	if config.ExecProvider != nil || config.AuthProvider != nil || config.BearerTokenFile != "" || config.TLSClientConfig.CAFile != "" || config.TLSClientConfig.CertFile != "" || config.TLSClientConfig.KeyFile != "" {
+		return nil, ErrDenied
+	}
+	return config, nil
 }
 
 // Open reuses the existing credential-stripping, loopback Gateway transport.

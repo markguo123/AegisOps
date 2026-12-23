@@ -11,6 +11,8 @@ import (
 )
 
 // TargetRequest contains request facts, never caller-selected authorization.
+// For pods/exec the caller also supplies the live Pod UID, resolved container,
+// its current container instance and the argv digest it is about to send.
 type TargetRequest struct {
 	ExecutionID string `json:"executionId"`
 	Generation  int64  `json:"claimGeneration"`
@@ -22,6 +24,10 @@ type TargetRequest struct {
 	Namespace   string `json:"namespace"`
 	Name        string `json:"name"`
 	Verb        string `json:"verb"`
+	PodUID      string `json:"podUid,omitempty"`
+	Container   string `json:"container,omitempty"`
+	ContainerID string `json:"containerId,omitempty"`
+	ArgvDigest  string `json:"argvDigest,omitempty"`
 }
 
 type TargetDecision struct {
@@ -70,8 +76,15 @@ func (s *Service) AuthorizeTarget(ctx context.Context, leaseID string, request T
 		return nil, store.ErrExecutionClaimConflict
 	}
 	var bound executionworker.ClusterLeaseConstraints
-	if json.Unmarshal([]byte(lease.Constraints), &bound) != nil || bound.ActorID != claim.ActorID || bound.WorkerID != claim.Fence.WorkerID || bound.ClaimGeneration != claim.Fence.Generation || bound.SpecDigest != claim.SpecDigest || bound.CredentialVersion != claim.CredentialVersion || bound.Group != request.Group || bound.Resource != request.Resource || request.Subresource != "" || bound.Namespace != request.Namespace || bound.Name != request.Name || !slices.Contains(bound.Verbs, request.Verb) {
+	if json.Unmarshal([]byte(lease.Constraints), &bound) != nil || bound.ActorID != claim.ActorID || bound.WorkerID != claim.Fence.WorkerID || bound.ClaimGeneration != claim.Fence.Generation || bound.SpecDigest != claim.SpecDigest || bound.CredentialVersion != claim.CredentialVersion || bound.Group != request.Group || bound.Resource != request.Resource || bound.Subresource != request.Subresource || bound.Namespace != request.Namespace || bound.Name != request.Name || !slices.Contains(bound.Verbs, request.Verb) {
 		return nil, ErrAccessDenied
+	}
+	if bound.Subresource == "exec" {
+		// The Gateway must re-read the live Pod before asking, so an empty
+		// container instance or a changed Pod UID/container/argv is denied.
+		if request.Verb != "create" || bound.PodUID == "" || bound.PodUID != request.PodUID || bound.Container == "" || bound.Container != request.Container || bound.ArgvDigest == "" || bound.ArgvDigest != request.ArgvDigest || request.ContainerID == "" {
+			return nil, ErrAccessDenied
+		}
 	}
 	if err := s.checkAccess(ctx, claim); err != nil {
 		return nil, err

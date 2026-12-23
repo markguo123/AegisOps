@@ -3,9 +3,6 @@ package k8sgateway
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -14,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k8s-ai/k8s-ai/internal/cmdplan"
 	upstream "k8s.io/apimachinery/pkg/util/proxy"
 	"k8s.io/client-go/rest"
 )
@@ -187,12 +185,14 @@ func execQueryMatches(raw string, access ExecProxyAccess) bool {
 	if query.Get("stdin") != "false" || query.Get("tty") != "false" || query.Get("container") == "" || len(query["command"]) == 0 {
 		return false
 	}
-	bytes, err := json.Marshal(query["command"])
-	if err != nil || len(bytes) > 32<<10 {
+	bytes := 0
+	for _, argument := range query["command"] {
+		bytes += len(argument)
+	}
+	if bytes > 32<<10 {
 		return false
 	}
-	sum := sha256.Sum256(bytes)
-	return hex.EncodeToString(sum[:]) == access.ArgvDigest
+	return cmdplan.ArgvDigest(query["command"]) == access.ArgvDigest
 }
 
 type proxyConnections struct {

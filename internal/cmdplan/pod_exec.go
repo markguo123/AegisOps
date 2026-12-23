@@ -4,6 +4,8 @@ package cmdplan
 // categories from robusta-dev/holmes-mcp-integrations (kubernetes-remediation).
 // It is implemented against AegisOps' per-call human approval contract.
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +18,18 @@ import (
 )
 
 const PodExecPolicyVersion = "pod-diagnostics-v2"
+
+// ArgvDigest is the single canonical encoding shared by the API lease minter,
+// the Gateway exec proxy and its callers. Kubernetes carries the command as a
+// JSON string array in the query, so the digest is SHA-256 over that encoding.
+func ArgvDigest(argv []string) string {
+	encoded, err := json.Marshal(argv)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
 
 type PodExecRequest struct {
 	Namespace      string   `json:"namespace"`

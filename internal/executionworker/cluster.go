@@ -126,7 +126,13 @@ func (checker ClusterAuthorizationChecker) CheckAccess(ctx context.Context, clai
 	return checker.check(ctx, claim, true)
 }
 func (checker ClusterAuthorizationChecker) check(ctx context.Context, claim store.CanonicalExecutionClaim, access bool) (Authorization, error) {
-	target, replicas, err := deploymentSpec(claim.ExecutionSpec)
+	podExec := claim.ExecutionSpec.ToolName == PodExecToolName || claim.ExecutionSpec.ToolName == PreparePodExecToolName
+	var target deploymentTarget
+	var replicas *int32
+	var err error
+	if !podExec {
+		target, replicas, err = deploymentSpec(claim.ExecutionSpec)
+	}
 	if err != nil || claim.Recovery || claim.ExecutionID == "" || claim.Fence.ExecutionID != claim.ExecutionID || claim.Fence.Generation <= 0 || claim.ActorID == "" || claim.ApprovalID == "" {
 		return Authorization{}, nil
 	}
@@ -150,6 +156,16 @@ func (checker ClusterAuthorizationChecker) check(ctx context.Context, claim stor
 	}
 	if !review.ClaimCurrent || !review.ActorActive || !review.ApprovalValid || review.CancelRequested || review.SpecDigest == "" || review.SpecDigest != claim.SpecDigest || review.CredentialVersion == "" || review.CredentialVersion != claim.CredentialVersion || (!access && review.TargetLeaseRef == "") {
 		return Authorization{}, nil
+	}
+	if podExec {
+		podTarget, err := podExecSpec(claim.ExecutionSpec)
+		if err != nil {
+			return Authorization{}, nil
+		}
+		if err := checker.Authorizer.Authorize(ctx, claim.ActorID, authz.Target{ClusterID: podTarget.ClusterID, Namespace: podTarget.Namespace, Resource: "/pods", Name: podTarget.Name, Subresource: "exec", Actions: []string{authz.ActionExec}}); err != nil {
+			return Authorization{}, err
+		}
+		return Authorization{Allowed: true, TargetLeaseRef: review.TargetLeaseRef}, nil
 	}
 	actions := []string{authz.ActionRead}
 	if replicas != nil {
