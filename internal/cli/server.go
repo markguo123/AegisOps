@@ -16,6 +16,7 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/authz"
 	"github.com/k8s-ai/k8s-ai/internal/cluster"
 	"github.com/k8s-ai/k8s-ai/internal/config"
+	"github.com/k8s-ai/k8s-ai/internal/controlplane"
 	"github.com/k8s-ai/k8s-ai/internal/model"
 	"github.com/k8s-ai/k8s-ai/internal/server"
 	"github.com/k8s-ai/k8s-ai/internal/service"
@@ -75,9 +76,11 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 			// 集群端点返回 501；配置中心包含敏感键的写入整批拒绝（501），
 			// 非敏感配置仍可正常读写，其余平台能力不受影响。
 			var clusterSvc *cluster.Service
+			var platformCipher *cluster.Cipher
 			var providerCipher auth.ProviderCipher
 			var settingsOpts []settings.Option
 			if cipher, err := cluster.NewCipherFromEnv(); err == nil {
+				platformCipher = cipher
 				providerCipher = cipher
 				settingsOpts = append(settingsOpts, settings.WithCipher(cipher))
 				clusterSvc = cluster.New(st.Clusters(), st.Credentials(), cipher,
@@ -133,6 +136,34 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 				if binder, ok := scanSvc.(service.ReportArchiveBinder); ok {
 					binder.SetReportArchive(service.NewReportArchiveWriter(st, blobGW))
 				}
+			}
+			// V5 S1：服务间控制面（内部 mTLS 监听、组件身份签发、执行声明与许可路由）。
+			// 只在 platform.internal.enabled 显式打开时装配，默认形态不额外监听端口。
+			// 内部面的监听证书由进程内 CA 自签（CA 私钥加密存于数据库），因此这里不读
+			// 安装期证书文件；打开后缺少加密密钥或凭据版本源即配置错误，直接拒启，
+			// 不允许内部面半装配到运行期才失败。
+			runCtx, stopRun := context.WithCancel(cmd.Context())
+			defer stopRun()
+			var internalPlane *controlplane.Plane
+			var internalPlaneErr <-chan error
+			if cfg.Platform.Internal.Enabled {
+				if platformCipher == nil || clusterSvc == nil {
+					return fmt.Errorf("platform.internal.enabled requires AEGISOPS_ENC_KEY: the internal CA and component identities are stored encrypted")
+				}
+				internalPlane, err = controlplane.New(runCtx, controlplane.Options{
+					Config:     cfg.Platform.Internal,
+					Store:      st,
+					Cipher:     platformCipher,
+					Authorizer: authzSvc,
+					Versions:   clusterSvc,
+					Logger:     logger,
+				})
+				if err != nil {
+					return fmt.Errorf("assemble internal control plane: %w", err)
+				}
+				failures := make(chan error, 1)
+				go func() { failures <- internalPlane.Run(runCtx) }()
+				internalPlaneErr = failures
 			}
 			platformAccess := &service.PlatformAccess{Grants: authzSvc, Clusters: clusterSvc}
 			platformAccess.Observe = auditSvc.RecordKubernetesAccess
@@ -266,8 +297,14 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 			case <-cmd.Context().Done():
 				shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
+				// 内部面先停监听，避免对外 API 关闭后仍接受组件请求。
+				if internalPlane != nil {
+					_ = internalPlane.Shutdown(shutdownCtx)
+				}
 				_ = srv.Shutdown(shutdownCtx)
 				return nil
+			case err := <-internalPlaneErr:
+				return fmt.Errorf("internal control plane stopped: %w", err)
 			case err := <-errCh:
 				if errors.Is(err, http.ErrServerClosed) {
 					return nil

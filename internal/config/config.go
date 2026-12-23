@@ -315,6 +315,27 @@ type PlatformConfig struct {
 	Blobs PlatformBlobsConfig `mapstructure:"blobs"`
 	Auth  PlatformAuthConfig  `mapstructure:"auth"`
 	Exec  PlatformExecConfig  `mapstructure:"exec"`
+	// Internal 是 V5 内部服务面（组件 mTLS 控制 API）的静态启动参数。
+	Internal PlatformInternalConfig `mapstructure:"internal"`
+}
+
+// PlatformInternalConfig 控制内部服务面监听（V5 S1）。与 platform.server 分开
+// 监听是安全边界：业务 API 走用户网络，控制 API 只接受组件 mTLS 身份。
+// 证书不由运维预置：工作负载 CA 的私钥存在平台配置库里（加密），只有本进程
+// 能签发，因此本进程在 state_dir 里维护 ca.crt/server.crt/server.key 并在
+// 半寿命时自签续期；state_dir 必须落在持久卷上，否则重启会带出新的服务证书。
+type PlatformInternalConfig struct {
+	Enabled     bool   `mapstructure:"enabled"`
+	Addr        string `mapstructure:"addr"`
+	StateDir    string `mapstructure:"state_dir"`
+	TrustDomain string `mapstructure:"trust_domain"`
+	// Instance 标识本 API 副本；空值取主机名。工作负载主体形如
+	// spiffe://{trust_domain}/api/api/{instance}。
+	Instance string `mapstructure:"instance"`
+	// Names 是组件拨号时使用的额外主机名（DNS 或 IP），会写进监听证书 SAN。
+	// 实例名、主机名、localhost 与监听地址本身已自动包含；这里只补
+	// Service 名一类配置里看不出来的名字。
+	Names []string `mapstructure:"names"`
 }
 
 // PlatformExecConfig 控制命令执行通道（P6.3 / D-33 / ADR-044 v1.1）。
@@ -609,6 +630,12 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("platform.auth.oidc_allow_missing_nonce", false)
 	// 执行通道默认开启（D-33）：关闭是给无 shell 镜像变体的现场用的。
 	v.SetDefault("platform.exec.shell_enabled", true)
+	// 内部服务面默认关闭：单机/终端直用没有组件要连它，开着只是多一个监听端口。
+	v.SetDefault("platform.internal.enabled", false)
+	v.SetDefault("platform.internal.addr", ":9443")
+	v.SetDefault("platform.internal.state_dir", "")
+	v.SetDefault("platform.internal.trust_domain", "aegisops.internal")
+	v.SetDefault("platform.internal.instance", "")
 }
 
 func expandHome(path string) (string, error) {
@@ -666,6 +693,11 @@ func expandHomePaths(cfg *Config) error {
 		return err
 	}
 	cfg.Platform.Server.TLS.KeyFile = keyFile
+	stateDir, err := expandHome(cfg.Platform.Internal.StateDir)
+	if err != nil {
+		return err
+	}
+	cfg.Platform.Internal.StateDir = stateDir
 	return nil
 }
 
@@ -845,12 +877,56 @@ func (p PlatformConfig) Validate() error {
 	default:
 		return fmt.Errorf("platform.auth.session_store must be memory (persistent store not supported this phase)")
 	}
+	if p.Internal.Enabled {
+		if strings.TrimSpace(p.Internal.Addr) == "" {
+			return fmt.Errorf("platform.internal.addr must not be empty when platform.internal.enabled is true")
+		}
+		if strings.TrimSpace(p.Internal.StateDir) == "" {
+			return fmt.Errorf("platform.internal.state_dir must not be empty when platform.internal.enabled is true (it must be a persistent volume: it holds the internal CA bundle and listener certificate)")
+		}
+		if !validWorkloadName(p.Internal.TrustDomain) {
+			return fmt.Errorf("platform.internal.trust_domain must be a lowercase DNS-like token (letters, digits, dot, hyphen)")
+		}
+		if instance := strings.TrimSpace(p.Internal.Instance); instance != "" && !validWorkloadName(instance) {
+			return fmt.Errorf("platform.internal.instance must be a token (letters, digits, dot, hyphen, underscore)")
+		}
+		if len(p.Internal.Names) > 16 {
+			return fmt.Errorf("platform.internal.names must list at most 16 host names")
+		}
+		for _, name := range p.Internal.Names {
+			if !validWorkloadName(name) {
+				return fmt.Errorf("platform.internal.names contains an invalid host name %q", name)
+			}
+		}
+	}
 	// blob 后端放在最后校验：存储驱动与密钥的错误更靠近「服务起不来」的根因，
 	// 先报它们能让现场少绕一圈。
 	if err := p.Blobs.Validate(); err != nil {
 		return err
 	}
 	return nil
+}
+
+// validWorkloadName 是内部服务面标识的字符口径：SPIFFE 信任域与实例名都只允许
+// 小写字母数字加 . - _，且不得以分隔符开头结尾。放行集合刻意窄于 URL，避免
+// 把路径分隔符或百分号带进 spiffe:// 主体。
+func validWorkloadName(value string) bool {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" || len(value) > 128 {
+		return false
+	}
+	if strings.HasPrefix(value, ".") || strings.HasPrefix(value, "-") || strings.HasPrefix(value, "_") ||
+		strings.HasSuffix(value, ".") || strings.HasSuffix(value, "-") || strings.HasSuffix(value, "_") {
+		return false
+	}
+	for _, r := range value {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // validateMySQLDSN 校验 MySQL 连接串：非空且参数段带 parseTime=true。

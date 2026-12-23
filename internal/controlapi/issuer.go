@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -97,6 +98,49 @@ func (w WorkloadIssuer) renewIdentity(r *http.Request) (string, error) {
 		return "", errUnauthenticated
 	}
 	return fingerprint(leaf.Raw), nil
+}
+
+// IssueServing signs the API's own listener certificate. The workload CA private
+// key never leaves this process, so the API cannot enroll its serving identity
+// over HTTP: on a fresh install there is no certificate to authenticate that
+// request with. The identity is fixed to the api role and the caller supplies
+// only the listener's own public key and bounded host names; no caller-selected
+// role, posture or arbitrary SAN can reach this path. ServerAuth is required so
+// components can verify the listener certificate, and ClientAuth keeps the same
+// identity usable if it is ever presented to a peer.
+func (w WorkloadIssuer) IssueServing(instance string, key crypto.Signer, dnsNames []string, ips []net.IP) ([]byte, time.Time, error) {
+	if w.CA == nil || w.Signer == nil || !w.CA.IsCA || w.CA.KeyUsage&x509.KeyUsageCertSign == 0 || key == nil || !token(w.TrustDomain) || !token(instance) {
+		return nil, time.Time{}, errors.New("workload signing authority unavailable")
+	}
+	if len(dnsNames) > 16 || len(ips) > 16 {
+		return nil, time.Time{}, errors.New("invalid listener names")
+	}
+	for _, name := range dnsNames {
+		if !token(name) {
+			return nil, time.Time{}, errors.New("invalid listener name")
+		}
+	}
+	principal := "spiffe://" + w.TrustDomain + "/api/api/" + instance
+	u, err := url.Parse(principal)
+	if err != nil {
+		return nil, time.Time{}, errUnauthenticated
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	expires := now.Add(24 * time.Hour)
+	if expires.After(w.CA.NotAfter) {
+		expires = w.CA.NotAfter
+	}
+	if !expires.After(now) || now.Before(w.CA.NotBefore) {
+		return nil, time.Time{}, errors.New("workload CA requires rotation")
+	}
+	template := &x509.Certificate{NotBefore: now.Add(-5 * time.Second), NotAfter: expires, URIs: []*url.URL{u},
+		DNSNames: append([]string(nil), dnsNames...), IPAddresses: append([]net.IP(nil), ips...),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, template, w.CA, key.Public(), w.Signer)
+	if err != nil {
+		return nil, time.Time{}, errors.New("workload serving certificate signing failed")
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), expires, nil
 }
 
 func (w WorkloadIssuer) issue(ctx context.Context, id, bootstrapHash, renewFingerprint string, csrDER []byte) ([]byte, error) {

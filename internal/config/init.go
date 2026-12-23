@@ -73,6 +73,13 @@ platform:
     shell_enabled: true       # 含管道/串联/重定向的 shell 命令通道（D-33）：默认开启，
                               # 且这类命令一律经真人审批；仅无 shell 镜像变体
                               # （Dockerfile.distroless）部署时置 false
+  internal:                   # V5 内部服务面：组件 mTLS 控制 API（V5 S1）
+    enabled: false            # 单机/终端直用无需开启；多组件部署才需要
+    addr: ":9443"             # 只对组件网络暴露，不要与 platform.server.addr 混用
+    state_dir: ""             # CA 链与监听证书目录；enabled=true 时必填且须在持久卷上
+    trust_domain: aegisops.internal  # SPIFFE 信任域；改动会让已签发证书全部失效
+    instance: ""              # 本 API 副本标识，留空取主机名
+    names: []                 # 组件拨号用的额外主机名/IP（如 Service 名），进监听证书 SAN
 
 # 落盘目录（静态键，非动态配置）：本机运行保持默认；容器部署换成可写卷挂载点。
 report:
