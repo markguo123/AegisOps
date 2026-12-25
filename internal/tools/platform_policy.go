@@ -30,12 +30,6 @@ func (s AccessScope) policyCheck(name string, input json.RawMessage) error {
 	cluster := clusterOnlyTools[name]
 	action := authz.ActionRead
 	switch {
-	case name == "exec_pod":
-		r, err := cmdplan.DecodePodExec(input)
-		if err != nil {
-			return err
-		}
-		return s.Policy.Check(authz.Target{ClusterID: s.Policy.ClusterID, Namespace: r.Namespace, Resource: "/pods", Name: r.Pod, Actions: []string{authz.ActionExec}})
 	case name == "kubectl":
 		return s.commandPolicy(stringArg(args, "command"))
 	case name == "create_resource":
@@ -76,11 +70,11 @@ func (s AccessScope) target(ns string, cluster bool, act string) error {
 var resourceName = regexp.MustCompile("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
 
 func (s AccessScope) commandPolicy(cmd string) error {
-	if r, matched, err := cmdplan.ParsePodExec(cmd); matched {
+	if r, matched, err := cmdplan.ParseKubectlExec(cmd); matched {
 		if err != nil {
 			return err
 		}
-		return s.Policy.Check(authz.Target{ClusterID: s.Policy.ClusterID, Namespace: r.Namespace, Resource: "/pods", Name: r.Pod, Actions: []string{authz.ActionExec}})
+		return s.Policy.Check(authz.Target{ClusterID: s.Policy.ClusterID, Namespace: r.Namespace, Resource: "/pods", Name: r.Pod, Actions: []string{authz.ActionOperate}})
 	}
 	analysis := approval.AnalyzeCommand(cmd)
 	if analysis.Plan.ProvablyReadOnly {
@@ -185,7 +179,7 @@ func (s AccessScope) argvPolicy(a []string) error {
 	case "delete":
 		act = authz.ActionDestroy
 	case "exec":
-		act = authz.ActionExec
+		act = authz.ActionOperate
 	default:
 		return errUnproven
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,7 +19,6 @@ const (
 	ActionLogs       = "logs"
 	ActionOperate    = "operate"
 	ActionDestroy    = "destroy"
-	ActionExec       = "exec"
 	ActionSecretRead = "secret.read"
 	ActionShell      = "shell"
 )
@@ -135,7 +135,7 @@ func requiredActions(actions []string) []string {
 			out = append(out, ActionRead)
 		case ActionOperate:
 			out = append(out, ActionRead)
-		case ActionDestroy, ActionExec:
+		case ActionDestroy:
 			out = append(out, ActionRead, ActionOperate)
 		case ActionShell:
 			out = append(out, ActionRead, ActionOperate, ActionDestroy)
@@ -164,7 +164,7 @@ func (s *Service) EffectiveAccess(ctx context.Context, userID, clusterID string)
 	}
 	if role.Name == "admin" {
 		return &EffectiveAccess{ClusterID: clusterID, Rules: []AccessRule{
-			{ScopeType: ScopeNamespace, Namespaces: []string{"*"}, ResourceProfile: "builtin_namespaced", Actions: []string{ActionRead, ActionLogs, ActionOperate, ActionDestroy, ActionExec, ActionSecretRead}},
+			{ScopeType: ScopeNamespace, Namespaces: []string{"*"}, ResourceProfile: "builtin_namespaced", Actions: []string{ActionRead, ActionLogs, ActionOperate, ActionDestroy, ActionSecretRead}},
 			{ScopeType: ScopeCluster, ResourceProfile: "builtin_cluster", Actions: []string{ActionRead, ActionOperate, ActionDestroy, ActionShell}},
 		}}, nil
 	}
@@ -182,7 +182,7 @@ func (s *Service) EffectiveAccess(ctx context.Context, userID, clusterID string)
 			continue
 		}
 		a.Rules = append(a.Rules,
-			AccessRule{ScopeType: ScopeNamespace, Namespaces: []string{"*"}, ResourceProfile: "builtin_namespaced", Actions: []string{ActionRead, ActionLogs, ActionOperate, ActionExec, ActionSecretRead}, GrantID: b.ID, ExpiresAt: b.ExpiresAt},
+			AccessRule{ScopeType: ScopeNamespace, Namespaces: []string{"*"}, ResourceProfile: "builtin_namespaced", Actions: []string{ActionRead, ActionLogs, ActionOperate, ActionSecretRead}, GrantID: b.ID, ExpiresAt: b.ExpiresAt},
 			AccessRule{ScopeType: ScopeCluster, ResourceProfile: "builtin_cluster", Actions: []string{ActionRead, ActionOperate}, GrantID: b.ID, ExpiresAt: b.ExpiresAt})
 	}
 
@@ -192,7 +192,7 @@ func (s *Service) EffectiveAccess(ctx context.Context, userID, clusterID string)
 	}
 	for _, g := range delegated {
 		expires := g.ExpiresAt
-		a.Rules = append(a.Rules, AccessRule{ScopeType: ScopeNamespace, Namespaces: g.Namespaces, Actions: g.Actions, ResourceProfile: "builtin_namespaced", GrantID: g.ID, ExpiresAt: &expires})
+		a.Rules = append(a.Rules, AccessRule{ScopeType: ScopeNamespace, Namespaces: g.Namespaces, Actions: activeGrantActions(g.Actions), ResourceProfile: "builtin_namespaced", GrantID: g.ID, ExpiresAt: &expires})
 	}
 	for _, g := range grants {
 		if g.TargetType == store.GrantTargetHost || g.ClusterID != clusterID || (g.ExpiresAt != nil && !g.ExpiresAt.After(time.Now())) {
@@ -209,13 +209,22 @@ func (s *Service) EffectiveAccess(ctx context.Context, userID, clusterID string)
 		if containsString(actions, "*") {
 			continue
 		}
-		rule := AccessRule{ScopeType: g.ScopeType, Namespaces: ns, ResourceProfile: g.ResourceProfile, Actions: actions, GrantID: g.ID, ExpiresAt: g.ExpiresAt}
+		rule := AccessRule{ScopeType: g.ScopeType, Namespaces: ns, ResourceProfile: g.ResourceProfile, Actions: activeGrantActions(actions), GrantID: g.ID, ExpiresAt: g.ExpiresAt}
+		if len(rule.Actions) == 0 {
+			continue
+		}
 		if !validAccessRule(rule) {
 			return nil, fmt.Errorf("invalid resource grant %s", g.ID)
 		}
 		a.Rules = append(a.Rules, rule)
 	}
 	return a, nil
+}
+
+// activeGrantActions drops the retired action from historical grants without
+// granting operate or altering the stored audit record.
+func activeGrantActions(actions []string) []string {
+	return slices.DeleteFunc(slices.Clone(actions), func(action string) bool { return action == "exec" })
 }
 
 func validAccessRule(r AccessRule) bool {
@@ -248,7 +257,7 @@ func validAccessRule(r AccessRule) bool {
 	for _, action := range r.Actions {
 		switch action {
 		case ActionRead, ActionOperate, ActionDestroy:
-		case ActionLogs, ActionExec, ActionSecretRead:
+		case ActionLogs, ActionSecretRead:
 			if r.ScopeType != ScopeNamespace {
 				return false
 			}

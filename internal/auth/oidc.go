@@ -252,6 +252,9 @@ func (e *EnterpriseLogin) Configure(ctx context.Context, c ProviderConfig, testO
 		return err
 	}
 	if !c.Enabled || c.Issuer != e.cfg.Issuer || c.ClientID != e.cfg.ClientID || c.GroupsClaim != e.cfg.GroupsClaim || !slices.Equal(c.AllowedGroups, e.cfg.AllowedGroups) {
+		if e.auth.sessions != nil {
+			_ = e.auth.sessions.DeleteWebSessionsBySource(ctx, "oidc")
+		}
 		e.auth.mu.Lock()
 		for key, entry := range e.auth.tokens {
 			if entry.source == "oidc" {
@@ -510,7 +513,7 @@ func (e *EnterpriseLogin) Finish(ctx context.Context, key, state, code, sessionT
 	if id.Expiry.Before(expires) {
 		expires = id.Expiry
 	}
-	return e.auth.issue(u, "oidc", expires)
+	return e.auth.issue(ctx, u, "oidc", expires)
 }
 func (s *Service) HasExternalIdentity(ctx context.Context, id string) (bool, error) {
 	return s.users.HasExternalIdentity(ctx, id)

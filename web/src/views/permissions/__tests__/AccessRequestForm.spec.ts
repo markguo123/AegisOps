@@ -15,7 +15,7 @@ const policy: RequestCapabilities = {
   canConfigureCatalog: false,
   defaultDurationDays: 7,
   maxDurationDays: 30,
-  requestCapabilities: ['diagnose', 'operate', 'exec'],
+  requestCapabilities: ['diagnose', 'operate'],
 }
 beforeEach(() => {
   vi.mocked(accessCatalog).mockResolvedValue([])
@@ -37,16 +37,11 @@ describe('申请表单', () => {
     wrapper.unmount()
   })
 
-  it('exec 联动运维，取消运维同步取消 exec', async () => {
+  it('只提供统一运维权限', async () => {
     const wrapper = mount(AccessRequestForm, { props: { policy } })
     await flushPromises()
-    const labels = () => wrapper.findAll('label.el-checkbox')
-    const exec = labels().find((n) => n.text() === '容器内诊断')!
-    await exec.get('input').setValue(true)
-    const operate = labels().find((n) => n.text() === '创建与运维')!
-    expect((operate.get('input').element as HTMLInputElement).checked).toBe(true)
-    await operate.get('input').setValue(false)
-    expect((exec.get('input').element as HTMLInputElement).checked).toBe(false)
+    expect(wrapper.text()).toContain('创建与运维')
+    expect(wrapper.text()).not.toContain('容器内诊断')
     wrapper.unmount()
   })
 

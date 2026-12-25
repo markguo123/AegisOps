@@ -150,8 +150,9 @@ type LogOptions struct {
 // ScanOptions is the CLI/Server/CronJob-shared execution contract passed to
 // service.ScanService.Run.
 type ScanOptions struct {
-	DiagnosticTarget *ResourceRef              `json:"-" mapstructure:"-"`
-	RequestCheck     func(*http.Request) error `json:"-" mapstructure:"-"`
+	WrapTransport    func(http.RoundTripper) http.RoundTripper `json:"-" mapstructure:"-"`
+	DiagnosticTarget *ResourceRef                              `json:"-" mapstructure:"-"`
+	RequestCheck     func(*http.Request) error                 `json:"-" mapstructure:"-"`
 	// Kubernetes connection.
 	Kubeconfig string
 	Context    string

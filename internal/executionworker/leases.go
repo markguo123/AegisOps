@@ -30,9 +30,10 @@ type ClusterLeaseConstraints struct {
 	Replicas          *int32   `json:"replicas,omitempty"`
 	// pods/exec binding: the target Pod UID, resolved container and full argv
 	// digest are frozen here. The live container instance is verified by Gateway.
-	PodUID     string `json:"podUid,omitempty"`
-	Container  string `json:"container,omitempty"`
-	ArgvDigest string `json:"argvDigest,omitempty"`
+	PodUID      string `json:"podUid,omitempty"`
+	Container   string `json:"container,omitempty"`
+	ContainerID string `json:"containerId,omitempty"`
+	ArgvDigest  string `json:"argvDigest,omitempty"`
 }
 
 var ErrCredentialVersionChanged = errors.New("cluster credential version changed")
@@ -55,7 +56,7 @@ func (r ClusterLeaseResolver) Resolve(ctx context.Context, claim store.Canonical
 	if r.Store == nil || r.Authorizer == nil || r.Credentials == nil {
 		return "", errors.New("cluster lease authority unavailable")
 	}
-	if claim.ExecutionSpec.ToolName == PodExecToolName || claim.ExecutionSpec.ToolName == PreparePodExecToolName {
+	if claim.ExecutionSpec.ToolName == KubectlToolName {
 		return r.resolvePodExec(ctx, claim)
 	}
 	target, replicas, err := deploymentSpec(claim.ExecutionSpec)
@@ -99,10 +100,10 @@ func (r ClusterLeaseResolver) resolvePodExec(ctx context.Context, claim store.Ca
 	if version != claim.CredentialVersion {
 		return "", ErrCredentialVersionChanged
 	}
-	if err := r.Authorizer.Authorize(ctx, claim.ActorID, authz.Target{ClusterID: target.ClusterID, Namespace: target.Namespace, Resource: "/pods", Name: target.Name, Subresource: "exec", Actions: []string{authz.ActionExec}}); err != nil {
+	if err := r.Authorizer.Authorize(ctx, claim.ActorID, authz.Target{ClusterID: target.ClusterID, Namespace: target.Namespace, Resource: "/pods", Name: target.Name, Subresource: "exec", Actions: []string{authz.ActionOperate}}); err != nil {
 		return "", err
 	}
-	constraints := ClusterLeaseConstraints{ActorID: claim.ActorID, WorkerID: claim.Fence.WorkerID, ClaimGeneration: claim.Fence.Generation, SpecDigest: claim.SpecDigest, CredentialVersion: claim.CredentialVersion, Group: target.Group, Resource: target.Resource, Subresource: "exec", Verbs: []string{"create"}, Namespace: target.Namespace, Name: target.Name, UID: target.UID, PodUID: target.PodUID, Container: target.Container, ArgvDigest: target.ArgvDigest}
+	constraints := ClusterLeaseConstraints{ActorID: claim.ActorID, WorkerID: claim.Fence.WorkerID, ClaimGeneration: claim.Fence.Generation, SpecDigest: claim.SpecDigest, CredentialVersion: claim.CredentialVersion, Group: target.Group, Resource: target.Resource, Subresource: "exec", Verbs: []string{"create", "get"}, Namespace: target.Namespace, Name: target.Name, UID: target.UID, PodUID: target.PodUID, Container: target.Container, ContainerID: target.ContainerID, ArgvDigest: target.ArgvDigest}
 	return r.createLease(ctx, claim, target.ClusterID, constraints)
 }
 

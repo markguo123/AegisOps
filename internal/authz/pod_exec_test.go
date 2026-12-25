@@ -2,14 +2,15 @@ package authz
 
 import (
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
 func TestPodExecHTTPGuard(t *testing.T) {
 	for _, exec := range []bool{false, true} {
-		actions := []string{ActionRead, ActionOperate}
+		actions := []string{ActionRead}
 		if exec {
-			actions = append(actions, ActionExec)
+			actions = append(actions, ActionOperate)
 		}
 		a := EffectiveAccess{ClusterID: "c", Rules: []AccessRule{{ScopeType: ScopeNamespace, Namespaces: []string{"team"}, ResourceProfile: "builtin_namespaced", Actions: actions}}}
 		for _, tc := range []struct {
@@ -23,5 +24,20 @@ func TestPodExecHTTPGuard(t *testing.T) {
 	}
 	if err := (EffectiveAccess{}).CheckRequest(httptest.NewRequest("GET", "/version", nil)); err == nil {
 		t.Fatal("report-only user received discovery access")
+	}
+}
+
+func TestLegacyExecGrantDoesNotAddOperate(t *testing.T) {
+	for _, tc := range []struct {
+		input []string
+		want  string
+	}{
+		{[]string{"exec"}, ""},
+		{[]string{"read", "exec"}, "read"},
+		{[]string{"read", "operate", "exec"}, "read,operate"},
+	} {
+		if got := strings.Join(activeGrantActions(tc.input), ","); got != tc.want {
+			t.Fatalf("actions %v: got %q want %q", tc.input, got, tc.want)
+		}
 	}
 }

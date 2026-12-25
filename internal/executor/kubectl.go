@@ -111,7 +111,7 @@ func (r *Runner) RunKubectl(ctx context.Context, command string) (Result, error)
 			"确需查看明文时用 get_secret_value（按 key、审批或配置授权、仅当前轮模型可见）。" +
 			"敏感数据不进入 LLM 上下文")
 	}
-	if req, matched, err := cmdplan.ParsePodExec(command); matched {
+	if req, matched, err := cmdplan.ParseKubectlExec(command); matched {
 		if err != nil {
 			return Result{Command: command}, err
 		}

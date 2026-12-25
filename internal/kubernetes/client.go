@@ -33,13 +33,14 @@ import (
 
 // Options configure cluster access.
 type Options struct {
-	RequestCheck func(*http.Request) error `json:"-" mapstructure:"-"`
-	Kubeconfig   string
-	Context      string
-	InCluster    bool
-	Timeout      time.Duration
-	QPS          float32
-	Burst        int
+	WrapTransport func(http.RoundTripper) http.RoundTripper `json:"-" mapstructure:"-"`
+	RequestCheck  func(*http.Request) error                 `json:"-" mapstructure:"-"`
+	Kubeconfig    string
+	Context       string
+	InCluster     bool
+	Timeout       time.Duration
+	QPS           float32
+	Burst         int
 }
 
 // Client implements scanner.Reader with a typed read-only clientset.
@@ -138,6 +139,9 @@ func (t checkedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func applyLimits(rc *rest.Config, opts Options) {
+	if opts.WrapTransport != nil {
+		rc.Wrap(opts.WrapTransport)
+	}
 	if opts.RequestCheck != nil {
 		rc.Wrap(func(next http.RoundTripper) http.RoundTripper { return checkedTransport{next, opts.RequestCheck} })
 	}

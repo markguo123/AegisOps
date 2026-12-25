@@ -11,6 +11,7 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/executor"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 )
 
 var errUnsupportedClusterSpec = errors.New("unsupported cluster execution specification")
@@ -53,6 +54,8 @@ type ClusterRunner interface {
 }
 
 type ClusterDispatcher struct {
+	// Gateway supplies a worker mTLS configuration for the Gateway origin.
+	Gateway func(context.Context) (*rest.Config, error)
 	Resolve func(context.Context, DispatchRequest) (ClusterRunner, error)
 }
 
@@ -61,12 +64,18 @@ var _ ClusterRunner = (*executor.Runner)(nil)
 
 func (dispatcher ClusterDispatcher) Dispatch(ctx context.Context, request DispatchRequest) (Outcome, error) {
 	spec, permit := request.Claim.ExecutionSpec, request.Permit
+	if request.Claim.Recovery || !permit.ConsumedAt.Valid || permit.DispatchID == "" || permit.TargetLeaseRef == "" || permit.ExecutionID != spec.ExecutionID || permit.SpecDigest != spec.SpecDigest || permit.ClaimGeneration != request.Claim.Fence.Generation {
+		return Outcome{}, errors.New("invalid cluster dispatch authorization")
+	}
+	if spec.ToolName == KubectlToolName {
+		return dispatcher.dispatchKubectlExec(ctx, request)
+	}
 	target, replicas, err := deploymentSpec(spec)
 	if err != nil {
 		return Outcome{}, err
 	}
-	if request.Claim.Recovery || dispatcher.Resolve == nil || !permit.ConsumedAt.Valid || permit.DispatchID == "" || permit.TargetLeaseRef == "" || permit.ExecutionID != spec.ExecutionID || permit.SpecDigest != spec.SpecDigest || permit.ClaimGeneration != request.Claim.Fence.Generation {
-		return Outcome{}, errors.New("invalid cluster dispatch authorization")
+	if dispatcher.Resolve == nil {
+		return Outcome{}, errors.New("cluster executor unavailable")
 	}
 	runner, err := dispatcher.Resolve(ctx, request)
 	if err != nil || runner == nil {
@@ -126,7 +135,7 @@ func (checker ClusterAuthorizationChecker) CheckAccess(ctx context.Context, clai
 	return checker.check(ctx, claim, true)
 }
 func (checker ClusterAuthorizationChecker) check(ctx context.Context, claim store.CanonicalExecutionClaim, access bool) (Authorization, error) {
-	podExec := claim.ExecutionSpec.ToolName == PodExecToolName || claim.ExecutionSpec.ToolName == PreparePodExecToolName
+	podExec := claim.ExecutionSpec.ToolName == KubectlToolName
 	var target deploymentTarget
 	var replicas *int32
 	var err error
@@ -162,7 +171,7 @@ func (checker ClusterAuthorizationChecker) check(ctx context.Context, claim stor
 		if err != nil {
 			return Authorization{}, nil
 		}
-		if err := checker.Authorizer.Authorize(ctx, claim.ActorID, authz.Target{ClusterID: podTarget.ClusterID, Namespace: podTarget.Namespace, Resource: "/pods", Name: podTarget.Name, Subresource: "exec", Actions: []string{authz.ActionExec}}); err != nil {
+		if err := checker.Authorizer.Authorize(ctx, claim.ActorID, authz.Target{ClusterID: podTarget.ClusterID, Namespace: podTarget.Namespace, Resource: "/pods", Name: podTarget.Name, Subresource: "exec", Actions: []string{authz.ActionOperate}}); err != nil {
 			return Authorization{}, err
 		}
 		return Authorization{Allowed: true, TargetLeaseRef: review.TargetLeaseRef}, nil

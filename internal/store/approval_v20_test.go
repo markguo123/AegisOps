@@ -21,7 +21,7 @@ func runV20ApprovalLifecycle(t *testing.T, db *dbStore) {
 		t.Helper()
 		mustV20(t, db.CreateRun(ctx, runSpecV20(id)))
 		return ApprovalSpec{
-			ApprovalID: id, TaskID: "task", RunID: id, Proposer: "runtime",
+			ApprovalID: id, TaskID: "task", OriginType: "task", RunID: id, Proposer: "runtime",
 			ActorID: "owner", SpecDigest: "digest", ExecutionIDs: ids,
 		}
 	}

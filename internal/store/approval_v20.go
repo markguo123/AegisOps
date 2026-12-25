@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 var ErrApprovalConflict = errors.New("store: approval conflict")
 
 type ApprovalSpec struct {
+	SessionID, OriginType, GoalID                                                 string
+	GoalVersion                                                                   int64
 	ApprovalID, TaskID, RunID, Proposer, ActorID, SpecDigest, RiskSummary, Checks string
 	ExecutionIDs                                                                  []string
 }
@@ -37,9 +40,14 @@ func (s *dbStore) CreateApproval(ctx context.Context, spec ApprovalSpec) error {
 	if spec.Checks == "" {
 		spec.Checks = "[]"
 	}
-	if spec.ApprovalID == "" || spec.TaskID == "" || spec.RunID == "" || spec.Proposer == "" ||
+	if spec.ApprovalID == "" || (spec.TaskID == "" && spec.SessionID == "") || (spec.TaskID != "" && spec.SessionID != "") || spec.RunID == "" || spec.Proposer == "" ||
 		spec.ActorID == "" || spec.SpecDigest == "" || !json.Valid([]byte(spec.Checks)) || len(spec.ExecutionIDs) == 0 {
 		return fmt.Errorf("invalid approval spec")
+	}
+	if spec.TaskID == "" {
+		spec.OriginType = "session"
+	} else {
+		spec.OriginType = "task"
 	}
 	ids, err := json.Marshal(spec.ExecutionIDs)
 	if err != nil {
@@ -47,10 +55,43 @@ func (s *dbStore) CreateApproval(ctx context.Context, spec ApprovalSpec) error {
 	}
 
 	return s.withApprovalTx(ctx, func(tx *sql.Tx) error {
-		if _, err := s.lockEventTask(ctx, tx, spec.TaskID); err != nil {
+		if spec.TaskID != "" {
+			if _, err := s.lockEventTask(ctx, tx, spec.TaskID); err != nil {
+				return err
+			}
+		} else {
+			owner, err := s.lockPersonalSource(ctx, tx, spec.SessionID)
+			if err != nil {
+				return err
+			}
+			if owner != spec.ActorID {
+				return ErrApprovalConflict
+			}
+			var runSession string
+			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(session_id,'') FROM task_runs WHERE run_id=? AND task_id IS NULL", spec.RunID).Scan(&runSession); err != nil {
+				return err
+			}
+			if runSession != spec.SessionID {
+				return ErrApprovalConflict
+			}
+		}
+
+		runQuery := "SELECT COALESCE(task_id,''),COALESCE(session_id,''),COALESCE(goal_id,''),goal_version FROM task_runs WHERE run_id=?"
+		if s.dialect.name() == "mysql" {
+			runQuery += " FOR UPDATE"
+		}
+		var runTask, runSession, runGoal string
+		var runGoalVersion int64
+		if err := tx.QueryRowContext(ctx, runQuery, spec.RunID).Scan(&runTask, &runSession, &runGoal, &runGoalVersion); err != nil {
 			return err
 		}
-		executionQuery := "SELECT status,spec_digest FROM executions WHERE execution_id=?"
+		if runTask != spec.TaskID || spec.TaskID == "" && runSession != spec.SessionID {
+			return ErrApprovalConflict
+		}
+		if spec.GoalID != runGoal || spec.GoalVersion != runGoalVersion {
+			return ErrGoalVersionConflict
+		}
+		executionQuery := "SELECT status,spec_digest,COALESCE(task_id,''),COALESCE(session_id,''),COALESCE(run_id,''),actor_id FROM executions WHERE execution_id=?"
 		if s.dialect.name() == "mysql" {
 			executionQuery += " FOR UPDATE"
 		}
@@ -63,7 +104,7 @@ func (s *dbStore) CreateApproval(ctx context.Context, spec ApprovalSpec) error {
 			var approval replacedApproval
 			err := row.Scan(&approval.id, &approval.revision)
 			return approval, err
-		}, "SELECT approval_id,revision FROM task_approvals WHERE task_id=? AND run_id=? AND status='pending' ORDER BY approval_id", spec.TaskID, spec.RunID)
+		}, "SELECT approval_id,revision FROM task_approvals WHERE COALESCE(task_id,'')=? AND COALESCE(session_id,'')=? AND run_id=? AND status='pending' ORDER BY approval_id", spec.TaskID, spec.SessionID, spec.RunID)
 		if err != nil {
 			return err
 		}
@@ -76,17 +117,17 @@ func (s *dbStore) CreateApproval(ctx context.Context, spec ApprovalSpec) error {
 			return err
 		}
 		for _, id := range spec.ExecutionIDs {
-			var status, digest string
-			err := tx.QueryRowContext(ctx, executionQuery, id).Scan(&status, &digest)
-			if errors.Is(err, sql.ErrNoRows) || (err == nil && (status != "pending_approval" || digest != spec.SpecDigest)) {
+			var status, digest, taskID, sessionID, runID, actor string
+			err := tx.QueryRowContext(ctx, executionQuery, id).Scan(&status, &digest, &taskID, &sessionID, &runID, &actor)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && (status != "pending_approval" || digest != spec.SpecDigest || taskID != spec.TaskID || runID != spec.RunID || actor != spec.ActorID || spec.TaskID == "" && sessionID != spec.SessionID)) {
 				return ErrApprovalConflict
 			}
 			if err != nil {
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO task_approvals (approval_id,task_id,run_id,proposer,actor_id,execution_ids,spec_digest,risk_summary,checks,status,expires_at,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,'pending',?,1,?,?)",
-			spec.ApprovalID, spec.TaskID, spec.RunID, spec.Proposer, spec.ActorID, string(ids), spec.SpecDigest, spec.RiskSummary, spec.Checks, now.Add(24*time.Hour), now, now)
+		_, err = tx.ExecContext(ctx, "INSERT INTO task_approvals (approval_id,task_id,run_id,proposer,actor_id,execution_ids,spec_digest,risk_summary,checks,session_id,origin_type,goal_id,goal_version,status,expires_at,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,1,?,?)",
+			spec.ApprovalID, optionalExecutionText(spec.TaskID), spec.RunID, spec.Proposer, spec.ActorID, string(ids), spec.SpecDigest, spec.RiskSummary, spec.Checks, optionalExecutionText(spec.SessionID), spec.OriginType, optionalExecutionText(spec.GoalID), spec.GoalVersion, now.Add(24*time.Hour), now, now)
 		if err != nil {
 			return mapErr(err, "create approval")
 		}
@@ -107,8 +148,8 @@ func (s *dbStore) CreateApproval(ctx context.Context, spec ApprovalSpec) error {
 func (s *dbStore) GetApproval(ctx context.Context, approvalID string) (*TaskApproval, error) {
 	var approval TaskApproval
 	var ids []byte
-	err := s.db.QueryRowContext(ctx, "SELECT approval_id,task_id,run_id,proposer,actor_id,execution_ids,spec_digest,risk_summary,checks,status,COALESCE(decided_by,''),decided_at,expires_at,revision,created_at,updated_at FROM task_approvals WHERE approval_id=?", approvalID).Scan(
-		&approval.ApprovalID, &approval.TaskID, &approval.RunID, &approval.Proposer, &approval.ActorID, &ids,
+	err := s.db.QueryRowContext(ctx, "SELECT approval_id,COALESCE(task_id,''),COALESCE(session_id,''),origin_type,COALESCE(goal_id,''),goal_version,run_id,proposer,actor_id,execution_ids,spec_digest,risk_summary,checks,status,COALESCE(decided_by,''),decided_at,expires_at,revision,created_at,updated_at FROM task_approvals WHERE approval_id=?", approvalID).Scan(
+		&approval.ApprovalID, &approval.TaskID, &approval.SessionID, &approval.OriginType, &approval.GoalID, &approval.GoalVersion, &approval.RunID, &approval.Proposer, &approval.ActorID, &ids,
 		&approval.SpecDigest, &approval.RiskSummary, &approval.Checks, &approval.Status, &approval.DecidedBy,
 		&approval.DecidedAt, &approval.ExpiresAt, &approval.Revision, &approval.CreatedAt, &approval.UpdatedAt)
 	if err != nil {
@@ -131,6 +172,19 @@ func (s *dbStore) DecideApproval(ctx context.Context, approvalID string, expecte
 		return fmt.Errorf("invalid approval decision %q", decision)
 	}
 	return s.withApprovalEventTx(ctx, approvalID, func(tx *sql.Tx, taskID string) error {
+		if taskID == "" {
+			var actor, sessionID string
+			if err := tx.QueryRowContext(ctx, "SELECT actor_id,session_id FROM task_approvals WHERE approval_id=?", approvalID).Scan(&actor, &sessionID); err != nil {
+				return err
+			}
+			owner, err := s.lockPersonalSource(ctx, tx, sessionID)
+			if err != nil {
+				return err
+			}
+			if actor != owner || decidedBy != owner {
+				return ErrApprovalConflict
+			}
+		}
 		now := executionNow()
 		err := executionAffected(ErrApprovalConflict, tx.ExecContext, ctx, "UPDATE task_approvals SET status=?,decided_by=?,decided_at=?,revision=revision+1,updated_at=? WHERE approval_id=? AND revision=? AND status='pending'",
 			status, optionalExecutionText(decidedBy), now, now, approvalID, expectedRevision)
@@ -155,8 +209,8 @@ func (s *dbStore) ExpireApproval(ctx context.Context, approvalID string) error {
 func (s *dbStore) withApprovalEventTx(ctx context.Context, approvalID string, fn func(*sql.Tx, string) error) error {
 	// Resolve the immutable binding before opening the MySQL snapshot.
 	// Every approval writer acquires the task lock before the approval lock.
-	var taskID string
-	err := s.db.QueryRowContext(ctx, "SELECT task_id FROM task_approvals WHERE approval_id=?", approvalID).Scan(&taskID)
+	var taskID, sessionID, runID string
+	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(task_id,''),COALESCE(session_id,''),run_id FROM task_approvals WHERE approval_id=?", approvalID).Scan(&taskID, &sessionID, &runID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrApprovalConflict
 	}
@@ -164,7 +218,21 @@ func (s *dbStore) withApprovalEventTx(ctx context.Context, approvalID string, fn
 		return err
 	}
 	return s.withApprovalTx(ctx, func(tx *sql.Tx) error {
-		if _, err := s.lockEventTask(ctx, tx, taskID); err != nil {
+		if taskID != "" {
+			if _, err := s.lockEventTask(ctx, tx, taskID); err != nil {
+				return err
+			}
+		} else {
+			if _, err := s.lockPersonalSource(ctx, tx, sessionID); err != nil {
+				return err
+			}
+		}
+		query := "SELECT revision FROM task_runs WHERE run_id=?"
+		if s.dialect.name() == "mysql" {
+			query += " FOR UPDATE"
+		}
+		var revision int64
+		if err := tx.QueryRowContext(ctx, query, runID).Scan(&revision); err != nil {
 			return err
 		}
 		return fn(tx, taskID)
@@ -172,7 +240,7 @@ func (s *dbStore) withApprovalEventTx(ctx context.Context, approvalID string, fn
 }
 
 func appendApprovalEvent(ctx context.Context, tx *sql.Tx, taskID, approvalID, status string, revision int64, now time.Time) error {
-	return appendBusinessEvent(ctx, tx, taskID, "approval", approvalID, "approval.updated", revision,
+	return appendApprovalOriginEvent(ctx, tx, taskID, approvalID, "approval", approvalID, "approval.updated", revision,
 		map[string]any{"approvalId": approvalID, "status": status}, now)
 }
 
@@ -202,11 +270,31 @@ func advanceApprovalExecutions(ctx context.Context, tx *sql.Tx, taskID, approval
 		if err := tx.QueryRowContext(ctx, "SELECT revision FROM executions WHERE execution_id=?", id).Scan(&executionRevision); err != nil {
 			return err
 		}
-		if err := appendBusinessEvent(ctx, tx, taskID, "execution", id, "execution.updated", executionRevision,
+		if err := appendApprovalOriginEvent(ctx, tx, taskID, approvalID, "execution", id, "execution.updated", executionRevision,
 			map[string]any{"executionId": id, "status": status}, now); err != nil {
 			return err
 		}
 	}
+	var runID string
+	if err := tx.QueryRowContext(ctx, "SELECT run_id FROM task_approvals WHERE approval_id=?", approvalID).Scan(&runID); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, "UPDATE task_runs SET status='pending',claimed_by=NULL,lease_until=NULL,revision=revision+1,updated_at=? WHERE run_id=? AND status='waiting'", now, runID)
+	if err != nil {
+		return err
+	}
+	if changed, err := result.RowsAffected(); err != nil {
+		return err
+	} else if changed > 0 {
+		var revision int64
+		if err := tx.QueryRowContext(ctx, "SELECT revision FROM task_runs WHERE run_id=?", runID).Scan(&revision); err != nil {
+			return err
+		}
+		if err := insertRuntimeEvent(ctx, tx, taskID, runID, "run.updated", revision, now); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -216,4 +304,21 @@ func (s *dbStore) withApprovalTx(ctx context.Context, fn func(*sql.Tx) error) er
 		return ErrApprovalConflict
 	}
 	return err
+}
+
+func appendApprovalOriginEvent(ctx context.Context, tx *sql.Tx, taskID, approvalID, aggregateType, aggregateID, eventType string, revision int64, data map[string]any, now time.Time) error {
+	if taskID != "" {
+		return appendBusinessEvent(ctx, tx, taskID, aggregateType, aggregateID, eventType, revision, data, now)
+	}
+	var sessionID string
+	if err := tx.QueryRowContext(ctx, "SELECT session_id FROM task_approvals WHERE approval_id=?", approvalID).Scan(&sessionID); err != nil {
+		return err
+	}
+	data["sessionId"] = sessionID
+	data["revision"] = revision
+	payload, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return insertOutboxEvent(ctx, tx, OutboxEvent{EventID: rand.Text(), AggregateType: aggregateType, AggregateID: aggregateID, Revision: revision, Type: eventType, Payload: string(payload), CreatedAt: now, NextAttemptAt: now})
 }

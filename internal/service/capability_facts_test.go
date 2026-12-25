@@ -35,7 +35,6 @@ func TestCapabilityFactsFollowConfig(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.LLM.Enabled = true
 	cfg.Agent.Create.Enabled = false
-	cfg.Agent.ExecPod.Enabled = true
 	cfg.Agent.Secret.Access = config.SecretAccessOff
 	cfg.Agent.RequireApproval = true
 	cfg.MCP.Enabled = true

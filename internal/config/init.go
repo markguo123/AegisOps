@@ -99,7 +99,6 @@ report:
 agent:
   session_dir: "~/.aegisops/sessions"  # 会话落盘（容器内 e.g. /data/sessions）
   exec_pod:                       # 静态执行上限；每次 exec 仍需真人确认
-    enabled: true
     timeout_seconds: 15
     max_timeout_seconds: 30
     max_output_bytes: 65536
@@ -174,7 +173,6 @@ report:
 agent:
   max_iterations: 15          # Agent 往返上限
   exec_pod:
-    enabled: true
     timeout_seconds: 15
     max_timeout_seconds: 30
     max_output_bytes: 65536

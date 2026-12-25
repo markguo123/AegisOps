@@ -22,15 +22,12 @@ func validateDelegationPolicy(p store.DelegationPolicy) error {
 	}
 	for _, action := range p.Actions {
 		switch action {
-		case ActionRead, ActionLogs, ActionOperate, ActionExec:
+		case ActionRead, ActionLogs, ActionOperate:
 		default:
 			return fmt.Errorf("%w: invalid delegation action", ErrInvalid)
 		}
 		if action != ActionRead && !slices.Contains(p.Actions, ActionRead) {
 			return fmt.Errorf("%w: delegation requires read", ErrInvalid)
-		}
-		if action == ActionExec && !slices.Contains(p.Actions, ActionOperate) {
-			return fmt.Errorf("%w: exec requires operate", ErrInvalid)
 		}
 	}
 	return nil

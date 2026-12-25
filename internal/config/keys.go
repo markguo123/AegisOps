@@ -48,7 +48,6 @@ var staticEngineSections = map[string]bool{"report": true, "agent": true}
 // platformStaticEngineKeys 是平台静态配置文件（server 剖面）允许的引擎侧键白名单。
 // 白名单之外的引擎键出现在平台文件里，就会与配置中心形成双配置源，因此单独告警。
 var platformStaticEngineKeys = map[string]bool{
-	"agent.exec_pod.enabled":                     true,
 	"agent.exec_pod.timeout_seconds":             true,
 	"agent.exec_pod.max_timeout_seconds":         true,
 	"agent.exec_pod.max_output_bytes":            true,

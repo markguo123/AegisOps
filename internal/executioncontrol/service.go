@@ -15,10 +15,14 @@ import (
 var ErrAccessDenied = errors.New("execution start authorization denied")
 
 type Store interface {
+	store.ExecutionViewStore
+	store.ReconciliationAPIStore
 	store.GatewayDispatchStore
 	store.ExecutionResultAPIStore
 	store.ExecutionPermitAPIStore
 	store.TargetAccessLeaseStore
+	CreateAutoReadExecution(context.Context, store.ExecutionSpec, store.AutoReadDecision) error
+	GetAutoReadDecision(context.Context, string) (*store.AutoReadDecision, error)
 	GetCanonicalExecution(context.Context, string) (*store.CanonicalExecutionClaim, error)
 	GetExecutionStartState(context.Context, string) (*store.ExecutionStartState, error)
 	GetApproval(context.Context, string) (*store.TaskApproval, error)

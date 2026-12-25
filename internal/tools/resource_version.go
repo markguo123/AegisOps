@@ -21,7 +21,7 @@ func (t *kubectlTool) PrepareExecution(ctx context.Context, input json.RawMessag
 		return nil, nil
 	} // request-level authorization replaces command-derived authorization
 	if args, err := ParseArgs(input, "command"); err == nil {
-		if _, matched, _ := cmdplan.ParsePodExec(args["command"]); matched {
+		if _, matched, _ := cmdplan.ParseKubectlExec(args["command"]); matched {
 			return nil, nil
 		}
 	}
@@ -46,7 +46,7 @@ func (t *kubectlTool) PrepareExecution(ctx context.Context, input json.RawMessag
 	var targets []authz.Target
 	policy.Observe = func(target authz.Target) {
 		for _, action := range target.Actions {
-			if action == authz.ActionOperate || action == authz.ActionDestroy || action == authz.ActionExec {
+			if action == authz.ActionOperate || action == authz.ActionDestroy {
 				targets = append(targets, target)
 				break
 			}

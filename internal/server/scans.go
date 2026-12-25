@@ -123,6 +123,7 @@ func (s *Server) handleCreateScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	opts.Attribution.ScanID = newID()
 	var cleanup func()
 	var watcher func(context.Context, context.CancelFunc)
 	if s.platform != nil {
@@ -144,7 +145,7 @@ func (s *Server) handleCreateScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job := &ScanJob{
-		ID:        newID(),
+		ID:        opts.Attribution.ScanID,
 		Status:    StatusPending,
 		CreatedAt: time.Now().UTC(),
 		Owner:     u.ID, ClusterID: opts.Attribution.ClusterID, CoverageLevel: opts.Attribution.CoverageLevel,

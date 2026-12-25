@@ -58,7 +58,12 @@ func (r *StreamRegistry) Register(leaseID string, expires time.Time, closeTransp
 	connection := &streamConnection{close: closeTransport}
 	lease.streams[connection] = struct{}{}
 	r.mu.Unlock()
-	return func() { r.mu.Lock(); delete(lease.streams, connection); r.mu.Unlock(); connection.stop() }, nil
+	return func() {
+		connection.stop()
+		r.mu.Lock()
+		delete(lease.streams, connection)
+		r.mu.Unlock()
+	}, nil
 }
 func (r *StreamRegistry) expire(id string, expected *streamLease) {
 	r.mu.Lock()
@@ -67,7 +72,6 @@ func (r *StreamRegistry) expire(id string, expected *streamLease) {
 		return
 	}
 	expected.revoked = true
-	delete(r.leases, id)
 	connections := make([]*streamConnection, 0, len(expected.streams))
 	for c := range expected.streams {
 		connections = append(connections, c)
@@ -76,6 +80,11 @@ func (r *StreamRegistry) expire(id string, expected *streamLease) {
 	for _, c := range connections {
 		c.stop()
 	}
+	r.mu.Lock()
+	if r.leases[id] == expected {
+		delete(r.leases, id)
+	}
+	r.mu.Unlock()
 }
 
 // Revoke returns only after closing registered transports. Unknown leases get

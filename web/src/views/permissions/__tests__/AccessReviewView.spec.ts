@@ -69,7 +69,7 @@ beforeEach(() => {
     canConfigureCatalog: true,
     defaultDurationDays: 7,
     maxDurationDays: 30,
-    requestCapabilities: ['diagnose', 'operate', 'exec'],
+    requestCapabilities: ['diagnose', 'operate'],
   })
   vi.mocked(reviewQueue).mockResolvedValue([pendingRow()])
   vi.mocked(reviewRequest).mockResolvedValue(pendingRow())

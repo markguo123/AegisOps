@@ -36,7 +36,7 @@ func (s *chatService) capabilityFacts(cfg *config.Config, mode string) agent.Cap
 	}
 	facts.ModelEnabled = cfg.LLM.Enabled
 	facts.CreateEnabled = cfg.Agent.Create.Enabled
-	facts.ExecPodEnabled = cfg.Agent.ExecPod.Enabled
+	facts.ExecPodEnabled = true
 	facts.SecretReadEnabled = cfg.Agent.Secret.Access == config.SecretAccessReadOnDemand
 	facts.SecretCreateEnabled = cfg.Agent.Secret.Access == config.SecretAccessReadOnDemand || cfg.Agent.Secret.Access == config.SecretAccessCreateOnly
 	facts.MCPEnabled = cfg.MCP.Enabled

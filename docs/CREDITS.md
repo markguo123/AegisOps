@@ -14,7 +14,7 @@
 
 | 来源与方式 | 直接检查的代码 | 范围与停止条件 |
 |---|---|---|
-| Kubernetes 官方 Go 模块 · 原版 | `internal/controlapi/tls.go`、`internal/k8sgateway/exec_proxy.go` | 已调用 dynamiccertificates、UpgradeAwareHandler。检查证书轮换、专用端点、目标绑定与连接关闭。不得另写 TLS 文件监听器、升级协议或旁路代理。 |
+| Kubernetes 官方 Go 模块 · 原版 | `internal/controlapi/tls.go`、`internal/k8sgateway/exec_proxy.go` | 已调用 dynamiccertificates、UpgradeAwareHandler。检查证书轮换、原生子资源路由、目标绑定与连接关闭。不得另写 TLS 文件监听器、升级协议或旁路代理。 |
 
 从 `internal/controlapi/permits.go` 追到 `internal/executioncontrol/service.go`，核对许可、权威授权与派发身份。撤权从 `internal/store/outbox_v21.go` 追到 `internal/notifications`、`internal/k8sgateway/revocations.go` 和 `streams.go`。这些是查找入口，尚不能据此认定生产链路接通。沿用现有数据库、通知和执行账，不引入新消息系统、身份平台或工作流。S1 不验证后续候选。
 
@@ -38,6 +38,12 @@
 | [Blackbox Exporter](https://github.com/prometheus/blackbox_exporter) · 原版候选 | 仅当模板有协议缺口时，在隔离 Job 验证固定配置及受控调用 | 无法限制任意目标或重定向即放弃；不开放公共探测服务，不另写协议引擎 |
 | [Receptor](https://github.com/ansible/receptor) · 原版整体接入 | 平台端和节点端同版不同配置，按 03 完成选型验证 | 不自行实现传输和工作单元后端，失败暂停并记录 |
 | [AWX](https://github.com/ansible/awx/blob/devel/awx/main/tasks/receptor.py) · 仅参考 | 查询、取消和回执丢失的对照场景 | 浮动链接不作为复制基线。不部署 AWX，不照搬调度、授权或重投逻辑 |
+
+### V5 1.5 S1 统一 kubectl（专题 16）
+
+Gateway 的升级入口调用已锁定的 Kubernetes apimachinery v0.36.3 `pkg/util/httpstream.IsUpgradeRequest`，与同版本 `UpgradeAwareHandler` 使用相同检测。未复制上游源码。
+
+本地 issuepilot-api `1415132`，仅借鉴设计。核对 services/harness-control/src/prompts/exec-command.md、crates/platformctl/src/native_kubernetes.rs、integration/guides/04-approvals.md、services/access-gateway/src/{kubernetes_adapter,kubernetes_write_execution}.rs 及 tests/integration/read-only-platform-access/kubernetes_stream.rs。采用原生参数边界、升级按 may_write、实际 RBAC 与防重语义。沿用本项目 operate、审批、代理与执行账，不引入上游运行时、attach 或交互终端。未复制代码，无新增部署依赖。
 
 ## V5 版本与隔离验证记录（按当时快照）
 

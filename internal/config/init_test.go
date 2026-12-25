@@ -16,7 +16,6 @@ import (
 var serverTemplateKeys = []string{
 	"agent.audit_dir",
 	"agent.audit_file_copy",
-	"agent.exec_pod.enabled",
 	"agent.exec_pod.max_concurrent_per_instance",
 	"agent.exec_pod.max_concurrent_per_user",
 	"agent.exec_pod.max_output_bytes",
@@ -85,7 +84,6 @@ var cliTemplateKeys = []string{
 	"agent.create.enabled",
 	"agent.create.max_manifest_bytes",
 	"agent.create.max_objects_per_call",
-	"agent.exec_pod.enabled",
 	"agent.exec_pod.max_concurrent_per_instance",
 	"agent.exec_pod.max_concurrent_per_user",
 	"agent.exec_pod.max_output_bytes",

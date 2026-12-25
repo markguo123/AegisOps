@@ -38,7 +38,6 @@ type Runner struct {
 	ns            string
 	streamTimeout time.Duration
 	execPod       ExecPodOptions
-	execLease     *execLeaseStore
 	podStream     func(context.Context, cmdplan.PodExecRequest, []string, io.Writer, io.Writer) error
 
 	// 三期创建通道（R2）：dyn/mapper 可直接注入（测试），否则由 restConfig 惰性构造。
@@ -82,7 +81,6 @@ func NewRunner(opts Options) *Runner {
 	if opts.ExecPod != nil {
 		r.execPod = *opts.ExecPod
 	}
-	r.execLease = newExecLeaseStore()
 	if r.maxBytes <= 0 {
 		r.maxBytes = 64 * 1024
 	}

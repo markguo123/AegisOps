@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func mustV20(t *testing.T, err error) {
@@ -38,7 +39,9 @@ func TestV20Migration(t *testing.T) {
 		}
 		return nil
 	}))
-	createV19Execution(t, db, "previous", "sandbox")
+	if _, err := db.db.ExecContext(ctx, `INSERT INTO executions (execution_id,session_id,tool_call_id,approval_id,actor_id,executor_type,tool_name,tool_version,arguments,target,identity_ref,output_policy,content_refs,credential_version,spec_digest,status,created_at,updated_at) VALUES ('previous','session','previous','','','sandbox','','','{}','{}','{}','{}','[]','','digest','approved',?,?)`, time.Now().UTC(), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
 	mustV20(t, db.Migrate(ctx))
 	mustV20(t, db.Migrate(ctx))
 	readback, err := sql.Open("sqlite", path)

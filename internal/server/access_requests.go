@@ -62,7 +62,7 @@ func (s *Server) handleAccessRequests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/api/v1/me/capabilities" {
-		writeOK(w, r, 200, map[string]any{"requestsEnabled": !s.selfServiceDisabled, "canApply": !s.selfServiceDisabled && !serverRoleIsAdmin(RoleFrom(r.Context())), "canConfigureCatalog": !s.selfServiceDisabled && serverRoleIsAdmin(RoleFrom(r.Context())), "defaultDurationDays": 7, "maxDurationDays": 30, "requestCapabilities": []string{"diagnose", "operate", "exec"}})
+		writeOK(w, r, 200, map[string]any{"requestsEnabled": !s.selfServiceDisabled, "canApply": !s.selfServiceDisabled && !serverRoleIsAdmin(RoleFrom(r.Context())), "canConfigureCatalog": !s.selfServiceDisabled && serverRoleIsAdmin(RoleFrom(r.Context())), "defaultDurationDays": 7, "maxDurationDays": 30, "requestCapabilities": []string{"diagnose", "operate"}})
 		return
 	}
 	if r.URL.Path == "/api/v1/me/access" {

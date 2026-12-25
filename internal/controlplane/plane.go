@@ -38,6 +38,7 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/controlapi"
 	"github.com/k8s-ai/k8s-ai/internal/executioncontrol"
 	"github.com/k8s-ai/k8s-ai/internal/executionworker"
+	"github.com/k8s-ai/k8s-ai/internal/notifications"
 	"github.com/k8s-ai/k8s-ai/internal/settings"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
@@ -68,8 +69,10 @@ type Plane struct {
 	handler   *controlapi.Handler
 	tls       *controlapi.WorkloadTLS
 	authority controlapi.AuthorityProvider
+	registry  store.WorkloadIdentityStore
 	instance  string
 	spec      servingSpec
+	broadcast *notifications.Broadcaster
 	logger    *slog.Logger
 
 	listener net.Listener
@@ -137,7 +140,7 @@ func New(ctx context.Context, opts Options) (*Plane, error) {
 	if err := os.MkdirAll(spec.dir, 0o700); err != nil {
 		return nil, fmt.Errorf("prepare internal state directory: %w", err)
 	}
-	if err := materialize(ctx, authority, instance, spec); err != nil {
+	if err := materialize(ctx, authority, registry, instance, spec); err != nil {
 		return nil, err
 	}
 	workloadTLS, err := controlapi.NewWorkloadTLS(filepath.Join(spec.dir, caBundleFile), filepath.Join(spec.dir, servingCertFile), filepath.Join(spec.dir, servingKeyFile))
@@ -147,6 +150,23 @@ func New(ctx context.Context, opts Options) (*Plane, error) {
 	clientCAs, err := authority.CurrentClientCAs(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load workload trust anchors: %w", err)
+	}
+	peers, err := gatewayPeers(opts.Config)
+	if err != nil {
+		return nil, err
+	}
+	var broadcast *notifications.Broadcaster
+	if len(peers) > 0 {
+		outbox, ok := opts.Store.(notifications.RevocationStore)
+		if !ok {
+			return nil, errors.New("store does not implement outbox revocation broadcast storage")
+		}
+		broadcast = &notifications.Broadcaster{
+			Store:    outbox,
+			Peers:    peers,
+			Delivery: notifications.HTTPDelivery{Client: workloadClient(spec.dir, workloadTLS.CurrentClientCAs)},
+		}
+		logger.Info("revocation broadcast enabled", "replicas", len(peers))
 	}
 	controlService, err := executioncontrol.NewClusterService(controlStore, opts.Authorizer, opts.Versions)
 	if err != nil {
@@ -166,7 +186,27 @@ func New(ctx context.Context, opts Options) (*Plane, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Plane{handler: handler, tls: workloadTLS, authority: authority, instance: instance, spec: spec, logger: logger}, nil
+	return &Plane{handler: handler, tls: workloadTLS, authority: authority, registry: registry, instance: instance, spec: spec, broadcast: broadcast, logger: logger}, nil
+}
+
+// gatewayPeers turns the configured replica list into delivery targets. The
+// principal is derived from the trust domain and the replica instance, matching
+// what that Gateway enrolls as; a misconfigured entry fails startup instead of
+// leaving an unrevocable replica behind.
+func gatewayPeers(cfg config.PlatformInternalConfig) ([]notifications.Peer, error) {
+	peers := make([]notifications.Peer, 0, len(cfg.Gateways))
+	for _, gateway := range cfg.Gateways {
+		peer := notifications.Peer{
+			ID:        gateway.Instance,
+			Principal: "spiffe://" + cfg.TrustDomain + "/gateway/gateway/" + gateway.Instance,
+			Endpoint:  gateway.Endpoint,
+		}
+		if _, err := notifications.Group(peer); err != nil {
+			return nil, fmt.Errorf("platform.internal.gateways instance %q: %w", gateway.Instance, err)
+		}
+		peers = append(peers, peer)
+	}
+	return peers, nil
 }
 
 // Handler exposes the assembled claims handler so the same process can deliver
@@ -192,6 +232,13 @@ func (p *Plane) Start(ctx context.Context) (net.Addr, error) {
 	p.server = server
 	go p.tls.Run(ctx)
 	go p.maintain(ctx)
+	if p.broadcast != nil {
+		go func() {
+			if err := p.broadcast.Run(ctx); err != nil {
+				p.logger.Warn("revocation broadcast stopped", "error", err)
+			}
+		}()
+	}
 	go func() {
 		defer close(p.done)
 		err := server.Serve(tls.NewListener(listener, server.TLSConfig))
@@ -242,7 +289,7 @@ func (p *Plane) maintain(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := refresh(ctx, p.authority, p.instance, p.spec); err != nil {
+			if err := refresh(ctx, p.authority, p.registry, p.instance, p.spec); err != nil {
 				p.logger.Warn("internal certificate maintenance failed", "error", err)
 			}
 		}
@@ -252,7 +299,7 @@ func (p *Plane) maintain(ctx context.Context) {
 // materialize guarantees that the three files exist and are consistent before
 // the listener is created, because dynamiccertificates refuses to start without
 // readable content.
-func materialize(ctx context.Context, authority controlapi.AuthorityProvider, instance string, spec servingSpec) error {
+func materialize(ctx context.Context, authority controlapi.AuthorityProvider, registry store.WorkloadIdentityStore, instance string, spec servingSpec) error {
 	bundle, err := authority.TrustBundle(ctx)
 	if err != nil {
 		return fmt.Errorf("export workload trust bundle: %w", err)
@@ -260,15 +307,18 @@ func materialize(ctx context.Context, authority controlapi.AuthorityProvider, in
 	if err := writeInPlace(filepath.Join(spec.dir, caBundleFile), bundle, 0o644); err != nil {
 		return err
 	}
-	if servingCertificateCurrent(authority, spec) {
-		return nil
+	previous := fingerprintOf(filepath.Join(spec.dir, servingCertFile))
+	if !servingCertificateCurrent(authority, spec) {
+		if err := issueServing(ctx, authority, instance, spec); err != nil {
+			return err
+		}
 	}
-	return issueServing(ctx, authority, instance, spec)
+	return publishListenerIdentity(ctx, registry, spec.trustDomain, instance, installedCertificate(spec), previous)
 }
 
 // refresh rewrites the CA bundle (rotation is observed on the next handshake) and
 // renews the serving certificate once less than half of its lifetime remains.
-func refresh(ctx context.Context, authority controlapi.AuthorityProvider, instance string, spec servingSpec) error {
+func refresh(ctx context.Context, authority controlapi.AuthorityProvider, registry store.WorkloadIdentityStore, instance string, spec servingSpec) error {
 	bundle, err := authority.TrustBundle(ctx)
 	if err != nil {
 		return fmt.Errorf("refresh workload trust bundle: %w", err)
@@ -276,10 +326,22 @@ func refresh(ctx context.Context, authority controlapi.AuthorityProvider, instan
 	if err := writeInPlace(filepath.Join(spec.dir, caBundleFile), bundle, 0o644); err != nil {
 		return err
 	}
-	if servingCertificateCurrent(authority, spec) {
+	previous := fingerprintOf(filepath.Join(spec.dir, servingCertFile))
+	if !servingCertificateCurrent(authority, spec) {
+		if err := issueServing(ctx, authority, instance, spec); err != nil {
+			return err
+		}
+	}
+	return publishListenerIdentity(ctx, registry, spec.trustDomain, instance, installedCertificate(spec), previous)
+}
+
+// installedCertificate reads the certificate the listener currently uses.
+func installedCertificate(spec servingSpec) []byte {
+	encoded, err := os.ReadFile(filepath.Join(spec.dir, servingCertFile))
+	if err != nil {
 		return nil
 	}
-	return issueServing(ctx, authority, instance, spec)
+	return encoded
 }
 
 // servingCertificateCurrent accepts the installed pair only when it chains to a

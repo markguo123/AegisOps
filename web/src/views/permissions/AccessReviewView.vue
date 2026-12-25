@@ -107,7 +107,7 @@ const form = reactive({
 })
 const pending = ref<{ key: string; id: string; body: RequestDecision } | null>(null)
 const approvableCapabilities = computed(() =>
-  (['diagnose', 'operate', 'exec'] as Capability[]).filter((c) =>
+  (['diagnose', 'operate'] as Capability[]).filter((c) =>
     requestActions([c]).every((a) => selected.value?.request.actions.includes(a)),
   ),
 )
@@ -432,8 +432,8 @@ onMounted(async () => {
           </ol>
         </section>
         <p>
-          read 包含范围内 Secret 诊断读取资格，具体 Secret/key 仍需逐次真人同意；operate
-          具备变更能力，exec 包含 operate 依赖。批准不替代执行审批。
+          读取包含范围内 Secret 诊断读取资格，具体 Secret/key 仍需逐次真人同意。
+          创建与运维包含资源变更及在授权范围内申请执行容器命令。容器命令仍需逐次真人审批。
         </p>
         <p v-if="!requestsEnabled" role="status">自助申请写入当前关闭，已有申请和授权保留。</p>
         <form

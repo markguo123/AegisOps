@@ -13,8 +13,7 @@ func TestRequestedActions(t *testing.T) {
 	}{
 		{"diagnosis", []RequestCapability{RequestDiagnose}, []string{ActionRead, ActionLogs}},
 		{"operate does not include logs", []RequestCapability{RequestOperate}, []string{ActionRead, ActionOperate}},
-		{"exec includes mutation dependency", []RequestCapability{RequestExec}, []string{ActionRead, ActionOperate, ActionExec}},
-		{"union", []RequestCapability{RequestExec, RequestDiagnose, RequestOperate}, []string{ActionRead, ActionLogs, ActionOperate, ActionExec}},
+		{"union", []RequestCapability{RequestDiagnose, RequestOperate}, []string{ActionRead, ActionLogs, ActionOperate}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := RequestedActions(tc.choices)
@@ -27,7 +26,7 @@ func TestRequestedActions(t *testing.T) {
 
 func TestRequestedActionsRejectsEscalation(t *testing.T) {
 	for _, choices := range [][]RequestCapability{
-		nil, {RequestDiagnose, RequestDiagnose}, {"destroy"}, {"shell"},
+		nil, {RequestDiagnose, RequestDiagnose}, {"destroy"}, {"shell"}, {"exec"},
 		{"secret.read"}, {"admin"}, {"*"}, {"read"}, {RequestDiagnose, "destroy"},
 	} {
 		if got, err := RequestedActions(choices); err == nil || got != nil {

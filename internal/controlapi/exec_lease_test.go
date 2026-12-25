@@ -36,7 +36,7 @@ type allowCluster struct{}
 func (allowCluster) Authorize(context.Context, string, authz.Target) error { return nil }
 
 func execClaimTarget(argv []string) string {
-	return `{"clusterId":"cluster","namespace":"prod","kind":"Pod","group":"","resource":"pods","name":"api","uid":"pod-uid","container":"app","podUid":"pod-uid","argvDigest":"` + cmdplan.ArgvDigest(argv) + `"}`
+	return `{"clusterId":"cluster","namespace":"prod","kind":"Pod","group":"","resource":"pods","name":"api","uid":"pod-uid","container":"app","podUid":"pod-uid","containerId":"containerd://1","argvDigest":"` + cmdplan.ArgvDigest(argv) + `"}`
 }
 
 func (f *fixture) register(t *testing.T, certs ...*x509.Certificate) store.WorkloadIdentityStore {
@@ -75,7 +75,7 @@ func TestExecLeaseAuthorizeHTTP(t *testing.T) {
 	if err := tasks.CreateRun(ctx, store.RunSpec{RunID: "run", TaskID: "task", Status: "pending", Input: "{}", Skills: "[]"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.CreateCanonicalExecution(ctx, store.ExecutionSpec{ExecutionID: "execution", TaskID: "task", RunID: "run", ToolCallID: "call", ActorID: actor.ID, ApprovalID: "approval", ExecutorType: "cluster_tool", ToolName: executionworker.PodExecToolName, ToolVersion: "1", SpecDigest: "digest", CredentialVersion: "version", Arguments: `{"namespace":"prod","pod":"api","container":"app","argv":["ps","-ef"]}`, Target: execClaimTarget([]string{"ps", "-ef"}), IdentityRef: "{}", OutputPolicy: "{}", ContentRefs: "[]"}, "pending_approval"); err != nil {
+	if err := f.store.CreateCanonicalExecution(ctx, store.ExecutionSpec{ExecutionID: "execution", TaskID: "task", RunID: "run", ToolCallID: "call", ActorID: actor.ID, ApprovalID: "approval", ExecutorType: "cluster_tool", ToolName: executionworker.KubectlToolName, ToolVersion: "1", SpecDigest: "digest", CredentialVersion: "version", Arguments: `{"command":"kubectl -n prod exec api -c app -- ps -ef"}`, Target: execClaimTarget([]string{"ps", "-ef"}), IdentityRef: "{}", OutputPolicy: "{}", ContentRefs: "[]"}, "pending_approval"); err != nil {
 		t.Fatal(err)
 	}
 	approvals := db.(store.TaskApprovalStore)
@@ -89,7 +89,7 @@ func TestExecLeaseAuthorizeHTTP(t *testing.T) {
 	resolver := executionworker.ClusterLeaseResolver{Store: db.(store.TargetAccessLeaseStore), Authorizer: allowCluster{}, Credentials: versions}
 	f.h.control = &executioncontrol.Service{Store: db.(executioncontrol.Store), Versions: versions, Checker: executionworker.ClusterAuthorizationChecker{Source: executionworker.StoreStartReviewSource{Store: db.(executioncontrol.Store), ResolveTargetLease: resolver.Resolve}, Authorizer: allowCluster{}}}
 
-	claimBody := `{"workerId":"worker","executorType":"cluster_tool","capabilities":[{"toolName":"exec_pod","toolVersion":"1"}],"waitSeconds":0}`
+	claimBody := `{"workerId":"worker","executorType":"cluster_tool","capabilities":[{"toolName":"kubectl","toolVersion":"1"}],"waitSeconds":0}`
 	if result := perform(f.h, f.request(claimBody, "claim", "/internal/v1/executions/claims")); result.Code != 200 {
 		t.Fatalf("claim: %d %s", result.Code, result.Body)
 	}
@@ -126,15 +126,19 @@ func TestExecLeaseAuthorizeHTTP(t *testing.T) {
 	if code := authorize(gatewayCert, body); code != 200 {
 		t.Fatalf("valid exec authorize: %d", code)
 	}
+	if code := authorize(gatewayCert, strings.Replace(body, `"verb":"create"`, `"verb":"get"`, 1)); code != 200 {
+		t.Fatalf("valid WebSocket exec authorize: %d", code)
+	}
 	if code := authorize(f.leaf, body); code != 403 {
 		t.Fatalf("worker role authorized exec target: %d", code)
 	}
 	for name, tampered := range map[string]string{
-		"argv":       strings.Replace(body, digest, cmdplan.ArgvDigest([]string{"sh", "-c", "id"}), 1),
-		"container":  strings.Replace(body, `"container":"app"`, `"container":"sidecar"`, 1),
-		"podUid":     strings.Replace(body, `"podUid":"pod-uid"`, `"podUid":"other"`, 1),
+		"argv":        strings.Replace(body, digest, cmdplan.ArgvDigest([]string{"sh", "-c", "id"}), 1),
+		"container":   strings.Replace(body, `"container":"app"`, `"container":"sidecar"`, 1),
+		"podUid":      strings.Replace(body, `"podUid":"pod-uid"`, `"podUid":"other"`, 1),
+		"containerId": strings.Replace(body, "containerd://1", "containerd://restarted", 1),
 		"containerID": strings.Replace(body, `"containerId":"containerd://1"`, `"containerId":""`, 1),
-		"verb":       strings.Replace(body, `"verb":"create"`, `"verb":"get"`, 1),
+		"verb":        strings.Replace(body, `"verb":"create"`, `"verb":"update"`, 1),
 		"subresource": strings.Replace(body, `"subresource":"exec"`, `"subresource":""`, 1),
 	} {
 		if code := authorize(gatewayCert, tampered); code != 400 && code != 403 {
@@ -159,20 +163,22 @@ func TestExecLeaseAuthorizeHTTP(t *testing.T) {
 	f.register(t, workerCert)
 	authority := gatewayresolver.HTTPAuthority{Client: &http.Client{Transport: transport}, Endpoint: server.URL, Principal: principal}
 	execAuthorizer := gatewayresolver.ExecAuthorizer{Authority: authority, Credentials: execCredentials{version: "version"}, Identity: workloadidentity.Authenticator{Roots: f.h.ca, Domain: "test.internal", Audience: "gateway", Active: f.h.active}, Pods: fakePods{uid: "pod-uid", containerID: "containerd://1"}}
-	upgrade := httptest.NewRequest("POST", "/gateway/v1/clusters/cluster/namespaces/prod/pods/api/exec?command=ps&command=-ef&container=app&stdin=false&tty=false&stdout=true&stderr=true", nil)
+	upgrade := httptest.NewRequest("POST", "/gateway/v1/clusters/cluster/api/v1/namespaces/prod/pods/api/exec?command=ps&command=-ef&container=app&stdin=false&tty=false&stdout=true&stderr=true", nil)
 	upgrade.TLS = &tls.ConnectionState{HandshakeComplete: true, PeerCertificates: []*x509.Certificate{workerCert}, VerifiedChains: [][]*x509.Certificate{{workerCert, f.ca}}}
 	upgrade.Header.Set("X-AegisOps-Lease-ID", issued.Data.LeaseID)
 	upgrade.Header.Set("X-AegisOps-Execution-ID", "execution")
 	upgrade.Header.Set("X-AegisOps-Claim-Generation", "1")
 	upgrade.Header.Set("X-AegisOps-Spec-Digest", "digest")
+	upgrade.Header.Set("X-AegisOps-Permit-ID", "permit")
+	upgrade.Header.Set("X-AegisOps-Dispatch-ID", "dispatch")
 	if _, err := execAuthorizer.AuthorizeExec(upgrade); err == nil {
 		t.Fatal("revoked exec lease produced Gateway access")
 	}
-	if err := db.(store.TargetAccessLeaseStore).CreateTargetAccessLease(ctx, store.ExecutionFence{ExecutionID: "execution", WorkerID: "controlapi:" + holderDigest(workerCert), Generation: 1}, store.TargetAccessLease{LeaseID: "lease2", ExecutionID: "execution", ClusterID: "cluster", ExpiresAt: time.Now().Add(20 * time.Second), Constraints: `{"actorId":"` + actor.ID + `","workerId":"controlapi:` + holderDigest(workerCert) + `","claimGeneration":1,"specDigest":"digest","credentialVersion":"version","group":"","resource":"pods","subresource":"exec","verbs":["create"],"namespace":"prod","name":"api","uid":"pod-uid","podUid":"pod-uid","container":"app","argvDigest":"` + digest + `"}`}); err != nil {
+	if err := db.(store.TargetAccessLeaseStore).CreateTargetAccessLease(ctx, store.ExecutionFence{ExecutionID: "execution", WorkerID: "controlapi:" + holderDigest(workerCert), Generation: 1}, store.TargetAccessLease{LeaseID: "lease2", ExecutionID: "execution", ClusterID: "cluster", ExpiresAt: time.Now().Add(20 * time.Second), Constraints: `{"actorId":"` + actor.ID + `","workerId":"controlapi:` + holderDigest(workerCert) + `","claimGeneration":1,"specDigest":"digest","credentialVersion":"version","group":"","resource":"pods","subresource":"exec","verbs":["create","get"],"namespace":"prod","name":"api","uid":"pod-uid","podUid":"pod-uid","container":"app","containerId":"containerd://1","argvDigest":"` + digest + `"}`}); err != nil {
 		t.Fatal(err)
 	}
-	issue := func(lease string, pods fakePods) (k8sgateway.ExecProxyAccess, error) {
-		request := httptest.NewRequest("POST", "/gateway/v1/clusters/cluster/namespaces/prod/pods/api/exec?command=ps&command=-ef&container=app&stdin=false&tty=false&stdout=true&stderr=true", nil)
+	issue := func(method, lease string, pods fakePods) (k8sgateway.ExecProxyAccess, error) {
+		request := httptest.NewRequest(method, "/gateway/v1/clusters/cluster/api/v1/namespaces/prod/pods/api/exec?command=ps&command=-ef&container=app&stdin=false&tty=false&stdout=true&stderr=true", nil)
 		request.TLS = upgrade.TLS
 		for key, values := range upgrade.Header {
 			request.Header[key] = values
@@ -182,17 +188,23 @@ func TestExecLeaseAuthorizeHTTP(t *testing.T) {
 		current.Pods = pods
 		return current.AuthorizeExec(request)
 	}
-	access, err := issue("lease2", fakePods{uid: "pod-uid", containerID: "containerd://1"})
+	access, err := issue(http.MethodPost, "lease2", fakePods{uid: "pod-uid", containerID: "containerd://1"})
 	if err != nil {
 		t.Fatalf("exec access: %v", err)
 	}
 	if access.PodUID != "pod-uid" || access.ContainerID != "containerd://1" || access.ArgvDigest != digest || access.Validate == nil {
 		t.Fatalf("unbound exec access: %+v", access)
 	}
+	if _, err := issue(http.MethodGet, "lease2", fakePods{uid: "pod-uid", containerID: "containerd://1"}); err != nil {
+		t.Fatalf("WebSocket exec access: %v", err)
+	}
+	if _, err := issue(http.MethodGet, "lease2", fakePods{uid: "pod-uid", containerID: "containerd://1", deniedVerb: "get"}); err != gatewayresolver.ErrDenied {
+		t.Fatalf("WebSocket exec with denied get permission: %v", err)
+	}
 	if err := access.Validate(ctx); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
-	if _, err := issue("lease2", fakePods{uid: "replaced", containerID: "containerd://1"}); err == nil {
+	if _, err := issue(http.MethodPost, "lease2", fakePods{uid: "replaced", containerID: "containerd://1"}); err == nil {
 		t.Fatal("replaced Pod UID authorized")
 	}
 	if err := db.(store.TargetAccessLeaseStore).RevokeTargetAccessLease(ctx, "lease2", "revocation"); err != nil {
@@ -222,7 +234,12 @@ func (c execCredentials) ExecutionVersion(context.Context, string) (string, erro
 
 type fakePods struct {
 	uid, containerID string
+	deniedVerb       string
 	err              error
+}
+
+func (p fakePods) CanExec(_ context.Context, _ *rest.Config, verb, _, _ string) (bool, error) {
+	return verb != p.deniedVerb, nil
 }
 
 func (p fakePods) ContainerInstance(context.Context, *rest.Config, string, string, string) (gatewayresolver.PodContainer, error) {

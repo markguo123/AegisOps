@@ -67,21 +67,27 @@ type sessionEntry struct {
 
 // Service 是用户认证应用服务。
 type Service struct {
-	users  store.UserStore
-	roles  store.RoleStore
-	now    func() time.Time
-	mu     sync.Mutex
-	tokens map[string]sessionEntry
+	users    store.UserStore
+	roles    store.RoleStore
+	sessions store.WebSessionStore
+	now      func() time.Time
+	mu       sync.Mutex
+	tokens   map[string]sessionEntry
 }
 
-// New 创建认证服务（依赖 P1.2 的 User/Role Store）。
+// New 创建认证服务（依赖 P1.2 的 User/Role Store）。当 Store 提供持久会话索引时，
+// Token 索引落库以支持跨 API 副本与独立 Gateway 的原会话复核；否则退回进程内索引。
 func New(users store.UserStore, roles store.RoleStore) *Service {
-	return &Service{
+	s := &Service{
 		users:  users,
 		roles:  roles,
 		now:    time.Now,
 		tokens: map[string]sessionEntry{},
 	}
+	if provider, ok := users.(interface{ WebSessions() store.WebSessionStore }); ok {
+		s.sessions = provider.WebSessions()
+	}
+	return s
 }
 
 // Authenticate 校验用户名与密码，成功返回用户，失败统一返回 ErrInvalidCredentials。
@@ -109,23 +115,34 @@ func (s *Service) Login(ctx context.Context, username, password string) (*Sessio
 	if err != nil {
 		return nil, err
 	}
-	return s.issue(u, "local", s.now().Add(SessionTTL))
+	return s.issue(ctx, u, "local", s.now().Add(SessionTTL))
 }
 
-func (s *Service) issue(u *store.User, source string, expires time.Time) (*Session, error) {
+func (s *Service) issue(ctx context.Context, u *store.User, source string, expires time.Time) (*Session, error) {
 	if u.Status != "active" || !s.now().Before(expires) {
 		return nil, ErrInvalidCredentials
 	}
 	now := s.now().UTC()
+	expires = expires.UTC()
 	token := newSecretToken()
-	s.mu.Lock()
-	s.tokens[tokenHash(token)] = sessionEntry{
-		source: source, lastActive: now, userID: u.ID,
-		version:   u.SessionVersion,
-		createdAt: now,
-		expiresAt: expires,
+	hash := tokenHash(token)
+	if s.sessions != nil {
+		if err := s.sessions.CreateWebSession(ctx, store.WebSession{
+			TokenHash: hash, UserID: u.ID, Source: source, SessionVersion: u.SessionVersion,
+			CreatedAt: now, LastActiveAt: now, ExpiresAt: expires,
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		s.mu.Lock()
+		s.tokens[hash] = sessionEntry{
+			source: source, lastActive: now, userID: u.ID,
+			version:   u.SessionVersion,
+			createdAt: now,
+			expiresAt: expires,
+		}
+		s.mu.Unlock()
 	}
-	s.mu.Unlock()
 	return &Session{
 		Token:     token,
 		UserID:    u.ID,
@@ -140,16 +157,33 @@ func (s *Service) Logout(token string) error {
 	if token == "" {
 		return ErrInvalidToken
 	}
+	hash := tokenHash(token)
+	if s.sessions != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := s.sessions.GetWebSession(ctx, hash); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return ErrInvalidToken
+			}
+			return err
+		}
+		return s.sessions.DeleteWebSession(ctx, hash)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.tokens[tokenHash(token)]; !ok {
+	if _, ok := s.tokens[hash]; !ok {
 		return ErrInvalidToken
 	}
-	delete(s.tokens, tokenHash(token))
+	delete(s.tokens, hash)
 	return nil
 }
 
 func (s *Service) revokeUser(userID string) {
+	if s.sessions != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.sessions.DeleteWebSessionsByUser(ctx, userID)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for token, entry := range s.tokens {
@@ -168,39 +202,81 @@ func (s *Service) RecheckToken(ctx context.Context, token string) (*store.User, 
 	return s.userByToken(ctx, token, false)
 }
 
+// RecheckSessionHash revalidates a session using only its persisted token hash.
+// It lets other replicas or resumed scan channels recheck the original Web
+// session without receiving the bearer token.
+func (s *Service) RecheckSessionHash(ctx context.Context, hash string) (*store.User, *store.Role, error) {
+	if hash == "" {
+		return nil, nil, ErrInvalidToken
+	}
+	return s.userByHash(ctx, hash, false)
+}
+
 func (s *Service) userByToken(ctx context.Context, token string, touch bool) (*store.User, *store.Role, error) {
 	if token == "" {
 		return nil, nil, ErrInvalidToken
 	}
-	s.mu.Lock()
-	e, ok := s.tokens[tokenHash(token)]
-	if ok && (!s.now().Before(e.expiresAt) || !s.now().Before(e.lastActive.Add(30*time.Minute))) {
-		delete(s.tokens, tokenHash(token))
-		s.mu.Unlock()
-		return nil, nil, ErrTokenExpired
-	}
-	if ok && touch {
-		e.lastActive = s.now()
-		s.tokens[tokenHash(token)] = e
-	}
-	s.mu.Unlock()
-	if !ok {
-		return nil, nil, ErrInvalidToken
-	}
-	if s.now().UTC().After(e.expiresAt) {
+	return s.userByHash(ctx, tokenHash(token), touch)
+}
+
+func (s *Service) userByHash(ctx context.Context, hash string, touch bool) (*store.User, *store.Role, error) {
+	var userID string
+	var version int64
+	now := s.now()
+	if s.sessions != nil {
+		session, err := s.sessions.GetWebSession(ctx, hash)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil, ErrInvalidToken
+		}
+		if err != nil {
+			return nil, nil, ErrInvalidToken
+		}
+		if !now.Before(session.ExpiresAt) || !now.Before(session.LastActiveAt.Add(30*time.Minute)) {
+			_ = s.sessions.DeleteWebSession(ctx, hash)
+			return nil, nil, ErrTokenExpired
+		}
+		if touch {
+			if err := s.sessions.TouchWebSession(ctx, hash, now); err != nil {
+				return nil, nil, ErrInvalidToken
+			}
+		}
+		userID, version = session.UserID, session.SessionVersion
+	} else {
 		s.mu.Lock()
-		delete(s.tokens, tokenHash(token))
+		e, ok := s.tokens[hash]
+		if ok && (!now.Before(e.expiresAt) || !now.Before(e.lastActive.Add(30*time.Minute))) {
+			delete(s.tokens, hash)
+			s.mu.Unlock()
+			return nil, nil, ErrTokenExpired
+		}
+		if ok && touch {
+			e.lastActive = now
+			s.tokens[hash] = e
+		}
 		s.mu.Unlock()
-		return nil, nil, ErrTokenExpired
+		if !ok {
+			return nil, nil, ErrInvalidToken
+		}
+		if now.UTC().After(e.expiresAt) {
+			s.mu.Lock()
+			delete(s.tokens, hash)
+			s.mu.Unlock()
+			return nil, nil, ErrTokenExpired
+		}
+		userID, version = e.userID, e.version
 	}
-	u, err := s.users.Get(ctx, e.userID)
+	u, err := s.users.Get(ctx, userID)
 	if err != nil {
 		return nil, nil, ErrInvalidToken
 	}
-	if u.Status != "active" || u.SessionVersion != e.version {
-		s.mu.Lock()
-		delete(s.tokens, tokenHash(token))
-		s.mu.Unlock()
+	if u.Status != "active" || u.SessionVersion != version {
+		if s.sessions != nil {
+			_ = s.sessions.DeleteWebSession(ctx, hash)
+		} else {
+			s.mu.Lock()
+			delete(s.tokens, hash)
+			s.mu.Unlock()
+		}
 		return nil, nil, ErrInvalidToken
 	}
 	var role *store.Role
@@ -450,4 +526,7 @@ func tokenHash(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
+
+// TokenHash returns the persisted session index key for a bearer token.
+func TokenHash(token string) string { return tokenHash(token) }
 func newSecretToken() string { return rand.Text() }

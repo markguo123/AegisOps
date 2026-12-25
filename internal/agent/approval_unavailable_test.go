@@ -33,7 +33,10 @@ func TestRequiredApprovalWithoutApproverNeverExecutes(t *testing.T) {
 }
 
 type execApprovalKey struct{}
-type execApprovalRunner struct{ prepared, approved, executed int }
+type execApprovalRunner struct {
+	tools.WriteRunner
+	prepared, approved, executed int
+}
 
 func (r *execApprovalRunner) PreparePodExec(ctx context.Context, _ cmdplan.PodExecRequest, user, session string) (context.Context, error) {
 	if user != "user" || session != "exec-integration" {
@@ -53,15 +56,22 @@ func (r *execApprovalRunner) ExecPod(ctx context.Context, _ cmdplan.PodExecReque
 	r.executed++
 	return executor.Result{Command: "exec_pod", Stdout: "uid=1000"}, nil
 }
+func (r *execApprovalRunner) RunKubectl(ctx context.Context, command string) (executor.Result, error) {
+	request, matched, err := cmdplan.ParseKubectlExec(command)
+	if err != nil || !matched {
+		return executor.Result{}, fmt.Errorf("invalid kubectl exec in test: %q", command)
+	}
+	return r.ExecPod(ctx, request)
+}
 func TestExecPodAgentApprovalIntegration(t *testing.T) {
 	for _, choice := range []string{ChoiceYes, ChoiceNo, "unavailable", ChoiceYesNoAskAgain} {
 		t.Run(choice, func(t *testing.T) {
 			runner := &execApprovalRunner{}
 			reg := tools.NewRegistry()
-			if e := reg.Register(tools.NewPodExecTool(runner)); e != nil {
+			if e := reg.Register(tools.NewWriteTools(runner)[0]); e != nil {
 				t.Fatal(e)
 			}
-			fl := &fakeLLM{responses: []*llm.ChatResponse{toolCallResp(call("exec-1", "exec_pod", `{"namespace":"team","pod":"api","argv":["ls","-R","/app"]}`)), {Content: "done"}}}
+			fl := &fakeLLM{responses: []*llm.ChatResponse{toolCallResp(call("exec-1", "kubectl", `{"command":"kubectl -n team exec api -- ls -R /app"}`)), {Content: "done"}}}
 			sess := &session.Session{ID: "exec-integration", UserID: "session-owner"}
 			opts := Options{LLM: fl, Tools: reg, Session: sess, TurnUserID: "user", ApprovalPolicy: &approval.Policy{SkipPermissions: true}}
 			if choice != "unavailable" {
@@ -109,18 +119,18 @@ func TestMandatoryApprovalIgnoresSessionAndBatch(t *testing.T) {
 	}
 }
 
-func TestExecPodLowRiskDoesNotRequireApprover(t *testing.T) {
+func TestKubectlExecLowRiskRequiresApprover(t *testing.T) {
 	runner := &execApprovalRunner{}
 	registry := tools.NewRegistry()
-	if err := registry.Register(tools.NewPodExecTool(runner)); err != nil {
+	if err := registry.Register(tools.NewWriteTools(runner)[0]); err != nil {
 		t.Fatal(err)
 	}
-	model := &fakeLLM{responses: []*llm.ChatResponse{toolCallResp(call("read", "exec_pod", `{"namespace":"team","pod":"api","argv":["id"]}`)), {Content: "done"}}}
+	model := &fakeLLM{responses: []*llm.ChatResponse{toolCallResp(call("read", "kubectl", `{"command":"kubectl -n team exec api -- id"}`)), {Content: "done"}}}
 	agent := New(Options{LLM: model, Tools: registry, Session: &session.Session{ID: "exec-integration"}, TurnUserID: "user"})
 	if _, _, err := agent.Chat(context.Background(), "inspect identity"); err != nil {
 		t.Fatal(err)
 	}
-	if runner.prepared != 1 || runner.executed != 1 {
+	if runner.executed != 0 {
 		t.Fatalf("prepared=%d executed=%d", runner.prepared, runner.executed)
 	}
 }

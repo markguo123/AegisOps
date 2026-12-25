@@ -23,6 +23,7 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/auth"
 	"github.com/k8s-ai/k8s-ai/internal/authz"
 	"github.com/k8s-ai/k8s-ai/internal/cluster"
+	"github.com/k8s-ai/k8s-ai/internal/cmdplan"
 	"github.com/k8s-ai/k8s-ai/internal/config"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
@@ -86,6 +87,11 @@ func newHarness(t *testing.T) *harness {
 // is issued only because a human approval already exists.
 func (h *harness) seedApprovedExecution(t *testing.T, cipher *cluster.Cipher) {
 	t.Helper()
+	h.seedApprovedTool(t, cipher, "scale_deployment", `{"replicas":3}`, `{"clusterId":"cluster","namespace":"prod","kind":"Deployment","group":"apps","resource":"deployments","name":"api","uid":"uid1","resourceVersion":"41"}`)
+}
+
+func (h *harness) seedApprovedTool(t *testing.T, cipher *cluster.Cipher, tool, args, target string) {
+	t.Helper()
 	ctx := context.Background()
 	must := func(err error) {
 		t.Helper()
@@ -105,11 +111,10 @@ func (h *harness) seedApprovedExecution(t *testing.T, cipher *cluster.Cipher) {
 	tasks := h.store.(store.TaskRunStore)
 	must(tasks.CreateTask(ctx, store.TaskSpec{TaskID: "task", OwnerID: actor.ID, Status: "pending", CompletionCriteria: "[]", Scope: "{}"}))
 	must(tasks.CreateRun(ctx, store.RunSpec{RunID: "run", TaskID: "task", Status: "pending", Input: "{}", Skills: "[]"}))
-	target := `{"clusterId":"cluster","namespace":"prod","kind":"Deployment","group":"apps","resource":"deployments","name":"api","uid":"uid1","resourceVersion":"41"}`
 	must(h.store.(store.CanonicalExecutionStore).CreateCanonicalExecution(ctx, store.ExecutionSpec{
 		ExecutionID: "execution", TaskID: "task", RunID: "run", ToolCallID: "call", ActorID: actor.ID, ApprovalID: "approval",
-		ExecutorType: "cluster_tool", ToolName: "scale_deployment", ToolVersion: "1", SpecDigest: "digest", CredentialVersion: version,
-		Arguments: `{"replicas":3}`, Target: target, IdentityRef: "{}", OutputPolicy: "{}", ContentRefs: "[]",
+		ExecutorType: "cluster_tool", ToolName: tool, ToolVersion: "1", SpecDigest: "digest", CredentialVersion: version,
+		Arguments: args, Target: target, IdentityRef: "{}", OutputPolicy: "{}", ContentRefs: "[]",
 	}, "pending_approval"))
 	approvals := h.store.(store.TaskApprovalStore)
 	must(approvals.CreateApproval(ctx, store.ApprovalSpec{ApprovalID: "approval", TaskID: "task", RunID: "run", Proposer: "runtime", ActorID: actor.ID, SpecDigest: "digest", ExecutionIDs: []string{"execution"}}))
@@ -255,18 +260,32 @@ func TestPlaneEnrollsComponentAndServesClaims(t *testing.T) {
 }
 
 func TestPlaneExecChainWithApprovedPermitAndDispatch(t *testing.T) {
+	t.Run("deployment", func(t *testing.T) { testPlaneApprovedDispatch(t, false) })
+	t.Run("pod-websocket", func(t *testing.T) { testPlaneApprovedDispatch(t, true) })
+}
+
+func testPlaneApprovedDispatch(t *testing.T, pod bool) {
+	t.Helper()
 	h := newHarness(t)
 	cipher, err := cluster.NewCipher(bytes.Repeat([]byte{9}, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.seedApprovedExecution(t, cipher)
+	tool := "scale_deployment"
+	digest := strings.Repeat("ab", 32)
+	if pod {
+		tool = "kubectl"
+		digest = cmdplan.ArgvDigest([]string{"id"})
+		h.seedApprovedTool(t, cipher, tool, `{"command":"kubectl -n prod exec api -c app -- id"}`, `{"clusterId":"cluster","namespace":"prod","kind":"Pod","group":"","resource":"pods","name":"api","uid":"uid1","podUid":"uid1","container":"app","containerId":"containerd://app","argvDigest":"`+digest+`"}`)
+	} else {
+		h.seedApprovedExecution(t, cipher)
+	}
 	worker := h.componentClient(t, h.enroll(t, "tool-executor", "worker"))
 	gateway := h.componentClient(t, h.enroll(t, "gateway", "gateway1"))
 
 	status, body := call(t, worker, h.addr, "/internal/v1/executions/claims", map[string]any{
 		"workerId": "worker", "executorType": "cluster_tool", "waitSeconds": 0,
-		"capabilities": []any{map[string]string{"toolName": "scale_deployment", "toolVersion": "1"}},
+		"capabilities": []any{map[string]string{"toolName": tool, "toolVersion": "1"}},
 	}, rand.Text())
 	if status != 200 {
 		t.Fatalf("claim: %d %s", status, body)
@@ -322,11 +341,15 @@ func TestPlaneExecChainWithApprovedPermitAndDispatch(t *testing.T) {
 
 	target := map[string]any{"executionId": "execution", "claimGeneration": generation, "specDigest": "digest",
 		"clusterId": "cluster", "group": "apps", "resource": "deployments", "namespace": "prod", "name": "api", "verb": "update"}
+	if pod {
+		target["group"], target["resource"], target["subresource"], target["verb"] = "", "pods", "exec", "get"
+		target["podUid"], target["container"], target["containerId"], target["argvDigest"] = "uid1", "app", "containerd://app", digest
+	}
 	admission := map[string]any{}
 	for k, v := range target {
 		admission[k] = v
 	}
-	admission["permitId"], admission["dispatchId"], admission["bodyDigest"] = permitID, dispatch, strings.Repeat("ab", 32)
+	admission["permitId"], admission["dispatchId"], admission["bodyDigest"] = permitID, dispatch, digest
 	status, body = call(t, gateway, h.addr, "/internal/v1/access-leases/"+leaseID+"/dispatch", admission, rand.Text())
 	if status != 200 {
 		t.Fatalf("dispatch admission: %d %s", status, body)
@@ -335,6 +358,12 @@ func TestPlaneExecChainWithApprovedPermitAndDispatch(t *testing.T) {
 	// reported as a conflict rather than a second write.
 	if status, body = call(t, gateway, h.addr, "/internal/v1/access-leases/"+leaseID+"/dispatch", admission, rand.Text()); status != 409 {
 		t.Fatalf("replayed dispatch: %d %s", status, body)
+	}
+	if pod {
+		admission["verb"] = "create"
+		if status, body = call(t, gateway, h.addr, "/internal/v1/access-leases/"+leaseID+"/dispatch", admission, rand.Text()); status != 409 {
+			t.Fatalf("cross-protocol replay: %d %s", status, body)
+		}
 	}
 	status, body = call(t, gateway, h.addr, "/internal/v1/access-leases/"+leaseID+"/authorize", target, rand.Text())
 	if status != 200 {
@@ -364,7 +393,7 @@ func TestPlaneReissuesServingCertificateForStaleMaterial(t *testing.T) {
 	if err := os.WriteFile(certPath, []byte("-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := refresh(ctx, h.plane.authority, h.plane.instance, h.plane.spec); err != nil {
+	if err := refresh(ctx, h.plane.authority, h.plane.registry, h.plane.instance, h.plane.spec); err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
 	reissued, err := os.ReadFile(certPath)

@@ -611,7 +611,7 @@ func approveRequestTx(ctx context.Context, tx *sql.Tx, r *AccessRequest, actor, 
 		}
 		for _, action := range acts {
 			switch action {
-			case "read", "logs", "operate", "destroy", "exec", "secret.read", "*":
+			case "read", "logs", "operate", "destroy", "secret.read", "*":
 			default:
 				rows.Close()
 				return ErrInvalidAccessRequest
@@ -651,7 +651,7 @@ func approveRequestTx(ctx context.Context, tx *sql.Tx, r *AccessRequest, actor, 
 			v := expiry.Time
 			e = &v
 		}
-		sources = append(sources, requestGrantSource{id: id, kind: "binding", actions: []string{"read", "logs", "operate", "exec"}, expiry: e})
+		sources = append(sources, requestGrantSource{id: id, kind: "binding", actions: []string{"read", "logs", "operate"}, expiry: e})
 	}
 	err = rows.Err()
 	rows.Close()

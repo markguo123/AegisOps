@@ -166,7 +166,15 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 				internalPlaneErr = failures
 			}
 			platformAccess := &service.PlatformAccess{Grants: authzSvc, Clusters: clusterSvc}
+			platformAccess.ScanLeases, _ = st.(store.ScanAccessLeaseStore)
 			platformAccess.Observe = auditSvc.RecordKubernetesAccess
+			platformAccess.VerifySession = func(ctx context.Context, sessionHash, actorID string) error {
+				user, role, err := authSvc.RecheckSessionHash(ctx, sessionHash)
+				if err != nil || user == nil || role == nil || user.ID != actorID || user.Status != "active" {
+					return fmt.Errorf("scan session unavailable")
+				}
+				return nil
+			}
 			reports := service.NewReportPlatform(st, blobGW)
 			retentionCtx, stopRetention := context.WithCancel(cmd.Context())
 			retentionDone := make(chan struct{})

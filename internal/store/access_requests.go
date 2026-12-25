@@ -167,7 +167,7 @@ func RequestActions(choices []string) ([]string, error) {
 	}
 	seen := map[string]bool{}
 	for _, c := range choices {
-		if seen[c] || (c != "diagnose" && c != "operate" && c != "exec") {
+		if seen[c] || (c != "diagnose" && c != "operate") {
 			return nil, ErrInvalidAccessRequest
 		}
 		seen[c] = true
@@ -176,11 +176,8 @@ func RequestActions(choices []string) ([]string, error) {
 	if seen["diagnose"] {
 		a = append(a, "logs")
 	}
-	if seen["operate"] || seen["exec"] {
+	if seen["operate"] {
 		a = append(a, "operate")
-	}
-	if seen["exec"] {
-		a = append(a, "exec")
 	}
 	return a, nil
 }

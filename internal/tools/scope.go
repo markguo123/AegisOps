@@ -115,21 +115,6 @@ func (s AccessScope) Prompt() string {
 
 // Check 在执行工具前校验资源作用域。error 文本是给模型与用户的稳定拒绝原因。
 func (s AccessScope) Check(toolName string, input json.RawMessage) error {
-	if toolName == "exec_pod" {
-		r, err := cmdplan.DecodePodExec(input)
-		if err != nil {
-			return err
-		}
-		if s.Policy == nil {
-			if s.IsAdmin || s.ClusterScoped {
-				return nil
-			}
-			if !s.CanWrite {
-				return s.deny("exec 写权限")
-			}
-			return s.checkNamespace(r.Namespace)
-		}
-	}
 	if s.Policy != nil {
 		return s.policyCheck(toolName, input)
 	}
@@ -227,7 +212,7 @@ func (s AccessScope) checkManifest(manifest string) error {
 }
 
 func (s AccessScope) checkKubectl(command string) error {
-	if r, matched, err := cmdplan.ParsePodExec(command); matched {
+	if r, matched, err := cmdplan.ParseKubectlExec(command); matched {
 		if err != nil {
 			return err
 		}

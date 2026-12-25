@@ -12,18 +12,21 @@ import (
 	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/cmdplan"
+	"k8s.io/apimachinery/pkg/util/httpstream"
 	upstream "k8s.io/apimachinery/pkg/util/proxy"
 	"k8s.io/client-go/rest"
 )
 
 // ExecProxyAccess is private Gateway state, never an RPC payload. Validate must
-// recheck current authorization, Pod UID/container instance and preparation
-// permit. Config is resolved only inside Gateway from its bound credentials.
+// recheck current authorization and the Pod UID/container instance. Admit
+// must persist the single dispatch before the proxy can contact the target.
+// Config is resolved only inside Gateway from its bound credentials.
 type ExecProxyAccess struct {
 	LeaseID, ClusterID, Namespace, Pod, PodUID, Container, ContainerID, ArgvDigest string
 	ExpiresAt                                                                      time.Time
 	Config                                                                         *rest.Config
 	Validate                                                                       func(context.Context) error
+	Admit                                                                          func(context.Context) error
 }
 type ExecAccessAuthorizer interface {
 	AuthorizeExec(*http.Request) (ExecProxyAccess, error)
@@ -48,7 +51,7 @@ func (h ExecProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	protocol := strings.ToLower(r.Header.Get("Upgrade"))
-	if protocol != "websocket" && protocol != "spdy/3.1" {
+	if !httpstream.IsUpgradeRequest(r) || (r.Method == http.MethodGet && protocol != "websocket") || (r.Method == http.MethodPost && protocol != "spdy/3.1") {
 		proxyError(w, 403, "POLICY_DENIED: exec requires controlled upgrade")
 		return
 	}
@@ -61,8 +64,8 @@ func (h ExecProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		proxyError(w, 403, "SCOPE_DENIED: exec access denied")
 		return
 	}
-	expected := "/gateway/v1/clusters/" + access.ClusterID + "/namespaces/" + access.Namespace + "/pods/" + access.Pod + "/exec"
-	if access.Config == nil || access.Validate == nil || access.LeaseID == "" || access.PodUID == "" || access.ContainerID == "" || r.URL.Path != expected || !execQueryMatches(r.URL.RawQuery, access) {
+	expected := "/gateway/v1/clusters/" + access.ClusterID + "/api/v1/namespaces/" + access.Namespace + "/pods/" + access.Pod + "/exec"
+	if access.Config == nil || access.Validate == nil || access.Admit == nil || access.LeaseID == "" || access.PodUID == "" || access.ContainerID == "" || r.URL.Path != expected || !execQueryMatches(r.URL.RawQuery, access) {
 		proxyError(w, 403, "TARGET_ISOLATION_DENIED: exec binding mismatch")
 		return
 	}
@@ -152,6 +155,14 @@ func (h ExecProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		proxyError(w, 403, "SCOPE_DENIED: exec context invalidated")
 		return
 	}
+	if err := access.Admit(ctx); err != nil {
+		status := 503
+		if errors.Is(err, ErrDispatchConflict) {
+			status = 409
+		}
+		proxyError(w, status, "DISPATCH_CONFLICT: inspect original exec; do not resend")
+		return
+	}
 	handler.ServeHTTP(&registeredHijacker{ResponseWriter: w, connections: connections}, request)
 }
 
@@ -197,30 +208,79 @@ func execQueryMatches(raw string, access ExecProxyAccess) bool {
 
 type proxyConnections struct {
 	mu      sync.Mutex
+	stop    sync.Once
 	stopped bool
+	clients []net.Conn
 	items   []net.Conn
 }
 
 func (g *proxyConnections) add(conn net.Conn) error {
+	return g.addTo(false, conn)
+}
+
+func (g *proxyConnections) addClient(conn net.Conn) error {
+	return g.addTo(true, conn)
+}
+
+func (g *proxyConnections) addTo(client bool, conn net.Conn) error {
 	g.mu.Lock()
 	if g.stopped {
 		g.mu.Unlock()
-		_ = conn.Close()
+		closeForced(conn)
 		return ErrStreamLeaseRevoked
 	}
-	g.items = append(g.items, conn)
+	if client {
+		g.clients = append(g.clients, conn)
+	} else {
+		g.items = append(g.items, conn)
+	}
 	g.mu.Unlock()
 	return nil
 }
 func (g *proxyConnections) close() {
-	g.mu.Lock()
-	g.stopped = true
-	items := g.items
-	g.items = nil
-	g.mu.Unlock()
-	for _, conn := range items {
-		_ = conn.Close()
+	g.stop.Do(func() {
+		g.mu.Lock()
+		g.stopped = true
+		clients := g.clients
+		g.clients = nil
+		items := g.items
+		g.items = nil
+		g.mu.Unlock()
+		// Abort the caller transport first so it cannot observe a clean EOF
+		// forwarded from the upstream side of the proxy.
+		for _, conn := range clients {
+			closeForced(conn)
+		}
+		for _, conn := range items {
+			closeForced(conn)
+		}
+	})
+}
+
+// closeForced aborts the transport instead of ending it with a graceful
+// shutdown. Revocation and lease expiry must record an actual transport
+// closure, never a completion handshake. Note that client-go maps the aborted
+// SPDY streams to an empty terminal status, so the Worker side cannot tell this
+// closure apart from a clean exit. That gap is a known, accepted limitation
+// (owner decision 2026-12-25): the trigger window is narrow, upstream kubectl
+// behaves the same, and exec results are already recorded as NotVerified. Do
+// not add a second terminal-status protocol here without a new decision.
+func closeForced(conn net.Conn) {
+	for current := conn; current != nil; {
+		if tcp, ok := current.(*net.TCPConn); ok {
+			// Close the socket directly instead of the TLS wrapper: a TLS
+			// close_notify would still look like a clean end of stream.
+			_ = tcp.SetLinger(0)
+			_ = tcp.Close()
+			return
+		}
+		wrapped, ok := current.(interface{ NetConn() net.Conn })
+		if !ok {
+			break
+		}
+		current = wrapped.NetConn()
 	}
+	_ = conn.Close()
 }
 
 type registeredHijacker struct {
@@ -237,7 +297,7 @@ func (w *registeredHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := w.connections.add(conn); err != nil {
+	if err := w.connections.addClient(conn); err != nil {
 		return nil, nil, err
 	}
 	return conn, buffer, nil

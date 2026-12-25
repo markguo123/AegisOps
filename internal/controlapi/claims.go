@@ -169,6 +169,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 403, "PERMISSION_DENIED", "该组件角色不能领取或续租执行")
 		return
 	}
+	if r.Method == http.MethodGet && executorFor(id.Role) != "" && strings.HasPrefix(r.URL.Path, "/internal/v1/executions/") {
+		h.executionView(w, r, id)
+		return
+	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		fail(w, r, 405, "METHOD_NOT_ALLOWED", "该接口仅接受 POST")
@@ -183,6 +187,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case strings.HasPrefix(r.URL.Path, "/internal/v1/executions/") && strings.HasSuffix(r.URL.Path, "/reconciliation"):
+		idPath := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/internal/v1/executions/"), "/reconciliation")
+		if !token(idPath) {
+			fail(w, r, 400, "INVALID_ARGUMENT", "执行标识无效")
+			return
+		}
+		h.reconcile(w, r, id, idPath)
 	case strings.HasPrefix(r.URL.Path, "/internal/v1/access-leases/") && strings.HasSuffix(r.URL.Path, "/dispatch"):
 		if !gatewayDispatch {
 			fail(w, r, 403, "PERMISSION_DENIED", "仅 Gateway 可登记目标派发")
@@ -453,6 +464,7 @@ func claimData(claim *store.CanonicalExecutionClaim) (any, error) {
 		"executionId": s.ExecutionID, "sessionId": s.SessionID, "taskId": s.TaskID, "runId": s.RunID, "toolCallId": s.ToolCallID,
 		"approvalId": s.ApprovalID, "actorId": s.ActorID, "executorType": s.ExecutorType, "toolName": s.ToolName, "toolVersion": s.ToolVersion,
 		"credentialVersion": s.CredentialVersion, "specDigest": s.SpecDigest,
+		"originType": s.OriginType, "originId": s.OriginID, "goalId": s.GoalID, "goalVersion": s.GoalVersion, "stepId": s.StepID, "approvalKind": s.ApprovalKind,
 	}
 	for field, value := range map[string]string{"arguments": s.Arguments, "target": s.Target, "identityRef": s.IdentityRef, "outputPolicy": s.OutputPolicy, "contentRefs": s.ContentRefs} {
 		if !json.Valid([]byte(value)) {

@@ -133,3 +133,66 @@ func TestStoreStartReviewSource(t *testing.T) {
 		})
 	}
 }
+
+func TestStoreStartReviewAutoReadDecision(t *testing.T) {
+	ctx := context.Background()
+	dsn := "file:reviewsource-auto-read?mode=memory&cache=shared"
+	db, err := store.OpenSQLite(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(db.Migrate(ctx))
+	must(db.Users().Create(ctx, &store.User{ID: "actor", Username: "actor", Status: "active"}))
+	tasks := db.(store.TaskRunStore)
+	must(tasks.CreateTask(ctx, store.TaskSpec{TaskID: "task", OwnerID: "actor", Status: "pending", CompletionCriteria: "[]", Scope: "{}"}))
+	must(tasks.CreateRun(ctx, store.RunSpec{RunID: "run", TaskID: "task", GoalID: "goal", GoalVersion: 1, Status: "pending", Input: "{}", Skills: "[]"}))
+	spec := scaleClaim().ExecutionSpec
+	spec.TaskID, spec.RunID, spec.GoalID, spec.GoalVersion = "task", "run", "goal", 1
+	spec.ApprovalKind, spec.ApprovalID = "auto_read", "decision"
+	decision := store.AutoReadDecision{DecisionID: "decision", ExecutionID: spec.ExecutionID, ActorID: spec.ActorID, ToolName: spec.ToolName, ToolVersion: spec.ToolVersion,
+		ArgumentsDigest: store.ExecutionFieldDigest(spec.Arguments), TargetDigest: store.ExecutionFieldDigest(spec.Target), Policy: store.AutoReadPolicy, ExpiresAt: time.Now().UTC().Add(time.Minute)}
+	must(db.(interface {
+		CreateAutoReadExecution(context.Context, store.ExecutionSpec, store.AutoReadDecision) error
+	}).CreateAutoReadExecution(ctx, spec, decision))
+	claim, err := db.(store.CanonicalExecutionStore).ClaimCanonicalExecution(ctx, spec.ExecutorType, "worker", time.Hour)
+	must(err)
+	if claim == nil {
+		t.Fatal("missing auto read claim")
+	}
+	review, err := StoreStartReviewSource{Store: db.(startReviewStore)}.ReviewStart(ctx, *claim)
+	must(err)
+	if !review.ClaimCurrent || !review.ApprovalValid || !review.ActorActive {
+		t.Fatalf("auto read review denied: %+v", review)
+	}
+	raw, err := sql.Open("sqlite", dsn)
+	must(err)
+	t.Cleanup(func() { raw.Close() })
+	if _, err := raw.ExecContext(ctx, "UPDATE auto_read_decisions SET expires_at=?", time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	review, err = StoreStartReviewSource{Store: db.(startReviewStore)}.ReviewStart(ctx, *claim)
+	must(err)
+	if review.ApprovalValid {
+		t.Fatal("expired auto read decision accepted")
+	}
+	if _, err := raw.ExecContext(ctx, "UPDATE auto_read_decisions SET expires_at=?", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.(interface {
+		ReviseGoalVersion(context.Context, string, int64) (int64, error)
+	}).ReviseGoalVersion(ctx, "goal", 1); err != nil {
+		t.Fatal(err)
+	}
+	review, err = StoreStartReviewSource{Store: db.(startReviewStore)}.ReviewStart(ctx, *claim)
+	must(err)
+	if review.ApprovalValid || !review.ActorActive {
+		t.Fatalf("revised goal accepted old execution: %+v", review)
+	}
+}

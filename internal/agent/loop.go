@@ -1509,11 +1509,6 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 				a.completeStep(ctx, approvalStep, false, "declined")
 				total := a.Session.AddDeclined(key)
 				a.Session.RemoveGrantMatching(a.grantRequestFor(t, call.Arguments))
-				// 审批被拒绝视为对既有自动执行面的撤回：撤销本会话的只读租约，
-				// 后续同类诊断必须重新获得真人批准。
-				if revoker, ok := t.(tools.ExecutionLeaseRevoker); ok {
-					revoker.RevokeExecLeases(a.Session.ID)
-				}
 				a.audit(ctx, audit.ActionApprovalDenied, map[string]any{
 					"name": call.Name, "choice": choice, "declineCount": total,
 				})
@@ -1602,10 +1597,7 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 		responseAudit["remote_termination_confirmed"] = result.RemoteTerminationConfirmed
 		responseAudit["target"] = result.PodTarget
 		responseAudit["cluster_id"] = a.Session.Cluster
-		if result.LeaseID != "" {
-			responseAudit["lease_id"] = result.LeaseID
-			responseAudit["lease_remaining_calls"] = result.LeaseRemainingCalls
-		}
+
 	}
 	a.audit(ctx, audit.ActionToolCallResponse, responseAudit)
 	if touches := tools.SecretTouchesFromData(tr.Data); len(touches) > 0 {

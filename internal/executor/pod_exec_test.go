@@ -89,8 +89,8 @@ func TestPodExecRequiresCurrentSingleUsePermit(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = r.ExecPod(prepared, req); e != nil {
-		t.Fatalf("prepared low-risk read failed: %v", e)
+	if _, e = r.ExecPod(prepared, req); e == nil {
+		t.Fatal("prepared command executed without approval")
 	}
 	ctx := approvedFixture(t, r, req)
 	res, e := r.ExecPod(ctx, req)
@@ -100,7 +100,7 @@ func TestPodExecRequiresCurrentSingleUsePermit(t *testing.T) {
 	if _, e = r.ExecPod(ctx, req); e == nil {
 		t.Fatal("permit replay succeeded")
 	}
-	if *count != 2 {
+	if *count != 1 {
 		t.Fatalf("remote calls=%d", *count)
 	}
 }
@@ -133,34 +133,21 @@ func TestPodExecRejectsMutationAfterApproval(t *testing.T) {
 	}
 }
 func TestPodExecPathsAndSensitiveMounts(t *testing.T) {
-	for _, kind := range []string{"allowed", "sensitive-literal", "sensitive-symlink", "no-readlink", "privileged", "hostnetwork"} {
+	for _, kind := range []string{"allowed", "privileged", "hostnetwork"} {
 		t.Run(kind, func(t *testing.T) {
 			r, cs, req, count := execFixture(t)
 			req.Argv = []string{"ls", "/app"}
 			p, _ := cs.CoreV1().Pods("team").Get(context.Background(), "api", metav1.GetOptions{})
 			switch kind {
-			case "sensitive-literal":
-				p.Spec.Volumes = []corev1.Volume{{Name: "secret", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "db"}}}}
-				p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "secret", MountPath: "/app"}}
 			case "privileged":
 				yes := true
 				p.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{Privileged: &yes}
 			case "hostnetwork":
 				p.Spec.HostNetwork = true
-			case "no-readlink":
-				// V4 P1：证明先于审批——容器缺 readlink 在准备阶段即降级审批。
-				r.podStream = func(_ context.Context, _ cmdplan.PodExecRequest, argv []string, out, _ io.Writer) error {
-					*count++
-					if argv[0] == "readlink" {
-						return fmt.Errorf("binary missing")
-					}
-					_, _ = io.WriteString(out, "diagnostic-ok")
-					return nil
-				}
 			}
 			_, _ = cs.CoreV1().Pods("team").Update(context.Background(), p, metav1.UpdateOptions{})
 			ctx, e := r.PreparePodExec(context.Background(), req, "u", "s")
-			if kind == "sensitive-literal" || kind == "privileged" || kind == "hostnetwork" {
+			if kind == "privileged" || kind == "hostnetwork" {
 				if e == nil {
 					t.Fatal("unsafe Pod admitted")
 				}
@@ -172,46 +159,16 @@ func TestPodExecPathsAndSensitiveMounts(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if kind == "no-readlink" {
-				if !r.PodExecRequiresApproval(ctx) {
-					t.Fatal("missing readlink must downgrade to approval")
-				}
-				if notes := r.PodExecProofNotes(ctx); len(notes) == 0 {
-					t.Fatal("downgrade must be disclosed on the approval card")
-				}
-				if _, e := r.ExecPod(ctx, req); e == nil {
-					t.Fatal("downgraded diagnostic executed without consent")
-				}
-				ctx, e = r.ApprovePodExec(ctx)
-				if e != nil {
-					t.Fatal(e)
-				}
-				if _, e := r.ExecPod(ctx, req); e != nil {
-					t.Fatalf("approved literal-path diagnostic failed: %v", e)
-				}
-				return
+			if *count != 0 {
+				t.Fatal("preapproval remote call")
 			}
 			ctx, e = r.ApprovePodExec(ctx)
 			if e != nil {
 				t.Fatal(e)
 			}
-			if kind == "sensitive-symlink" {
-				r.podStream = func(_ context.Context, _ cmdplan.PodExecRequest, _ []string, out, _ io.Writer) error {
-					*count++
-					_, _ = io.WriteString(out, "/var/run/secrets/token")
-					return nil
-				}
-			}
 			_, e = r.ExecPod(ctx, req)
-			if kind == "allowed" {
-				// 准备阶段 readlink 探针 + 执行期 readlink 复检 + 主诊断。
-				if e != nil || *count != 3 {
-					t.Fatalf("count=%d err=%v", *count, e)
-				}
-			} else {
-				if e == nil || *count != 2 {
-					t.Fatalf("unsafe traversal: %d %v", *count, e)
-				}
+			if e != nil || *count != 1 {
+				t.Fatalf("count=%d err=%v", *count, e)
 			}
 		})
 	}
@@ -258,35 +215,28 @@ func TestKubectlExecUsesTheSamePermit(t *testing.T) {
 	}
 }
 
-func TestExecPodDisabledAndDenyOpsCoverBothEntrypoints(t *testing.T) {
-	for _, kind := range []string{"disabled", "deny"} {
-		r, _, req, count := execFixture(t)
-		if kind == "disabled" {
-			r.DisablePodExec()
-		} else {
-			r.denyOps = []string{"exec"}
-		}
-		if _, e := r.PreparePodExec(context.Background(), req, "u", "s"); e == nil {
-			t.Fatal("prepared a disabled/denied exec")
-		}
-		if _, e := r.RunKubectl(context.Background(), "kubectl exec api -n team -- id"); e == nil {
-			t.Fatal("kubectl bypassed switch")
-		}
-		if *count != 0 {
-			t.Fatal("remote call")
-		}
+func TestKubectlExecDenyOps(t *testing.T) {
+	r, _, req, count := execFixture(t)
+	r.denyOps = []string{"exec"}
+	if _, err := r.PreparePodExec(context.Background(), req, "u", "s"); err == nil {
+		t.Fatal("prepared a denied exec")
+	}
+	if *count != 0 {
+		t.Fatal("remote call")
 	}
 }
 
-func TestDuRejectsSensitiveDescendant(t *testing.T) {
+func TestKubectlExecDoesNotTraverseMountedPathsBeforeApproval(t *testing.T) {
 	r, cs, req, count := execFixture(t)
 	p, _ := cs.CoreV1().Pods("team").Get(context.Background(), "api", metav1.GetOptions{})
 	p.Spec.Volumes = []corev1.Volume{{Name: "db", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "db"}}}}
 	p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "db", MountPath: "/app/credentials"}}
 	_, _ = cs.CoreV1().Pods("team").Update(context.Background(), p, metav1.UpdateOptions{})
 	req.Argv = []string{"du", "-s", "/app"}
-	if _, e := r.PreparePodExec(context.Background(), req, "u", "s"); e == nil {
-		t.Fatal("recursive diagnostic traversed Secret mount")
+	if ctx, e := r.PreparePodExec(context.Background(), req, "u", "s"); e != nil {
+		t.Fatal(e)
+	} else if _, e := r.ExecPod(ctx, req); e == nil {
+		t.Fatal("unapproved command executed")
 	}
 	if *count != 0 {
 		t.Fatal("preapproval remote call")
@@ -339,7 +289,9 @@ func TestReviewedPodExecStillRequiresHumanPermit(t *testing.T) {
 
 type podExitError int
 
-func (e podExitError) Error() string   { return fmt.Sprintf("command terminated with exit code %d", int(e)) }
+func (e podExitError) Error() string {
+	return fmt.Sprintf("command terminated with exit code %d", int(e))
+}
 func (e podExitError) String() string  { return e.Error() }
 func (e podExitError) Exited() bool    { return true }
 func (e podExitError) ExitStatus() int { return int(e) }
@@ -404,10 +356,7 @@ func TestPodExecMissingCommandIsNeutralBoundary(t *testing.T) {
 	for _, code := range []int{126, 127} {
 		r, _, req, _ := execFixture(t)
 		req.Argv = []string{"ss", "-lnt"}
-		ctx, e := r.PreparePodExec(context.Background(), req, "u", "s")
-		if e != nil {
-			t.Fatal(e)
-		}
+		ctx := approvedFixture(t, r, req)
 		r.podStream = func(_ context.Context, _ cmdplan.PodExecRequest, _ []string, _, errOut io.Writer) error {
 			_, _ = io.WriteString(errOut, "executable file not found")
 			return podExitError(code)
@@ -422,12 +371,8 @@ func TestPodExecMissingCommandIsNeutralBoundary(t *testing.T) {
 	}
 }
 
-func TestPodExecAutoApproveDisabled(t *testing.T) {
+func TestPodExecRequiresApprovalForIdentityCommand(t *testing.T) {
 	r, _, req, _ := execFixture(t)
-	r.execPod.AutoApproveDisabled = []string{"id"}
-	if r.PodExecAutoApproved(req) {
-		t.Fatal("auto-approve disable list ignored")
-	}
 	ctx, e := r.PreparePodExec(context.Background(), req, "u", "s")
 	if e != nil {
 		t.Fatal(e)
@@ -444,5 +389,32 @@ func TestPodExecAutoApproveDisabled(t *testing.T) {
 	}
 	if _, e := r.ExecPod(ctx, req); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestKubectlExecPreservesApprovedRemoteScript(t *testing.T) {
+	r, _, req, count := execFixture(t)
+	req.Argv = []string{"sh", "-c", "printf test > /tmp/check", ""}
+	command := "kubectl -n team exec api -c app -- sh -c 'printf test > /tmp/check' ''"
+	prepared, err := r.PreparePodExec(context.Background(), req, "u", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunKubectl(prepared, command); err == nil || *count != 0 {
+		t.Fatalf("unapproved remote command reached the stream: count=%d err=%v", *count, err)
+	}
+	approved, err := r.ApprovePodExec(prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.podStream = func(_ context.Context, _ cmdplan.PodExecRequest, argv []string, _, _ io.Writer) error {
+		*count++
+		if strings.Join(argv, "\x00") != strings.Join(req.Argv, "\x00") {
+			t.Fatalf("remote argv changed: %q", argv)
+		}
+		return nil
+	}
+	if _, err := r.RunKubectl(approved, command); err != nil || *count != 1 {
+		t.Fatalf("approved command failed: count=%d err=%v", *count, err)
 	}
 }

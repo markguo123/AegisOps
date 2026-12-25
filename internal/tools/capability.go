@@ -105,13 +105,9 @@ func (s AccessScope) AuthorizeOperation(facts OperationFacts) error {
 	return nil
 }
 
-func (t *kubectlTool) Capability() Capability { return Capability{Domain: "kubernetes", Command: true} }
-func (t *podExecTool) OperationFacts(input json.RawMessage) (OperationFacts, error) {
-	r, e := cmdplan.DecodePodExec(input)
-	return OperationFacts{Targets: []authz.Target{{Namespace: r.Namespace, Resource: "/pods", Name: r.Pod, Actions: []string{authz.ActionExec}}}}, e
-}
+func (t *kubectlTool) Capability() Capability    { return Capability{Domain: "kubernetes", Command: true} }
 func (t *listSkillsTool) Capability() Capability { return Capability{Domain: "local"} }
-func (t *fetchSkillTool) Capability() Capability   { return Capability{Domain: "local"} }
+func (t *fetchSkillTool) Capability() Capability { return Capability{Domain: "local"} }
 func (t *scanClusterTool) Capability() Capability {
 	return Capability{Domain: "kubernetes", ClusterRead: true}
 }

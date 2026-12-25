@@ -183,7 +183,7 @@ func (t *kubectlTool) SchemaMetadata() string {
 func (t *kubectlTool) Name() string { return "kubectl" }
 func (t *kubectlTool) Description() string {
 	if runner, ok := t.runner.(interface{ ProxiedKubectl() bool }); ok && runner.ProxiedKubectl() {
-		return "执行绑定集群的 kubectl argv 命令。资源和 namespace 权限由统一 Authorizer 对实际 API 请求校验。支持 set image、label、annotate、scale、patch、rollout 等现有资源变更，无须转换为 patch；变更逐次真人审批。可证明只读查询及受控 grep/head/tail/jq 管道自动执行。禁止真实 Shell、解释器、插件、本地文件/URL输入、目标/身份覆盖和直接 Secret 访问。创建使用 create_resource 提案通道，exec 优先使用 exec_pod；exec 由服务端判定低风险自动执行或逐次审批。命令描述不表示当前用户有权。遇权限拒绝停止同义重试；未知执行结果不得重复写入。"
+		return "执行绑定集群的 kubectl argv 命令。资源和 namespace 权限由统一 Authorizer 对实际 API 请求校验。支持 set image、label、annotate、scale、patch、rollout 等现有资源变更，无须转换为 patch；变更逐次真人审批。可证明只读查询及受控 grep/head/tail/jq 管道自动执行。禁止真实 Shell、解释器、插件、本地文件/URL输入、目标/身份覆盖和直接 Secret 访问。创建使用 create_resource 提案通道，容器命令使用 kubectl exec；exec 逐次真人审批。命令描述不表示当前用户有权。遇权限拒绝停止同义重试；未知执行结果不得重复写入。"
 	}
 	return "执行 kubectl 命令。支持 shell 构造（pipe |、heredoc <<EOF、redirect >、&& / ||、command substitution $() 等）。\n只读命令自动执行：单条 get/describe/logs/events/top/explain 与可证明只读的组合（kubectl get po -A | grep mysql、kubectl get pods -n team-a | grep -E 'mysql|redis' | head -n 20、kubectl get pods -n team -o json | jq -r '.items[].metadata.name'、以及 &&/||/; 连接的多条只读查询）无需审批；组合内允许的过滤器只有 grep、head、tail、sort、uniq、wc、cut、tr、jq，且参数受限、只处理管道输入。\n写命令及未证明只读的 shell 构造必须走人工审批：awk、sed、xargs、解释器、curl/wget、重定向、命令替换、环境赋值、后台任务与未知参数都不会自动执行。\n非交互 exec 仅允许 `kubectl exec <pod> -n <ns> -- <command>`，服务端确认低风险时自动执行，其余受限诊断逐次真人审批；-i/-t/--stdin/--tty 禁止。\n禁止：edit/attach/port-forward/proxy/run/cp/debug、读取 Secret 资源、--raw 参数。Secret 元数据用 get_secret_info，明文诊断只用 get_secret_value。\n流式命令（logs -f/get -w）以固定超时采样部分输出。输出自动脱敏并截断。\n数据销毁类边界：delete pvc / pv / namespace 需要该范围显式 destroy 授权；未授权时首轮即返回平台边界标准话术，不要反复试探或改用其他工具绕过。"
 }
@@ -339,21 +339,13 @@ func isKubectlMissingError(msg string) bool {
 	}
 	return false
 }
-func (t *kubectlTool) podExecAutoApproved(r cmdplan.PodExecRequest) bool {
-	if runner, ok := t.runner.(interface {
-		PodExecAutoApproved(cmdplan.PodExecRequest) bool
-	}); ok {
-		return runner.PodExecAutoApproved(r)
-	}
-	return cmdplan.PodExecAutoReadOnly(r)
-}
 func (t *kubectlTool) IsReadOnly(input json.RawMessage) bool {
 	args, err := ParseArgs(input, "command")
 	if err != nil {
 		return false
 	}
-	if r, matched, err := cmdplan.ParsePodExec(args["command"]); matched {
-		return err == nil && t.podExecAutoApproved(r)
+	if _, matched, _ := cmdplan.ParseKubectlExec(args["command"]); matched {
+		return false
 	}
 	return approval.IsReadOnlyCommand(args["command"])
 }
@@ -362,10 +354,7 @@ func (t *kubectlTool) Risk(input json.RawMessage) model.RiskLevel {
 	if err != nil {
 		return model.RiskCritical
 	}
-	if r, matched, err := cmdplan.ParsePodExec(args["command"]); matched {
-		if err == nil && t.podExecAutoApproved(r) {
-			return model.RiskLow
-		}
+	if _, matched, _ := cmdplan.ParseKubectlExec(args["command"]); matched {
 		return model.RiskHigh
 	}
 	if runner, ok := t.runner.(interface{ ProxiedKubectl() bool }); ok && runner.ProxiedKubectl() && !approval.IsReadOnlyCommand(args["command"]) {
@@ -379,8 +368,8 @@ func (t *kubectlTool) RequiresHumanApproval(input json.RawMessage) bool {
 	if err != nil {
 		return false
 	}
-	if r, matched, err := cmdplan.ParsePodExec(args["command"]); matched {
-		return err != nil || !cmdplan.PodExecAutoReadOnly(r)
+	if _, matched, _ := cmdplan.ParseKubectlExec(args["command"]); matched {
+		return true
 	}
 	if runner, ok := t.runner.(interface{ ProxiedKubectl() bool }); ok && runner.ProxiedKubectl() && !approval.IsReadOnlyCommand(args["command"]) {
 		return true

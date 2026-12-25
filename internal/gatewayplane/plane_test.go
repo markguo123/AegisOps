@@ -229,7 +229,7 @@ func TestPlaneEnrollsServesRevocationAndFailsClosed(t *testing.T) {
 	}
 	// The exec route is mounted but no exec lease authority is configured, so it
 	// must fail closed instead of proxying an unauthorized upgrade.
-	request, err := http.NewRequest(http.MethodGet, "https://gateway.test/gateway/v1/clusters/c/namespaces/n/pods/p/exec", nil)
+	request, err := http.NewRequest(http.MethodGet, "https://gateway.test/gateway/v1/clusters/c/api/v1/namespaces/n/pods/p/exec", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

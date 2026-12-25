@@ -106,14 +106,12 @@ function chooseTarget(value: string | null | undefined) {
   input.catalogVersion = selectedEntry.value?.version || 0
   input.clusterName = selectedEntry.value?.name || value
 }
-function toggleCapability(value: 'diagnose' | 'operate' | 'exec', checked: boolean) {
+function toggleCapability(value: 'diagnose' | 'operate', checked: boolean) {
   const next = new Set(input.capabilities)
   if (checked) {
     next.add(value)
-    if (value === 'exec') next.add('operate')
   } else {
     next.delete(value)
-    if (value === 'operate') next.delete('exec')
   }
   input.capabilities = [...next]
 }
@@ -242,9 +240,7 @@ onMounted(() => loadCatalog())
           >{{ capabilityLabels[capability] }}</el-checkbox
         >
       </fieldset>
-      <p v-if="input.capabilities.includes('exec')">
-        容器内诊断包含创建与运维资格，可产生变更；单次 exec 仍受执行策略和审批约束。
-      </p>
+      <p v-if="input.capabilities.includes('operate')">创建与运维包含经逐次审批的容器命令。</p>
       <fieldset>
         <legend>申请期限</legend>
         <el-radio-group v-model="durationMode">

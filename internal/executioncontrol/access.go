@@ -44,7 +44,7 @@ type DispatchAdmission struct {
 }
 
 func (s *Service) AdmitTargetDispatch(ctx context.Context, leaseID, gateway string, input DispatchAdmission) (*TargetDecision, error) {
-	if input.Verb != "update" {
+	if input.Verb != "update" && !((input.Verb == "create" || input.Verb == "get") && input.Subresource == "exec" && input.Resource == "pods" && input.Group == "") {
 		return nil, ErrAccessDenied
 	}
 	decision, err := s.AuthorizeTarget(ctx, leaseID, input.TargetRequest)
@@ -82,7 +82,7 @@ func (s *Service) AuthorizeTarget(ctx context.Context, leaseID string, request T
 	if bound.Subresource == "exec" {
 		// The Gateway must re-read the live Pod before asking, so an empty
 		// container instance or a changed Pod UID/container/argv is denied.
-		if request.Verb != "create" || bound.PodUID == "" || bound.PodUID != request.PodUID || bound.Container == "" || bound.Container != request.Container || bound.ArgvDigest == "" || bound.ArgvDigest != request.ArgvDigest || request.ContainerID == "" {
+		if (request.Verb != "create" && request.Verb != "get") || bound.PodUID == "" || bound.PodUID != request.PodUID || bound.Container == "" || bound.Container != request.Container || bound.ContainerID == "" || bound.ContainerID != request.ContainerID || bound.ArgvDigest == "" || bound.ArgvDigest != request.ArgvDigest {
 			return nil, ErrAccessDenied
 		}
 	}

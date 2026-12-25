@@ -103,7 +103,7 @@ func TestHostAuthorization(t *testing.T) {
 
 	_, err = svc.CreateResourceGrant(ctx, ResourceGrantRequest{
 		UserID: uid, ClusterID: "stage", ScopeType: ScopeNamespace, Namespaces: []string{"*"},
-		Actions: []string{ActionRead, ActionLogs, ActionOperate, ActionDestroy, ActionExec, ActionSecretRead},
+		Actions: []string{ActionRead, ActionLogs, ActionOperate, ActionDestroy, ActionSecretRead},
 	}, "admin")
 	must(err)
 	_, err = svc.CreateResourceGrant(ctx, ResourceGrantRequest{
@@ -122,7 +122,7 @@ func TestHostAuthorization(t *testing.T) {
 	check(admin.ID, "standalone", "", HostActionRead, HostActionExecute, HostActionManage)
 	check(admin.ID, "missing", "SCOPE_DENIED", HostActionRead)
 	check(admin.ID, "standalone", "ACTION_DENIED")
-	check(admin.ID, "standalone", "ACTION_DENIED", ActionExec)
+	check(admin.ID, "standalone", "ACTION_DENIED", "exec")
 
 	u.Status = StatusDisabled
 	must(st.Users().Update(ctx, u))
@@ -149,7 +149,7 @@ func TestCreateHostGrantValidation(t *testing.T) {
 		{"unknown host", HostGrantRequest{HostID: "missing", Actions: []string{HostActionRead}}},
 		{"unknown cluster", HostGrantRequest{ClusterID: "missing", Actions: []string{HostActionRead}}},
 		{"missing actions", HostGrantRequest{HostID: "host"}},
-		{"invalid action", HostGrantRequest{HostID: "host", Actions: []string{ActionExec}}},
+		{"invalid action", HostGrantRequest{HostID: "host", Actions: []string{"exec"}}},
 		{"expired grant", HostGrantRequest{HostID: "host", Actions: []string{HostActionRead}, ExpiresAt: &expired}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

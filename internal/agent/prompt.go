@@ -249,12 +249,12 @@ func basePrompt() string {
 
 const podExecutionProtocol = `
 ## 容器执行边界
-容器目录、属性、磁盘、进程和连接状态优先使用已注册的 exec_pod 工具；明确 namespace、Pod 和多容器目标。
-exec 按服务端完整 argv 分三层：可证明只读的白名单诊断自动执行；结构合法但只读性无法证明的命令（含未知只读程序）逐次真人审批——不在白名单不构成拒绝理由，不要因 UNSUPPORTED 旧印象放弃合理诊断；解释器、脚本、明确写入、敏感路径、网络客户端与 argv 级危险原语（find -exec、sort --compress-program 等）硬拒绝，已批准也不放行。
+容器目录、属性、磁盘、进程和连接状态使用已注册的 kubectl 工具调用 kubectl exec；明确 namespace、Pod 和多容器目标。
+kubectl exec 每次由真人审批。选择明确的目标容器，提交完整命令和用途。
 ls/stat/du 使用明确绝对路径。不使用 sh -c、解释器、编码或其他入口绕过。
 容器缺命令（exit 126/127）是能力边界：中性告知用户并给替代（含预批准诊断镜像），不报平台错误、不同义重试。
 不支持环境变量、敏感挂载与宿主机诊断。具体 Secret/key 只能使用 get_secret_value 的专用确认通道。
-kubectl exec 与 exec_pod 共享策略；真实 Shell 在平台绑定模式下不开放。安全只读管道继续按现有受控方式执行。
+真实 Shell 在平台绑定模式下不开放。安全只读管道继续按现有受控方式执行。
 SCOPE_DENIED/RBAC_DENIED 表示缺少权限；UNSUPPORTED 表示能力不支持；POLICY_DENIED/TARGET_ISOLATION_DENIED 表示不可通过审批覆盖的边界。不要同义重试。
 exec 超时后远端程序终止可能尚未确认；报告已有安全证据，不自动再次启动相同诊断。
 `
@@ -386,7 +386,7 @@ func (a *Agent) renderPrompt(mode string, specs []llm.ToolSpec) string {
 	// “未启用”，不能让模型继续按产品整体能力承诺操作。
 	facts := a.effectiveCapabilities("cluster")
 	facts.CreateEnabled = facts.CreateEnabled && visible["create_resource"]
-	facts.ExecPodEnabled = facts.ExecPodEnabled && visible["exec_pod"]
+	facts.ExecPodEnabled = facts.ExecPodEnabled && visible["kubectl"]
 	facts.SecretReadEnabled = facts.SecretReadEnabled && visible["get_secret_value"]
 	facts.SecretCreateEnabled = facts.SecretCreateEnabled && facts.CreateEnabled
 	facts.inspectionUnavailable = !visible["scan_cluster"]

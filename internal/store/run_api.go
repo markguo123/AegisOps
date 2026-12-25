@@ -10,6 +10,9 @@ import (
 )
 
 type RuntimeAPIStore interface {
+	ReadRunExecution(context.Context, RunFence, string) (*ExecutionView, error)
+	WriteRunWaitingCheckpointRequest(context.Context, ExecutionRequestKey, RunFence, int64, string) (*ControlAPIReceipt, error)
+	WriteRunCheckpointOptions(context.Context, ExecutionRequestKey, RunFence, RunCheckpointInput) (*ControlAPIReceipt, error)
 	ReadExecutionRequest(context.Context, ExecutionRequestKey) (*ControlAPIReceipt, error)
 	GetRunSnapshot(context.Context, string) (*RunClaim, error)
 	ClaimRunRequest(context.Context, ExecutionRequestKey, string, time.Duration, bool) (*ControlAPIReceipt, error)
@@ -31,7 +34,7 @@ func (s *dbStore) GetRunSnapshot(ctx context.Context, id string) (*RunClaim, err
 	var claim RunClaim
 	var worker sql.NullString
 	var lease sql.NullTime
-	err := s.db.QueryRowContext(ctx, "SELECT run_id,COALESCE(task_id,''),COALESCE(session_id,''),COALESCE(turn_id,''),status,input,model_id,skills,claim_generation,revision,claimed_by,lease_until FROM task_runs WHERE run_id=?", id).Scan(&claim.RunID, &claim.TaskID, &claim.SessionID, &claim.TurnID, &claim.Status, &claim.Input, &claim.ModelID, &claim.Skills, &claim.Fence.Generation, &claim.Revision, &worker, &lease)
+	err := s.db.QueryRowContext(ctx, "SELECT run_id,COALESCE(task_id,''),COALESCE(session_id,''),COALESCE(turn_id,''),status,input,model_id,skills,claim_generation,revision,claimed_by,lease_until,COALESCE(goal_id,''),goal_version,COALESCE(step_id,''),budget_used FROM task_runs WHERE run_id=?", id).Scan(&claim.RunID, &claim.TaskID, &claim.SessionID, &claim.TurnID, &claim.Status, &claim.Input, &claim.ModelID, &claim.Skills, &claim.Fence.Generation, &claim.Revision, &worker, &lease, &claim.GoalID, &claim.GoalVersion, &claim.StepID, &claim.BudgetUsed)
 	if err != nil {
 		return nil, mapErr(err, "get runtime snapshot")
 	}
@@ -46,6 +49,9 @@ var _ RuntimeAPIStore = (*dbStore)(nil)
 func (s *dbStore) ClaimRunRequest(ctx context.Context, key ExecutionRequestKey, worker string, lease time.Duration, finishEmpty bool) (*ControlAPIReceipt, error) {
 	if worker == "" || lease < 10*time.Second || lease > 120*time.Second {
 		return nil, ErrRunClaimConflict
+	}
+	if _, err := s.WakeDueRuns(ctx, executionNow(), 20); err != nil {
+		return nil, err
 	}
 	return s.executionRequest(ctx, key, func(tx *sql.Tx) (*ControlAPIReceipt, error) {
 		claim, err := s.claimRunTx(ctx, tx, worker, lease)
@@ -95,36 +101,10 @@ func (s *dbStore) ReadRunCheckpoint(ctx context.Context, fence RunFence) (*Contr
 	return receipt, err
 }
 func (s *dbStore) WriteRunCheckpointRequest(ctx context.Context, key ExecutionRequestKey, fence RunFence, expected int64, checkpoint string) (*ControlAPIReceipt, error) {
-	if expected < 0 || !json.Valid([]byte(checkpoint)) {
-		return nil, ErrRunClaimConflict
-	}
-	return s.executionRequest(ctx, key, func(tx *sql.Tx) (*ControlAPIReceipt, error) {
-		taskID, _, revision, now, err := s.lockRun(ctx, tx, fence)
-		if err != nil {
-			return nil, err
-		}
-		var cursor int64
-		if err := tx.QueryRowContext(ctx, "SELECT checkpoint_cursor FROM task_runs WHERE run_id=?", fence.RunID).Scan(&cursor); err != nil {
-			return nil, err
-		}
-		if cursor != expected {
-			return nil, ErrRunClaimConflict
-		}
-		cursor++
-		if _, err := tx.ExecContext(ctx, "INSERT INTO run_checkpoints (run_id,`cursor`,checkpoint,created_at) VALUES (?,?,?,?)", fence.RunID, cursor, checkpoint, now); err != nil {
-			return nil, err
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM run_checkpoints WHERE run_id=? AND `cursor`<?", fence.RunID, max(int64(0), cursor-4)); err != nil {
-			return nil, err
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE task_runs SET checkpoint_cursor=?,status='running',revision=revision+1,updated_at=? WHERE run_id=?", cursor, now, fence.RunID); err != nil {
-			return nil, err
-		}
-		if err := insertRuntimeEvent(ctx, tx, taskID, fence.RunID, "run.updated", revision+1, now); err != nil {
-			return nil, err
-		}
-		return &ControlAPIReceipt{StatusCode: 200, Cursor: cursor, Revision: revision + 1, Status: "running"}, nil
-	})
+	return s.WriteRunCheckpointOptions(ctx, key, fence, RunCheckpointInput{ExpectedCursor: expected, Checkpoint: checkpoint})
+}
+func (s *dbStore) WriteRunWaitingCheckpointRequest(ctx context.Context, key ExecutionRequestKey, fence RunFence, expected int64, checkpoint string) (*ControlAPIReceipt, error) {
+	return s.WriteRunCheckpointOptions(ctx, key, fence, RunCheckpointInput{ExpectedCursor: expected, Checkpoint: checkpoint, WaitReason: "approval"})
 }
 func (s *dbStore) CompleteRunRequest(ctx context.Context, key ExecutionRequestKey, fence RunFence, expected int64, status, summary string, evidenceRefs []string) (*ControlAPIReceipt, error) {
 	if status != "succeeded" && status != "failed" && status != "canceled" {
@@ -143,19 +123,23 @@ func (s *dbStore) CompleteRunRequest(ctx context.Context, key ExecutionRequestKe
 			return nil, err
 		}
 		var cursor int64
-		if err := tx.QueryRowContext(ctx, "SELECT checkpoint_cursor FROM task_runs WHERE run_id=?", fence.RunID).Scan(&cursor); err != nil {
+		var goalID string
+		if err := tx.QueryRowContext(ctx, "SELECT checkpoint_cursor,COALESCE(goal_id,'') FROM task_runs WHERE run_id=?", fence.RunID).Scan(&cursor, &goalID); err != nil {
 			return nil, err
 		}
 		if cursor != expected {
 			return nil, ErrRunClaimConflict
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE task_runs SET status=?,summary=?,evidence_refs=?,revision=revision+1,updated_at=?,claimed_by=NULL,lease_until=NULL WHERE run_id=?", status, summary, string(refs), now, fence.RunID); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE task_runs SET status=?,summary=?,evidence_refs=?,next_check_at=NULL,deadline=NULL,revision=revision+1,updated_at=?,claimed_by=NULL,lease_until=NULL WHERE run_id=?", status, summary, string(refs), now, fence.RunID); err != nil {
 			return nil, err
 		}
 		if taskID != "" {
 			if err := clearActiveRun(ctx, tx, taskID, fence.RunID, now); err != nil {
 				return nil, err
 			}
+		}
+		if err := clearGoalActiveRun(ctx, tx, goalID, fence.RunID, now); err != nil {
+			return nil, err
 		}
 		if err := insertRuntimeEvent(ctx, tx, taskID, fence.RunID, "run.updated", revision+1, now); err != nil {
 			return nil, err

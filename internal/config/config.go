@@ -219,12 +219,11 @@ type UsageConfig struct {
 }
 
 type ExecPodConfig struct {
-	Enabled                  bool `mapstructure:"enabled"`
-	TimeoutSeconds           int  `mapstructure:"timeout_seconds"`
-	MaxTimeoutSeconds        int  `mapstructure:"max_timeout_seconds"`
-	MaxOutputBytes           int  `mapstructure:"max_output_bytes"`
-	MaxConcurrentPerInstance int  `mapstructure:"max_concurrent_per_instance"`
-	MaxConcurrentPerUser     int  `mapstructure:"max_concurrent_per_user"`
+	TimeoutSeconds           int `mapstructure:"timeout_seconds"`
+	MaxTimeoutSeconds        int `mapstructure:"max_timeout_seconds"`
+	MaxOutputBytes           int `mapstructure:"max_output_bytes"`
+	MaxConcurrentPerInstance int `mapstructure:"max_concurrent_per_instance"`
+	MaxConcurrentPerUser     int `mapstructure:"max_concurrent_per_user"`
 }
 
 // CreateConfig controls the Phase 3 resource-creation capability
@@ -359,6 +358,21 @@ type PlatformInternalConfig struct {
 	// 实例名、主机名、localhost 与监听地址本身已自动包含；这里只补
 	// Service 名一类配置里看不出来的名字。
 	Names []string `mapstructure:"names"`
+	// Gateways 列出 API 主动推送撤权事件时要直连的 Gateway 副本端点（V5 S1）。
+	// 撤权广播按副本独立确认，列一个 Service 名只会命中任意一个副本，因此这里
+	// 必须逐个副本列全。留空表示本次部署没有 exec Gateway：撤权广播不启动，
+	// 其余通知也不经此路径投递。
+	Gateways []PlatformGatewayPeerConfig `mapstructure:"gateways"`
+}
+
+// PlatformGatewayPeerConfig describes one Gateway replica that the API pushes
+// revocations to. The replica's workload identity is derived, not configured:
+// every Gateway enrolls as spiffe://{trust_domain}/gateway/gateway/{instance}.
+// Endpoint must be an https origin whose host the replica's listener
+// certificate covers (one of platform.gateway.names).
+type PlatformGatewayPeerConfig struct {
+	Instance string `mapstructure:"instance"`
+	Endpoint string `mapstructure:"endpoint"`
 }
 
 // PlatformExecConfig 控制命令执行通道（P6.3 / D-33 / ADR-044 v1.1）。
@@ -372,9 +386,6 @@ type PlatformExecConfig struct {
 	// exec.Cmd **之前**拒绝并返回可指导文案，argv 直调与 client-go 写通道不受影响，
 	// 也不会再把 "bash: executable file not found" 这类环境错误抛给模型。
 	ShellEnabled bool `mapstructure:"shell_enabled"`
-	// AutoApproveDisabled 按二进制显式停用 Pod exec 自动批准（V4 P1 §3.3）：
-	// 命中的程序即使可证明只读也逐次真人审批。只影响 AUTO 层，不是能力边界。
-	AutoApproveDisabled []string `mapstructure:"auto_approve_disabled"`
 }
 
 // PlatformServerConfig 控制平台 HTTP 服务监听参数。
@@ -595,7 +606,6 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("agent.create.max_manifest_bytes", 8*1024)
 	v.SetDefault("agent.secret.access", "read_on_demand")
 	v.SetDefault("agent.secret.read_approval", SecretReadApprovalAlways)
-	v.SetDefault("agent.exec_pod.enabled", true)
 	v.SetDefault("agent.exec_pod.timeout_seconds", 15)
 	v.SetDefault("agent.exec_pod.max_timeout_seconds", 30)
 	v.SetDefault("agent.exec_pod.max_output_bytes", 65536)
@@ -932,6 +942,24 @@ func (p PlatformConfig) Validate() error {
 		for _, name := range p.Internal.Names {
 			if !validWorkloadName(name) {
 				return fmt.Errorf("platform.internal.names contains an invalid host name %q", name)
+			}
+		}
+		if len(p.Internal.Gateways) > 16 {
+			return fmt.Errorf("platform.internal.gateways must list at most 16 Gateway replicas")
+		}
+		gateways := make(map[string]bool, len(p.Internal.Gateways))
+		for i, peer := range p.Internal.Gateways {
+			instance := strings.TrimSpace(peer.Instance)
+			if !validWorkloadName(instance) {
+				return fmt.Errorf("platform.internal.gateways[%d].instance must be the Gateway replica instance token", i)
+			}
+			if gateways[instance] {
+				return fmt.Errorf("platform.internal.gateways lists instance %q twice; each replica must be acknowledged independently", instance)
+			}
+			gateways[instance] = true
+			endpoint, err := url.Parse(strings.TrimSpace(peer.Endpoint))
+			if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || (endpoint.Path != "" && endpoint.Path != "/") {
+				return fmt.Errorf("platform.internal.gateways[%d].endpoint must be the https origin of that Gateway replica", i)
 			}
 		}
 	}

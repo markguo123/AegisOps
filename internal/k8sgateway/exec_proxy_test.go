@@ -25,10 +25,10 @@ func (f execAuthorityFunc) AuthorizeExec(r *http.Request) (ExecProxyAccess, erro
 func execAccessForTest(server string) ExecProxyAccess {
 	bytes, _ := json.Marshal([]string{"id"})
 	sum := sha256.Sum256(bytes)
-	return ExecProxyAccess{LeaseID: "lease", ClusterID: "cluster", Namespace: "prod", Pod: "pod", PodUID: "pod-uid", Container: "app", ContainerID: "containerd://instance", ArgvDigest: hex.EncodeToString(sum[:]), ExpiresAt: time.Now().Add(time.Minute), Config: &rest.Config{Host: server, BearerToken: "upstream-token"}, Validate: func(context.Context) error { return nil }}
+	return ExecProxyAccess{LeaseID: "lease", ClusterID: "cluster", Namespace: "prod", Pod: "pod", PodUID: "pod-uid", Container: "app", ContainerID: "containerd://instance", ArgvDigest: hex.EncodeToString(sum[:]), ExpiresAt: time.Now().Add(time.Minute), Config: &rest.Config{Host: server, BearerToken: "upstream-token"}, Validate: func(context.Context) error { return nil }, Admit: func(context.Context) error { return nil }}
 }
 
-const execTestPath = "/gateway/v1/clusters/cluster/namespaces/prod/pods/pod/exec"
+const execTestPath = "/gateway/v1/clusters/cluster/api/v1/namespaces/prod/pods/pod/exec"
 const execTestQuery = "container=app&command=id&stdin=false&tty=false&stdout=true&stderr=true"
 
 func TestExecProxyUpgradeAndRevoke(t *testing.T) {
@@ -105,5 +105,77 @@ func TestExecProxyBindingRejects(t *testing.T) {
 		if w.Code != 403 {
 			t.Fatalf("binding accepted %q: %d", query, w.Code)
 		}
+	}
+}
+
+func TestExecProxyRejectsConsumedAdmissionBeforeDial(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("replayed exec reached target")
+		w.WriteHeader(500)
+	}))
+	defer backend.Close()
+	streams := NewStreamRegistry()
+	defer streams.Close()
+	access := execAccessForTest(backend.URL)
+	access.Admit = func(context.Context) error { return ErrDispatchConflict }
+	handler := ExecProxy{Authority: execAuthorityFunc(func(*http.Request) (ExecProxyAccess, error) { return access, nil }), Streams: streams}
+	request := httptest.NewRequest("GET", execTestPath+"?"+execTestQuery, nil)
+	request.Header.Set("Connection", "Upgrade")
+	request.Header.Set("Upgrade", "websocket")
+	result := httptest.NewRecorder()
+	handler.ServeHTTP(result, request)
+	if result.Code != 409 {
+		t.Fatalf("replayed exec status=%d", result.Code)
+	}
+}
+
+func TestExecProxyRequiresDispatchAdmission(t *testing.T) {
+	access := execAccessForTest("http://127.0.0.1:1")
+	access.Admit = nil
+	streams := NewStreamRegistry()
+	defer streams.Close()
+	handler := ExecProxy{Authority: execAuthorityFunc(func(*http.Request) (ExecProxyAccess, error) { return access, nil }), Streams: streams}
+	request := httptest.NewRequest("GET", execTestPath+"?"+execTestQuery, nil)
+	request.Header.Set("Connection", "Upgrade")
+	request.Header.Set("Upgrade", "websocket")
+	result := httptest.NewRecorder()
+	handler.ServeHTTP(result, request)
+	if result.Code != http.StatusForbidden {
+		t.Fatalf("missing dispatch admission status=%d", result.Code)
+	}
+}
+
+func TestExecProxyRejectsIncompleteUpgradeBeforeAuthorization(t *testing.T) {
+	streams := NewStreamRegistry()
+	defer streams.Close()
+	handler := ExecProxy{Authority: execAuthorityFunc(func(*http.Request) (ExecProxyAccess, error) {
+		t.Fatal("incomplete upgrade reached authorization")
+		return ExecProxyAccess{}, nil
+	}), Streams: streams}
+	request := httptest.NewRequest("GET", execTestPath+"?"+execTestQuery, nil)
+	request.Header.Set("Upgrade", "websocket")
+	result := httptest.NewRecorder()
+	handler.ServeHTTP(result, request)
+	if result.Code != http.StatusForbidden {
+		t.Fatalf("incomplete upgrade status=%d", result.Code)
+	}
+}
+
+func TestStreamReleaseKeepsRegistrationUntilTransportCloses(t *testing.T) {
+	streams := NewStreamRegistry()
+	defer streams.Close()
+	const leaseID = "lease"
+	registeredDuringClose := false
+	release, err := streams.Register(leaseID, time.Now().Add(time.Minute), func() {
+		streams.mu.Lock()
+		defer streams.mu.Unlock()
+		registeredDuringClose = len(streams.leases[leaseID].streams) == 1
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if !registeredDuringClose {
+		t.Fatal("revocation could acknowledge while release was still closing the transport")
 	}
 }

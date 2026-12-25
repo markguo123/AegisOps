@@ -27,7 +27,7 @@ func (h *Handler) authorizeTarget(w http.ResponseWriter, r *http.Request, leaseI
 	if input.Subresource != "" {
 		// A container instance ID may carry a runtime scheme prefix such as
 		// "containerd://", so only an empty or oversized value is rejected.
-		if input.Subresource != "exec" || input.Group != "" || input.Resource != "pods" || input.Verb != "create" || !token(input.Namespace) || !token(input.Name) || !token(input.PodUID) || !token(input.Container) || input.ContainerID == "" || len(input.ContainerID) > 256 || strings.ContainsAny(input.ContainerID, "\x00\r\n\t ") || !token(input.ArgvDigest) {
+		if input.Subresource != "exec" || input.Group != "" || input.Resource != "pods" || (input.Verb != "create" && input.Verb != "get") || !token(input.Namespace) || !token(input.Name) || !token(input.PodUID) || !token(input.Container) || input.ContainerID == "" || len(input.ContainerID) > 256 || strings.ContainsAny(input.ContainerID, "\x00\r\n\t ") || !token(input.ArgvDigest) {
 			fail(w, r, 400, "INVALID_ARGUMENT", "exec 目标绑定参数无效")
 			return
 		}

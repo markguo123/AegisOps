@@ -60,7 +60,7 @@ func TestMigrationV19PreservesLegacyExecutions(t *testing.T) {
 	for _, table := range schemaV19 {
 		execV19TestSQL(t, db, "DROP TABLE "+table.name)
 	}
-	execV19TestSQL(t, db, "DELETE FROM schema_migrations WHERE version=19")
+	execV19TestSQL(t, db, "DELETE FROM schema_migrations WHERE version IN (19,44)")
 	approval := &sse.Interaction{InteractionID: "approval", TurnID: "turn", ToolCallID: "call", Kind: sse.InteractionApproval, Status: sse.InteractionApproved}
 	inline, err := db.CommitChat(ctx, ChatCommit{
 		SessionID: "inline", CommandID: "approve",

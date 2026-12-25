@@ -38,11 +38,6 @@ Pod 启动失败或崩溃时，同时查看 current 与 previous 日志并把它
 metrics-server 不可用时直接说明，不要臆造资源使用数据。`,
 	},
 	{
-		Name:  "kubernetes/exec",
-		Tools: []string{"exec_pod"},
-		Instructions: `容器目录、属性、磁盘、进程和连接状态优先使用 exec_pod；明确 namespace、Pod 与多容器目标，遵守「容器执行边界」的三层分类。`,
-	},
-	{
 		Name:  "kubernetes/kubectl",
 		Tools: []string{"kubectl"},
 		Instructions: `结构化工具返回摘要。需要未覆盖字段、原始证据或长尾资源时，用 kubectl 查询对应字段（-o yaml）。CRD 或自定义资源（非内置 Kind）直接用 kubectl get <kind> <name> -n <ns> -o yaml。
@@ -51,13 +46,13 @@ kubectl 只读命令（get/describe/list/logs/events/top/explain/api-resources/v
 已有资源的写命令（patch/scale/delete/rollout/apply 等，含 JSON patch 与复合 shell 构造）统一用 kubectl 生成完整命令，均触发人工审批；管道里只要出现第二条写命令，整条组合进入审批。资源创建不走 kubectl，统一使用 create_resource。`,
 	},
 	{
-		Name:  "kubernetes/create",
-		Tools: []string{"create_resource"},
+		Name:         "kubernetes/create",
+		Tools:        []string{"create_resource"},
 		Instructions: `资源创建统一使用 create_resource：dry_run → 提案 → 确认 → apply，遵守「创建行为约束」。创建相关只读取证（namespace、StorageClass、同名资源、节点容量等）自动执行，不触发审批。`,
 	},
 	{
-		Name:  "skills",
-		Tools: []string{"list_skills", "fetch_skill"},
+		Name:         "skills",
+		Tools:        []string{"list_skills", "fetch_skill"},
 		Instructions: `Skill 目录是本轮可用 Skill 的权威清单；fetch_skill 按名称取回正文，仅在明确匹配当前场景时取回。list_skills 回答“有哪些 skill/某 skill 干什么”类咨询。`,
 	},
 }

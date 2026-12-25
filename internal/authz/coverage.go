@@ -26,7 +26,7 @@ func (a EffectiveAccess) Coverage() Coverage {
 			ns = []string{""}
 		}
 		for _, n := range ns {
-			for _, act := range []string{ActionRead, ActionLogs, ActionSecretRead, ActionExec, ActionShell} {
+			for _, act := range []string{ActionRead, ActionLogs, ActionSecretRead, ActionShell} {
 				t := Target{ClusterID: a.ClusterID, Namespace: n, ClusterScoped: cluster, Actions: []string{act}}
 				key := [2]string{n, act}
 				if !seen[key] && a.Check(t) == nil {

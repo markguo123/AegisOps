@@ -16,7 +16,7 @@ func TestPlatformKubectlUsesOnlyProvableTargets(t *testing.T) {
 	}{
 		{"kubectl get pods -n team", true}, {"kubectl scale deployment/web --replicas=2 -n team", true},
 		{"kubectl get pods -n other", false}, {"kubectl get pods -A", false}, {"kubectl logs p -n team", false},
-		{"kubectl delete pod p -n team", false}, {"kubectl exec p -n team -- id", false}, {"kubectl get secrets -n team", false},
+		{"kubectl delete pod p -n team", false}, {"kubectl exec p -n team -- id", true}, {"kubectl exec p -n other -- id", false}, {"kubectl get secrets -n team", false},
 		{"kubectl get pods --kubeconfig=/tmp/other -n team", false}, {"kubectl get pods -n team --server=https://other", false},
 		{"kubectl get pods,secrets -n team", false}, {"kubectl get nodes -n team", false},
 		// 可证明只读的组合按每条查询分别校验范围（方案 24 §3.2）。
@@ -41,7 +41,7 @@ func TestPlatformKubectlUsesOnlyProvableTargets(t *testing.T) {
 
 func TestPlatformAdminExecAndSecretRequireDedicatedTool(t *testing.T) {
 	access := &authz.EffectiveAccess{ClusterID: "c", Rules: []authz.AccessRule{
-		{ScopeType: authz.ScopeNamespace, Namespaces: []string{"*"}, ResourceProfile: "builtin_namespaced", Actions: []string{authz.ActionRead, authz.ActionLogs, authz.ActionOperate, authz.ActionDestroy, authz.ActionExec, authz.ActionSecretRead}},
+		{ScopeType: authz.ScopeNamespace, Namespaces: []string{"*"}, ResourceProfile: "builtin_namespaced", Actions: []string{authz.ActionRead, authz.ActionLogs, authz.ActionOperate, authz.ActionDestroy, authz.ActionSecretRead}},
 		{ScopeType: authz.ScopeCluster, ResourceProfile: "builtin_cluster", Actions: []string{authz.ActionRead, authz.ActionOperate, authz.ActionDestroy, authz.ActionShell}},
 	}}
 	scope := AccessScope{Policy: access.Coverage().Limit(access)}

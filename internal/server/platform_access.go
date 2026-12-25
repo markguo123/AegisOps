@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/k8s-ai/k8s-ai/internal/auth"
 	"github.com/k8s-ai/k8s-ai/internal/authz"
 	"github.com/k8s-ai/k8s-ai/internal/model"
 	"github.com/k8s-ai/k8s-ai/internal/service"
@@ -71,23 +72,24 @@ func (s *Server) bindScan(r *http.Request, u *store.User, opts *model.ScanOption
 	}
 	c := scanCoverage(attr.ClusterID, attr.ScopeKind, attr.ScopeValue, level)
 	token := BearerTokenFrom(r.Context())
-	auth, ok := s.auth.(interface {
+	recheck, ok := s.auth.(interface {
 		RecheckToken(context.Context, string) (*store.User, *store.Role, error)
 	})
 	if !ok {
 		return nil, errors.New("authentication unavailable")
 	}
-	bound, e := s.platform.Bind(r.Context(), u.ID, c, func(ctx context.Context) error {
-		user, role, e := auth.RecheckToken(ctx, token)
+	bound, e := s.platform.BindScanSession(r.Context(), u.ID, auth.TokenHash(token), c, func(ctx context.Context) error {
+		user, role, e := recheck.RecheckToken(ctx, token)
 		if e != nil || role == nil || user == nil || user.ID != u.ID {
 			return errors.New("authentication expired")
 		}
 		return nil
-	})
+	}, attr.ScanID, opts.Timeout)
 	if e != nil {
 		return nil, e
 	}
-	opts.RequestCheck = bound.CheckRequest
+	opts.RequestCheck = nil
+	opts.WrapTransport = bound.WrapScanTransport
 	opts.Context = ""
 	opts.Kubeconfig = bound.Path
 	opts.InCluster = false

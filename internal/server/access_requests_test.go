@@ -33,8 +33,8 @@ func TestAccessRequestsHTTP(t *testing.T) {
 		raw, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(raw)
 	}
-	valid := `{"clusterName":"unknown-cluster","namespace":"orders","capabilities":["exec"],"durationDays":7,"reason":"diagnose"}`
-	for _, body := range []string{strings.Replace(valid, `"reason":"diagnose"`, `"reason":"diagnose","applicantId":"outsider"`, 1), strings.Replace(valid, `"reason":"diagnose"`, `"reason":"diagnose","clusterId":"hidden"`, 1), strings.Replace(valid, `["exec"]`, `["destroy"]`, 1), valid + ` {}`} {
+	valid := `{"clusterName":"unknown-cluster","namespace":"orders","capabilities":["operate"],"durationDays":7,"reason":"diagnose"}`
+	for _, body := range []string{strings.Replace(valid, `"reason":"diagnose"`, `"reason":"diagnose","applicantId":"outsider"`, 1), strings.Replace(valid, `"reason":"diagnose"`, `"reason":"diagnose","clusterId":"hidden"`, 1), strings.Replace(valid, `["operate"]`, `["destroy"]`, 1), valid + ` {}`} {
 		status, raw := post(body, "strict-body-key")
 		if status != 400 {
 			t.Fatalf("accepted injected body: %d %s", status, raw)
@@ -54,7 +54,7 @@ func TestAccessRequestsHTTP(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &env); err != nil {
 		t.Fatal(err)
 	}
-	if env.Data.Status != store.RequestPendingLocation || strings.Join(env.Data.Actions, ",") != "read,operate,exec" {
+	if env.Data.Status != store.RequestPendingLocation || strings.Join(env.Data.Actions, ",") != "read,operate" {
 		t.Fatalf("wrong accepted scope: %s", raw)
 	}
 	_, duplicate := post(valid, "browser-idempotency-key")

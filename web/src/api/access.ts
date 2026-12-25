@@ -11,7 +11,7 @@ export interface CatalogEntry {
 export interface CatalogConfiguration extends CatalogEntry {
   enabled: boolean
 }
-export type Capability = 'diagnose' | 'operate' | 'exec'
+export type Capability = 'diagnose' | 'operate'
 /** IdentitySnapshot 是操作当时的账号快照；旧记录可能没有。 */
 export interface IdentitySnapshot {
   userId: string
@@ -196,7 +196,6 @@ export const accessNotifications = () =>
 export const capabilityLabels: Record<Capability, string> = {
   diagnose: '查看与诊断',
   operate: '创建与运维',
-  exec: '容器内诊断',
 }
 /** durationLabel 统一「长期使用 / N 天」口径，避免各页面各写一套。 */
 export function durationLabel(longTerm?: boolean, days?: number): string {
@@ -217,7 +216,6 @@ export function requestActions(capabilities: Capability[]): string[] {
   return [
     'read',
     ...(capabilities.includes('diagnose') ? ['logs'] : []),
-    ...(capabilities.some((c) => c === 'operate' || c === 'exec') ? ['operate'] : []),
-    ...(capabilities.includes('exec') ? ['exec'] : []),
+    ...(capabilities.includes('operate') ? ['operate'] : []),
   ]
 }

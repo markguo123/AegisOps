@@ -26,16 +26,22 @@ type Task struct {
 }
 type RunSpec struct {
 	RunID, TaskID, SessionID, TurnID, Status, Input, ModelID, Skills string
+	GoalID                                                           string
+	GoalVersion                                                      int64
+	StepID                                                           string
 }
 type RunFence struct {
-	RunID, WorkerID string
-	Generation      int64
+	RunID, WorkerID  string
+	Generation       int64
+	ExpectedRevision int64
 }
 type RunClaim struct {
 	RunSpec
-	Fence      RunFence
-	LeaseUntil time.Time
-	Revision   int64
+	Fence          RunFence
+	LeaseUntil     time.Time
+	Revision       int64
+	BudgetUsed     int64
+	RecoveryReason string
 }
 type TaskRunStore interface {
 	CreateTask(context.Context, TaskSpec) error
@@ -121,6 +127,9 @@ func (s *dbStore) ClearActiveRun(ctx context.Context, taskID, runID string) erro
 }
 
 func clearActiveRun(ctx context.Context, tx *sql.Tx, taskID, runID string, now time.Time) error {
+	if taskID == "" {
+		return nil
+	}
 	return executionAffected(ErrActiveRunConflict, tx.ExecContext, ctx, "UPDATE tasks SET active_run_id=NULL,revision=revision+1,updated_at=? WHERE task_id=? AND active_run_id=?", now, taskID, runID)
 }
 
@@ -130,17 +139,71 @@ func (s *dbStore) CreateRun(ctx context.Context, spec RunSpec) error {
 	default:
 		return fmt.Errorf("invalid run status %q", spec.Status)
 	}
-	if spec.RunID == "" || spec.TaskID == "" || !json.Valid([]byte(spec.Input)) || !json.Valid([]byte(spec.Skills)) {
+	if spec.RunID == "" || (spec.TaskID == "" && spec.SessionID == "") || !json.Valid([]byte(spec.Input)) || !json.Valid([]byte(spec.Skills)) {
 		return fmt.Errorf("invalid run ID, task ID or JSON")
+	}
+	if spec.GoalVersion < 0 || (spec.GoalID == "" && spec.GoalVersion != 0) || (spec.GoalID != "" && spec.GoalVersion <= 0) {
+		return fmt.Errorf("invalid run goal binding")
 	}
 	return s.withChatTx(ctx, func(tx *sql.Tx) error {
 		now := executionNow()
-		_, err := tx.ExecContext(ctx, "INSERT INTO task_runs (run_id,task_id,session_id,turn_id,status,input,model_id,skills,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)", spec.RunID, spec.TaskID, optionalExecutionText(spec.SessionID), optionalExecutionText(spec.TurnID), spec.Status, spec.Input, spec.ModelID, spec.Skills, now, now)
+		owner, originType := "", "task"
+		if spec.TaskID == "" {
+			originType = "session"
+			actor, err := s.lockPersonalSource(ctx, tx, spec.SessionID)
+			if err != nil {
+				return err
+			}
+			owner = actor
+			var active int
+			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM task_runs WHERE task_id IS NULL AND session_id=? AND status NOT IN ('succeeded','failed','canceled')", spec.SessionID).Scan(&active); err != nil {
+				return err
+			}
+			if active != 0 {
+				return ErrActiveRunConflict
+			}
+		} else if spec.GoalID != "" {
+			query := "SELECT owner_id FROM tasks WHERE task_id=?"
+			if s.dialect.name() == "mysql" {
+				query += " FOR UPDATE"
+			}
+			if err := tx.QueryRowContext(ctx, query, spec.TaskID).Scan(&owner); err != nil {
+				return mapErr(err, "lock run task")
+			}
+		}
+		if spec.GoalID != "" {
+			if err := s.bindGoalHeadTx(ctx, tx, spec, originType, owner, now); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO task_runs (run_id,task_id,session_id,turn_id,status,input,model_id,skills,goal_id,goal_version,step_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", spec.RunID, optionalExecutionText(spec.TaskID), optionalExecutionText(spec.SessionID), optionalExecutionText(spec.TurnID), spec.Status, spec.Input, spec.ModelID, spec.Skills, optionalExecutionText(spec.GoalID), spec.GoalVersion, optionalExecutionText(spec.StepID), now, now)
 		if err != nil {
 			return mapErr(err, "create run")
 		}
 		return nil
 	})
+}
+
+func (s *dbStore) bindGoalHeadTx(ctx context.Context, tx *sql.Tx, spec RunSpec, originType, owner string, now time.Time) error {
+	head, err := s.lockGoalHeadTx(ctx, tx, spec.GoalID)
+	if errors.Is(err, ErrNotFound) {
+		_, err = tx.ExecContext(ctx, "INSERT INTO goal_heads (goal_id,origin_type,owner_id,goal_version,revision,active_run_id,created_at,updated_at) VALUES (?,?,?,?,1,?,?,?)",
+			spec.GoalID, originType, owner, spec.GoalVersion, spec.RunID, now, now)
+		return mapErr(err, "create goal head")
+	}
+	if err != nil {
+		return err
+	}
+	if head.OriginType != originType || head.OwnerID != owner {
+		return ErrRunClaimConflict
+	}
+	if head.GoalVersion != spec.GoalVersion {
+		return ErrGoalVersionConflict
+	}
+	if head.ActiveRunID != "" && head.ActiveRunID != spec.RunID {
+		return ErrActiveRunConflict
+	}
+	return executionAffected(ErrGoalVersionConflict, tx.ExecContext, ctx, "UPDATE goal_heads SET active_run_id=?,revision=revision+1,updated_at=? WHERE goal_id=? AND revision=?", spec.RunID, now, spec.GoalID, head.Revision)
 }
 
 const runClaimPredicate = "(status='pending' OR (status IN ('claimed','running') AND lease_until<=?))"
@@ -163,18 +226,22 @@ func (s *dbStore) ClaimRun(ctx context.Context, workerID string, lease time.Dura
 
 func (s *dbStore) claimRunTx(ctx context.Context, tx *sql.Tx, workerID string, lease time.Duration) (*RunClaim, error) {
 	now := executionNow()
-	query := "SELECT run_id,task_id,COALESCE(session_id,''),COALESCE(turn_id,''),input,model_id,skills,claim_generation,revision FROM task_runs WHERE " + runClaimPredicate + " ORDER BY created_at,run_id LIMIT 1"
+	query := "SELECT run_id,COALESCE(task_id,''),COALESCE(session_id,''),COALESCE(turn_id,''),input,model_id,skills,claim_generation,revision,status,COALESCE(goal_id,''),goal_version,COALESCE(step_id,''),budget_used FROM task_runs WHERE " + runClaimPredicate + " ORDER BY created_at,run_id LIMIT 1"
 	if s.dialect.name() == "mysql" {
 		query += " FOR UPDATE SKIP LOCKED"
 	}
 	candidate := RunClaim{LeaseUntil: now.Add(lease).Truncate(time.Millisecond)}
 	spec := &candidate.RunSpec
-	err := tx.QueryRowContext(ctx, query, now).Scan(&spec.RunID, &spec.TaskID, &spec.SessionID, &spec.TurnID, &spec.Input, &spec.ModelID, &spec.Skills, &candidate.Fence.Generation, &candidate.Revision)
+	var priorStatus string
+	err := tx.QueryRowContext(ctx, query, now).Scan(&spec.RunID, &spec.TaskID, &spec.SessionID, &spec.TurnID, &spec.Input, &spec.ModelID, &spec.Skills, &candidate.Fence.Generation, &candidate.Revision, &priorStatus, &spec.GoalID, &spec.GoalVersion, &spec.StepID, &candidate.BudgetUsed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if priorStatus != "pending" {
+		candidate.RecoveryReason = "lease_expired"
 	}
 	if err := executionAffected(ErrRunClaimConflict, tx.ExecContext, ctx, "UPDATE task_runs SET status='claimed',claimed_by=?,lease_until=?,claim_generation=claim_generation+1,revision=revision+1,updated_at=? WHERE run_id=? AND claim_generation=? AND revision=? AND "+runClaimPredicate, workerID, candidate.LeaseUntil, now, spec.RunID, candidate.Fence.Generation, candidate.Revision, now); err != nil {
 		return nil, err
@@ -197,7 +264,7 @@ func (s *dbStore) mapRunConflict(err error) error {
 }
 
 func (s *dbStore) lockRun(ctx context.Context, tx *sql.Tx, fence RunFence) (string, string, int64, time.Time, error) {
-	query := "SELECT task_id,status,revision,lease_until FROM task_runs WHERE run_id=? AND claimed_by=? AND claim_generation=?"
+	query := "SELECT COALESCE(task_id,''),status,revision,lease_until FROM task_runs WHERE run_id=? AND claimed_by=? AND claim_generation=?"
 	if s.dialect.name() == "mysql" {
 		query += " FOR UPDATE"
 	}
@@ -255,10 +322,17 @@ func (s *dbStore) FinishRun(ctx context.Context, fence RunFence, status, summary
 		if err != nil {
 			return err
 		}
+		var goalID string
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(goal_id,'') FROM task_runs WHERE run_id=?", fence.RunID).Scan(&goalID); err != nil {
+			return err
+		}
 		if err := executionAffected(ErrRunClaimConflict, tx.ExecContext, ctx, "UPDATE task_runs SET status=?,summary=?,status_reason=?,updated_at=?,revision=revision+1 WHERE run_id=? AND revision=?", status, optionalExecutionText(summary), optionalExecutionText(statusReason), now, fence.RunID, revision); err != nil {
 			return err
 		}
-		return clearActiveRun(ctx, tx, taskID, fence.RunID, now)
+		if err := clearActiveRun(ctx, tx, taskID, fence.RunID, now); err != nil {
+			return err
+		}
+		return clearGoalActiveRun(ctx, tx, goalID, fence.RunID, now)
 	}))
 }
 

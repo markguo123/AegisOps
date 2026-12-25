@@ -27,6 +27,28 @@ func (h *Handler) runtimeRequest(w http.ResponseWriter, r *http.Request, identit
 		h.claimRun(w, r, identity)
 		return
 	}
+	if r.Method == http.MethodGet && len(parts) == 3 && parts[1] == "executions" && token(parts[0]) && token(parts[2]) {
+		values, err := url.ParseQuery(r.URL.RawQuery)
+		generation, parseErr := strconv.ParseInt(values.Get("claimGeneration"), 10, 64)
+		if err != nil || parseErr != nil || generation <= 0 || len(values) != 1 || len(values["claimGeneration"]) != 1 {
+			fail(w, r, 400, "INVALID_ARGUMENT", "运行代次无效")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		fence := store.RunFence{RunID: parts[0], WorkerID: holderID(identity), Generation: generation}
+		if _, err := h.runtime.Authorize(ctx, fence); err != nil {
+			runtimeFailure(w, r, err)
+			return
+		}
+		view, err := h.runtime.Store.ReadRunExecution(ctx, fence, parts[2])
+		if err != nil {
+			runtimeFailure(w, r, err)
+			return
+		}
+		reply(w, r, 200, view, nil)
+		return
+	}
 	if len(parts) != 2 || !token(parts[0]) {
 		fail(w, r, 404, "NOT_FOUND", "运行接口不存在")
 		return
@@ -59,19 +81,34 @@ func (h *Handler) runtimeRequest(w http.ResponseWriter, r *http.Request, identit
 		return
 	}
 	var input struct {
-		Generation     int64           `json:"claimGeneration"`
-		LeaseSeconds   int             `json:"leaseSeconds,omitempty"`
-		ExpectedCursor int64           `json:"expectedCursor,omitempty"`
-		Checkpoint     json.RawMessage `json:"checkpoint,omitempty"`
-		Status         string          `json:"status,omitempty"`
-		Summary        string          `json:"summary,omitempty"`
-		EvidenceRefs   []string        `json:"evidenceRefs,omitempty"`
+		Generation       int64           `json:"claimGeneration"`
+		CommandID        string          `json:"commandId,omitempty"`
+		LeaseSeconds     int             `json:"leaseSeconds,omitempty"`
+		ExpectedCursor   int64           `json:"expectedCursor,omitempty"`
+		ExpectedRevision *int64          `json:"expectedRevision,omitempty"`
+		Checkpoint       json.RawMessage `json:"checkpoint,omitempty"`
+		WaitReason       string          `json:"waitReason,omitempty"`
+		GoalVersion      *int64          `json:"goalVersion,omitempty"`
+		StepChanges      json.RawMessage `json:"stepChanges,omitempty"`
+		Verification     json.RawMessage `json:"verification,omitempty"`
+		NextCheckAt      *time.Time      `json:"nextCheckAt,omitempty"`
+		Deadline         *time.Time      `json:"deadline,omitempty"`
+		BudgetUsed       *int            `json:"budgetUsed,omitempty"`
+		Status           string          `json:"status,omitempty"`
+		Summary          string          `json:"summary,omitempty"`
+		EvidenceRefs     []string        `json:"evidenceRefs,omitempty"`
 	}
 	if !decode(w, r, &input) {
 		return
 	}
-	if input.Generation <= 0 || input.ExpectedCursor < 0 {
-		fail(w, r, 400, "INVALID_ARGUMENT", "运行代次或游标无效")
+	if input.CommandID != "" && (action != "checkpoint" || input.CommandID != r.Header.Get("Idempotency-Key")) {
+		fail(w, r, 400, "INVALID_ARGUMENT", "检查点 commandId 必须与 Idempotency-Key 一致")
+		return
+	}
+	if input.Generation <= 0 || input.ExpectedCursor < 0 || input.ExpectedRevision != nil && (*input.ExpectedRevision <= 0 || action != "checkpoint") ||
+		input.GoalVersion != nil && (*input.GoalVersion <= 0 || action != "checkpoint") ||
+		input.BudgetUsed != nil && (*input.BudgetUsed < 0 || action != "checkpoint") {
+		fail(w, r, 400, "INVALID_ARGUMENT", "运行代次、游标、目标版本或修订号无效")
 		return
 	}
 	if !(action == "lease" && r.Method == "POST" || action == "checkpoint" && r.Method == "PUT" || action == "completion" && r.Method == "POST") {
@@ -87,7 +124,7 @@ func (h *Handler) runtimeRequest(w http.ResponseWriter, r *http.Request, identit
 	if err != nil {
 		// A terminal completion can replay its own immutable receipt after the
 		// transaction has released the run lease. Other operations remain fenced.
-		if action == "completion" && errors.Is(err, store.ErrRunClaimConflict) {
+		if (action == "completion" || action == "checkpoint") && errors.Is(err, store.ErrRunClaimConflict) {
 			{
 				reader := h.runtime.Store
 				receipt, readErr := reader.ReadExecutionRequest(ctx, key)
@@ -116,11 +153,43 @@ func (h *Handler) runtimeRequest(w http.ResponseWriter, r *http.Request, identit
 		}
 		receipt, err = h.runtime.Store.RenewRunRequest(ctx, key, fence, time.Duration(input.LeaseSeconds)*time.Second)
 	case "checkpoint":
+		if input.ExpectedRevision != nil {
+			fence.ExpectedRevision = *input.ExpectedRevision
+		}
 		if !json.Valid(input.Checkpoint) {
 			fail(w, r, 400, "INVALID_ARGUMENT", "检查点无效")
 			return
 		}
-		receipt, err = h.runtime.Store.WriteRunCheckpointRequest(ctx, key, fence, input.ExpectedCursor, string(input.Checkpoint))
+		if len(input.StepChanges) > 0 && !json.Valid(input.StepChanges) || len(input.Verification) > 0 && !json.Valid(input.Verification) {
+			fail(w, r, 400, "INVALID_ARGUMENT", "步骤变更或验证结果无效")
+			return
+		}
+		switch input.WaitReason {
+		case "", "approval", "input":
+		case "observation":
+			if input.NextCheckAt == nil && input.Deadline == nil {
+				fail(w, r, 400, "INVALID_ARGUMENT", "等待观测必须指定观察时刻或截止时间")
+				return
+			}
+		default:
+			fail(w, r, 400, "INVALID_ARGUMENT", "等待原因不支持")
+			return
+		}
+		for _, ref := range input.EvidenceRefs {
+			if !token(ref) {
+				fail(w, r, 400, "INVALID_ARGUMENT", "证据引用无效")
+				return
+			}
+		}
+		options := store.RunCheckpointInput{
+			ExpectedCursor: input.ExpectedCursor, Checkpoint: string(input.Checkpoint),
+			StepChanges: input.StepChanges, EvidenceRefs: input.EvidenceRefs, Verification: input.Verification,
+			WaitReason: input.WaitReason, NextCheckAt: input.NextCheckAt, Deadline: input.Deadline, BudgetUsed: input.BudgetUsed,
+		}
+		if input.GoalVersion != nil {
+			options.GoalVersion = *input.GoalVersion
+		}
+		receipt, err = h.runtime.Store.WriteRunCheckpointOptions(ctx, key, fence, options)
 	case "completion":
 		for _, ref := range input.EvidenceRefs {
 			if !token(ref) {
@@ -213,7 +282,11 @@ func (h *Handler) claimRun(w http.ResponseWriter, r *http.Request, identity Iden
 			if ownerID == "" {
 				ownerType, ownerID = "session", run.SessionID
 			}
-			reply(w, r, 200, map[string]any{"runId": run.RunID, "claimGeneration": run.Fence.Generation, "leaseUntil": run.LeaseUntil, "revision": run.Revision, "ownerType": ownerType, "ownerId": ownerID, "input": json.RawMessage(run.Input), "modelId": run.ModelID, "skills": json.RawMessage(run.Skills)}, nil)
+			data := map[string]any{"runId": run.RunID, "claimGeneration": run.Fence.Generation, "leaseUntil": run.LeaseUntil, "revision": run.Revision, "ownerType": ownerType, "ownerId": ownerID, "input": json.RawMessage(run.Input), "modelId": run.ModelID, "skills": json.RawMessage(run.Skills), "goalId": run.GoalID, "goalVersion": run.GoalVersion, "stepId": run.StepID, "budgetUsed": run.BudgetUsed}
+			if run.RecoveryReason != "" {
+				data["recoveryReason"] = run.RecoveryReason
+			}
+			reply(w, r, 200, data, nil)
 			return
 		}
 		if !h.waitForChange(w, r, wake, deadline) {
@@ -226,8 +299,8 @@ func runtimeFailure(w http.ResponseWriter, r *http.Request, err error) {
 		fail(w, r, 403, "PERMISSION_DENIED", "当前运行的访问资格已改变")
 		return
 	}
-	if errors.Is(err, store.ErrRunClaimConflict) || errors.Is(err, store.ErrActiveRunConflict) {
-		fail(w, r, 409, "REVISION_CONFLICT", "运行状态、代次或检查点已改变")
+	if errors.Is(err, store.ErrRunClaimConflict) || errors.Is(err, store.ErrActiveRunConflict) || errors.Is(err, store.ErrGoalVersionConflict) {
+		fail(w, r, 409, "REVISION_CONFLICT", "运行状态、代次、目标版本或检查点已改变")
 		return
 	}
 	storeFailure(w, r, err)

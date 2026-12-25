@@ -442,7 +442,7 @@ func chatWriteRunner(cfg *config.Config) (tools.WriteRunner, error) {
 		return nil, err
 	}
 	return executor.NewRunner(executor.Options{
-		ExecPod:    &executor.ExecPodOptions{Enabled: cfg.Agent.ExecPod.Enabled, TimeoutSeconds: cfg.Agent.ExecPod.TimeoutSeconds, MaxTimeoutSeconds: cfg.Agent.ExecPod.MaxTimeoutSeconds, MaxOutputBytes: cfg.Agent.ExecPod.MaxOutputBytes, MaxConcurrentPerInstance: cfg.Agent.ExecPod.MaxConcurrentPerInstance, MaxConcurrentPerUser: cfg.Agent.ExecPod.MaxConcurrentPerUser, AutoApproveDisabled: cfg.Platform.Exec.AutoApproveDisabled},
+		ExecPod:    &executor.ExecPodOptions{TimeoutSeconds: cfg.Agent.ExecPod.TimeoutSeconds, MaxTimeoutSeconds: cfg.Agent.ExecPod.MaxTimeoutSeconds, MaxOutputBytes: cfg.Agent.ExecPod.MaxOutputBytes, MaxConcurrentPerInstance: cfg.Agent.ExecPod.MaxConcurrentPerInstance, MaxConcurrentPerUser: cfg.Agent.ExecPod.MaxConcurrentPerUser},
 		KubectlBin: bin,
 		Kubeconfig: cfg.Kubernetes.Kubeconfig,
 		MaxBytes:   cfg.Agent.CmdMaxBytes,
@@ -669,13 +669,6 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 			return nil, err
 		}
 	}
-	if cfg.Agent.ExecPod.Enabled {
-		if runner, ok := writeRunner.(tools.PodExecRunner); ok {
-			if err := reg.Register(tools.NewPodExecTool(runner)); err != nil {
-				return nil, err
-			}
-		}
-	}
 	// 三期创建通道（R3）：结构化 create_resource，注册在 disabled_tools 之前，
 	// 这样 agent.disabled_tools 里写 create_resource 就能摘掉它。
 	// liveReg 复用于 create_resource 的 Skill registry 与 procedural 意图检索，
@@ -700,11 +693,6 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 	}
 	for _, name := range cfg.Agent.DisabledTools {
 		reg.Remove(strings.TrimSpace(name))
-		if strings.TrimSpace(name) == "exec_pod" {
-			if disabler, ok := writeRunner.(interface{ DisablePodExec() }); ok {
-				disabler.DisablePodExec()
-			}
-		}
 	}
 	events := make(chan ChatEvent, 64)
 	pol := approval.Policy{
@@ -1483,21 +1471,20 @@ func boolPtr(v any) *bool {
 // Agent 行为的开关与预算，不含 endpoint/api key 等凭据与连接信息。
 func chatConfigSnapshot(cfg *config.Config, modelID string) string {
 	b, err := json.Marshal(map[string]any{
-		"model":                      modelID,
-		"tool_calling":               cfg.Agent.ToolCalling,
-		"max_iterations":             cfg.Agent.MaxIterations,
-		"max_tool_calls":             cfg.Agent.MaxToolCalls,
-		"timeout_seconds":            int(cfg.Agent.Timeout.Seconds()),
-		"context_window":             cfg.Agent.ContextWindow,
-		"output_tokens":              agent.OutputBudget(cfg.Agent.ContextWindow, cfg.LLM.MaxTokens),
-		"result_max_bytes":           cfg.Agent.ResultMaxBytes,
-		"turn_max_bytes":             cfg.Agent.TurnMaxBytes,
-		"approval_mode":              cfg.Agent.ApprovalMode,
-		"require_approval":           cfg.Agent.RequireApproval,
-		"secret_access":              cfg.Agent.Secret.Access,
-		"exec_shell_enabled":         cfg.Platform.Exec.ShellEnabled,
-		"exec_auto_approve_disabled": cfg.Platform.Exec.AutoApproveDisabled,
-		"disabled_tools":             cfg.Agent.DisabledTools,
+		"model":              modelID,
+		"tool_calling":       cfg.Agent.ToolCalling,
+		"max_iterations":     cfg.Agent.MaxIterations,
+		"max_tool_calls":     cfg.Agent.MaxToolCalls,
+		"timeout_seconds":    int(cfg.Agent.Timeout.Seconds()),
+		"context_window":     cfg.Agent.ContextWindow,
+		"output_tokens":      agent.OutputBudget(cfg.Agent.ContextWindow, cfg.LLM.MaxTokens),
+		"result_max_bytes":   cfg.Agent.ResultMaxBytes,
+		"turn_max_bytes":     cfg.Agent.TurnMaxBytes,
+		"approval_mode":      cfg.Agent.ApprovalMode,
+		"require_approval":   cfg.Agent.RequireApproval,
+		"secret_access":      cfg.Agent.Secret.Access,
+		"exec_shell_enabled": cfg.Platform.Exec.ShellEnabled,
+		"disabled_tools":     cfg.Agent.DisabledTools,
 	})
 	if err != nil {
 		return ""

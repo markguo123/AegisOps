@@ -29,7 +29,8 @@
 | 工具无法表达的 manifest、复杂 patch、普通 kubectl | Tool Executor 走已验证的 argv；可证明只读的管道复用 internal/cmdplan | 每个 Kubernetes 请求经 Gateway 授权；未获准的结构化调用不得改道重试 |
 | 已登记脚本、需要真实 Bash 的交互命令 | Runner 创建 Sandbox，脚本内 kubectl 经 Gateway | 逐次真人审批。Shell 开关控制真实 Bash 通道；拒绝交互阻塞命令、直接 Secret 访问和 --raw |
 | 功能/连通性/上传下载验证（业务容器缺工具或不宜承载） | Runner 创建 Sandbox 平台内置诊断模板；目标为节点自身时改走 Host Executor | 逐次真人审批，目的地显式登记进审批卡；上传写入类按写操作定性并执行后验证。与源相关的可达性结论须满足网络语义等价，见 03「平台内置诊断与验证模板（探针）」 |
-| Pod exec、Secret 诊断与显示明文 | 沿用专用操作通道（拆分后经 Gateway 专用非交互 `exec` 升级端点） | Pod exec 按完整 argv 三层分类：可证明只读自动执行（命令白名单与参数表只判定本层）；结构合法但只读性无法证明的逐次真人审批，或命中当前会话同 Pod UID、容器和命令族的有效人工只读租约（默认 10 分钟、最多 20 次、每次 ≤256KiB，每条重验，拒批、撤权或目标变化立即失效），卡片披露完整 argv 与未知影响，程序不在自动集合内不构成拒绝理由；可证明变更、解释器、脚本、敏感路径、交互操作与目标隔离失败硬拒绝。**证明先于审批**：提议审批前在无写许可的只读预检租约（`prepare_pod_exec`）下经 Gateway 读取 Pod Spec 与执行 `readlink -f` 探针，把隔离结论写入提议检查项；证明不通过不发起审批。容器缺所需二进制时如实告知并给替代，不报平台错误。正式执行与只读租约执行均走 Gateway 专用 `pods/exec` 通道（仅放行受控非交互 `stdin=false/tty=false` 的 SPDY/WebSocket 升级，通用 CRUD 代理仍禁 `Upgrade`），每次绑定 Pod UID、容器实例、完整 argv 摘要与一次性准备许可，撤权或超时立即断流。具体 Secret/key 每次读取前取得同意、复核权限。ModelOnly 只进当前轮模型请求；reveal 独立鉴权、成功审计、禁止缓存，前端在失焦或 60 秒后清除。当前代码已合入 V4 P1 + 只读租约（`03d837d`）；执行期凭据注入与 payload 只读证明见[容器内执行与只读判定](../容器内执行与只读判定.md)与[Secret 诊断与明文展示](../Secret诊断与明文展示.md) 第 2 节 |
+| kubectl exec | 普通 kubectl → Gateway 原生 pods/exec 升级 | [16 统一 kubectl 执行契约](16-V5统一kubectl执行与授权迁移.md)。operate 逐次审批，远端参数不分级，复用通用执行账与撤权断流 |
+| Secret 诊断与显示明文 | 沿用 Secret 专用通道 | 具体 Secret/key 每次读取前取得同意、复核权限。ModelOnly 只进当前轮模型请求；reveal 独立鉴权、成功审计、禁止缓存，前端在失焦或 60 秒后清除。 |
 
 授权资格、批准某次执行、实际请求通过 Kubernetes RBAC 是三个独立判断。Gateway 校验请求的资源、子资源、动作与租约；结构化变更还要约束批准的参数。例如仅批准副本数变为 3，就不能凭同一许可提交其他 patch。凡涉及 Gateway 无法表达的精细写入范围，首版走固定结构化操作或拒绝该脚本能力。通用脚本的授权范围须让审批人明确看到，脚本名不能作为授权依据。[现有信任边界与执行链路](../信任边界与执行链路.md)
 
@@ -50,7 +51,7 @@
 
 Gateway 是全部目标访问的关键路径，可用性模型如下：
 
-- **authorize 分级**：通用写请求逐次同步 authorize，无缓存；可证明只读的请求允许 Gateway 本地缓存授权决定，TTL ≤2s 且绑定 leaseId + specDigest + 授权版本号，撤权事件到达即失效。缓存只降低延迟，不扩大范围。受控 `pods/exec` 只通过专用非交互升级端点放行，校验租约绑定的 `podUid + container + argvDigest`（含预检阶段 `prepare_pod_exec` 只读探针租约），通用代理路径继续禁用 `Upgrade` 与 `/exec`。
+- **authorize 分级**：通用写请求逐次同步 authorize，无缓存；可证明只读的请求允许 Gateway 本地缓存授权决定，TTL ≤2s 且绑定 leaseId + specDigest + 授权版本号，撤权事件到达即失效。缓存只降低延迟，不扩大范围。pods/exec 即使 GET 升级也按可能写入同步授权，不走只读缓存。仅在实际子资源与已批准请求匹配时升级。
 - **多副本撤权一致**：撤权事件写入 outbox 广播消费组（见 07/08），每个 Gateway 副本独立消费并 ack。**新启动或重建的 Gateway 副本本地缓存为空，将消费位点初始化为当前最新水位即可通过 `/readyz` 接流量（首次请求必然同步走 API `/authorize` 校验权威状态）**；仅对已承接流量、本地持有未过期只读缓存的副本要求持续消费撤权广播使匹配条目失效，并立即断开受影响的 `exec`/`logs` 长流；若广播流中断超过只读缓存 TTL（≤2s），副本主动清空本地只读缓存并退回逐次同步 `/authorize`。
 - **扫描与巡检流量**：平台扫描经 Gateway 时申请**集群级只读批量扫描租约**（绑定 `scanRunId`、`clusterId`、只读 verbs `{get,list,watch}` 与用户有效 scope 快照），在 Gateway 本地按 ≤2s 短缓存校验范围，避免单次全集群扫描对每次 `list/get` 放大 `/authorize` 请求；使用独立限流通道，与交互执行隔离；单资源授权失败或采集失败记录后继续，不中断整簇扫描（与错误处理原则一致）。目标集群限流预算在安装预检时约定，扫描并发上限可配。
 - **API 不可达**：拒绝新的受保护请求；已缓存且未过期的只读决定可继续服务至 TTL 到期；活动流按现有撤权语义终止。Gateway 不自持授权事实，不离线降级。
@@ -59,6 +60,31 @@ Gateway 是全部目标访问的关键路径，可用性模型如下：
 
 
 ## 5. 交付契约
+
+### 组件命名
+
+**已定版，S3 实施。** 本节是 V5 组件名称与部署后缀的唯一维护位置。新文档、部署说明和运维界面首次提及组件时使用全称，后文可用简称。既有专题中的简称继续有效，Tool Executor 也可简称 Executor。前五项为生产基础组件，后两项按功能启用。
+
+| 全称 | 简称 | V5 部署名后缀 | 证书角色 | 职责 |
+|---|---|---|---|---|
+| Web Console | Web | `web-console` | — | 提供工作台和管理界面 |
+| Platform API | API | `platform-api` | `api` | 管理身份、审批、业务数据与 SSE |
+| Agent Runtime | Runtime | `agent-runtime` | `runtime` | 编排模型调用与任务 |
+| Tool Executor | Executor | `tool-executor` | `tool-executor` | 领取并执行集群工具任务 |
+| Access Gateway | Gateway | `access-gateway` | `gateway` | 保管目标凭据，复核授权并代理目标访问 |
+| Sandbox Runner | Runner | `sandbox-runner` | `runner` | 管理隔离执行 Job |
+| Host Adapter | Host Adapter | `host-adapter` | `host-adapter` | 对接 Receptor 与受管主机 |
+
+**S3 装配规则**
+
+1. 在 `deploy/helm/aegisops/templates/_helpers.tpl` 统一生成独立 Deployment 名称 `<发布名前缀>-<部署名后缀>`。前缀复用 `aegisops.name`（发布名截取前 45 个字符并去掉末尾连字符），后缀按表完整保留。例如发布名 `ops` 对应 `ops-agent-runtime`。同一命名空间内不同发布须使用不同前缀。
+2. 需要 Service 的组件，其主 Service 与 Deployment 同名。内部地址、证书 DNS 名、Ingress 后端、网络策略和运维脚本引用同一渲染结果。无需为仅出站的组件增加 Service。
+3. 独立工作负载的选择器与 Pod 标签统一使用 `app.kubernetes.io/instance=<完整发布名>` 和 `app.kubernetes.io/component=<部署名后缀>`。Service 以相同两项选中目标 Pod。按第 6 节切换旧资源，禁止原地改写旧 Deployment 的不可变选择器。
+4. 快速体验合装的单 Pod 工作负载使用后缀 `quickstart`，独立部署的 Web Console 仍用表中后缀。合装不增加服务身份。Host Adapter 位于平台侧，Host Executor 指主机侧执行角色。Receptor、Sandbox Job、迁移 Job 和外部依赖沿用各自契约。
+
+**兼容边界。** 部署名不得用于推导证书角色、受众或执行类型。沿用专题 07 的服务身份和现有执行类型映射（`tool-executor → cluster_tool`、`runner → sandbox`、`host-adapter → host`）。本次命名不要求改动 CLI、配置键、Go 包、镜像仓库、API 路径或存量数据。S1/S2 不提前改旧模板，S3 按第 6 节退役。
+
+### 部署预设
 
 **逻辑边界与物理装配按预设区分**：代码层面的模块隔离与内部执行契约对所有形态一视同仁（由 `tests/arch` 守护）。**生产预设**由一个应用 Helm Chart 部署为 Web、API、Runtime、Tool Executor、Gateway 五个独立 Deployment，启用隔离脚本时增加 Runner，启用主机运维时增加 Host Adapter（同一 Pod 内部署适配器与上游 Receptor，全开共 7 个 Deployment）；**快速体验预设（仅演示）**保留单副本与 SQLite 形态，允许在 Helm 中将控制面与 Worker 逻辑角色同 Pod 轻量装配（Web 可同置或独立），免除内部 CA 证书轮换与跨 Pod PVC 共享复杂度，同时运行同一套规范执行账本与接口契约。节点通信入口使用双向 TLS，控制 socket 仅限 Pod 内授权进程访问；每台显式纳管的 Linux 主机由 systemd 管理一个 Receptor 常驻服务。安装器负责依赖预检、输入配置与调用 Chart。GitOps 直接使用同一 Chart。浏览器只访问同源入口，生产内部接口以服务身份认证并按角色授权。API 独占业务数据库写权限；Gateway 按执行租约取得目标凭据并执行 RBAC 校验。涉及 Kubernetes 的平台扫描和巡检同样经过 Gateway。
 
@@ -85,6 +111,8 @@ Tool Executor 与 Runner 各有资源配额和并发上限。按目标集群限�
 ## 7. 架构守护测试
 
 拆分后在 tests/arch 新增并强制执行：
+
+- **S3 命名验收。** 扩展 `helm_contract_test.go` 和 `deployment_shell_test.go`。渲染生产基础、仅启用 Sandbox、仅启用主机、全开四种组合，逐一比对本表对应的 Deployment 名称集合（5/6/6/7）。验证快速体验合装和 Web 独立两种情况。用默认示例名、自定义名和超过 45 字符的长发布名检查后缀完整、名称唯一、选择器只匹配目标、服务地址和脚本引用可解析。复核证书角色与执行类型未随部署名改变。在 05 记录验证命令、结果和未验证项。
 
 - 保持跨服务共享 DTO/API 客户端包与 API 服务端 `store` 实现解耦；Runtime、Tool Executor、Runner、Host Adapter 禁止 import store 写路径与数据库驱动，只能经 API 客户端提交事实。
 - 除 Gateway 与 CLI/CronJob 本地形态外，禁止直接构造目标集群 client-go 客户端；平台组件的目标访问必须经 Gateway 入口。

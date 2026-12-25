@@ -452,7 +452,7 @@ func countStorageKind(items []model.StorageInfo, kind string) int {
 // clientOptions 把 ScanOptions 转换为 kubernetes 客户端参数。
 func clientOptions(opts model.ScanOptions) kubernetes.Options {
 	return kubernetes.Options{
-		RequestCheck: opts.RequestCheck, Kubeconfig: opts.Kubeconfig,
+		RequestCheck: opts.RequestCheck, Kubeconfig: opts.Kubeconfig, WrapTransport: opts.WrapTransport,
 		Context:   opts.Context,
 		InCluster: opts.InCluster,
 		Timeout:   opts.RequestTimeout,

@@ -8,7 +8,6 @@ type RequestCapability string
 const (
 	RequestDiagnose RequestCapability = "diagnose"
 	RequestOperate  RequestCapability = "operate"
-	RequestExec     RequestCapability = "exec"
 )
 
 // RequestedActions computes the complete dependency closure for a self-service

@@ -1,46 +1,60 @@
 package executionworker
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/remotecommand"
+	"k8s.io/client-go/transport/spdy"
+	utilexec "k8s.io/client-go/util/exec"
+
 	"github.com/k8s-ai/k8s-ai/internal/cmdplan"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
 
-// Pod exec and its read-only preparation probe share one frozen target shape.
-// The API mints the lease only from these fields, so Gateway can bind every
-// upgrade to the exact Pod UID, container and full argv digest.
-const (
-	PodExecToolName        = "exec_pod"
-	PreparePodExecToolName = "prepare_pod_exec"
-)
+const KubectlToolName = "kubectl"
 
 type podExecTarget struct {
-	ClusterID  string `json:"clusterId"`
-	Namespace  string `json:"namespace"`
-	Kind       string `json:"kind"`
-	Group      string `json:"group"`
-	Resource   string `json:"resource"`
-	Name       string `json:"name"`
-	UID        string `json:"uid"`
-	Container  string `json:"container"`
-	PodUID     string `json:"podUid"`
-	ArgvDigest string `json:"argvDigest"`
+	ClusterID   string `json:"clusterId"`
+	Namespace   string `json:"namespace"`
+	Kind        string `json:"kind"`
+	Group       string `json:"group"`
+	Resource    string `json:"resource"`
+	Name        string `json:"name"`
+	UID         string `json:"uid"`
+	Container   string `json:"container"`
+	ContainerID string `json:"containerId"`
+	PodUID      string `json:"podUid"`
+	ArgvDigest  string `json:"argvDigest"`
 }
 
 // podExecSpec reuses the existing tool decoder for the frozen arguments. The
 // digest is recomputed from the normalized argv instead of trusted as input.
 func podExecSpec(spec store.ExecutionSpec) (podExecTarget, error) {
 	var target podExecTarget
-	if spec.ExecutorType != "cluster_tool" || spec.ToolVersion != "1" || (spec.ToolName != PodExecToolName && spec.ToolName != PreparePodExecToolName) {
+	if spec.ExecutorType != "cluster_tool" || spec.ToolVersion != "1" || spec.ToolName != KubectlToolName {
 		return target, errUnsupportedClusterSpec
 	}
 	if !decodeObject(spec.Target, &target) {
 		return target, errUnsupportedClusterSpec
 	}
-	request, err := cmdplan.DecodePodExec([]byte(spec.Arguments))
-	if err != nil {
+	var args struct {
+		Command string `json:"command"`
+	}
+	if !decodeObject(spec.Arguments, &args) {
 		return target, errUnsupportedClusterSpec
 	}
-	if target.ClusterID == "" || target.Namespace == "" || target.Name == "" || target.Kind != "Pod" || target.Group != "" || target.Resource != "pods" || target.UID == "" || target.PodUID != target.UID || target.Container == "" || target.ArgvDigest == "" {
+	request, matched, err := cmdplan.ParseKubectlExec(args.Command)
+	if !matched || err != nil {
+		return target, errUnsupportedClusterSpec
+	}
+	if target.ClusterID == "" || target.Namespace == "" || target.Name == "" || target.Kind != "Pod" || target.Group != "" || target.Resource != "pods" || target.UID == "" || target.PodUID != target.UID || target.Container == "" || target.ContainerID == "" || target.ArgvDigest == "" {
 		return target, errUnsupportedClusterSpec
 	}
 	if request.Namespace != target.Namespace || request.Pod != target.Name || request.Container != "" && request.Container != target.Container {
@@ -50,4 +64,94 @@ func podExecSpec(spec store.ExecutionSpec) (podExecTarget, error) {
 		return target, errUnsupportedClusterSpec
 	}
 	return target, nil
+}
+
+func (dispatcher ClusterDispatcher) dispatchKubectlExec(ctx context.Context, request DispatchRequest) (Outcome, error) {
+	spec, permit := request.Claim.ExecutionSpec, request.Permit
+	target, err := podExecSpec(spec)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if dispatcher.Gateway == nil || permit.PermitID == "" {
+		return Outcome{}, errors.New("exec gateway unavailable")
+	}
+	config, err := dispatcher.Gateway(ctx)
+	if err != nil || config == nil || config.TLSClientConfig.Insecure {
+		return Outcome{}, errors.New("exec gateway unavailable")
+	}
+	endpoint, err := url.Parse(config.Host)
+	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || endpoint.Path != "" && endpoint.Path != "/" {
+		return Outcome{}, errors.New("invalid exec gateway origin")
+	}
+	var args struct {
+		Command string `json:"command"`
+	}
+	if !decodeObject(spec.Arguments, &args) {
+		return Outcome{}, errUnsupportedClusterSpec
+	}
+	command, matched, err := cmdplan.ParseKubectlExec(args.Command)
+	if !matched || err != nil {
+		return Outcome{}, errUnsupportedClusterSpec
+	}
+	endpoint.Path = "/gateway/v1/clusters/" + target.ClusterID + "/api/v1/namespaces/" + target.Namespace + "/pods/" + target.Name + "/exec"
+	query := url.Values{"container": {target.Container}, "command": command.Argv, "stdin": {"false"}, "tty": {"false"}, "stdout": {"true"}, "stderr": {"true"}}
+	endpoint.RawQuery = query.Encode()
+	config = rest.CopyConfig(config)
+	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return execDispatchTransport{next: next, permit: permit}
+	})
+	transport, upgrader, err := spdy.RoundTripperFor(config)
+	if err != nil {
+		return Outcome{}, err
+	}
+	stream, err := remotecommand.NewSPDYExecutorRejectRedirects(transport, upgrader, http.MethodPost, endpoint)
+	if err != nil {
+		return Outcome{}, err
+	}
+	code := 0
+	streamCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	const maxStreamBytes = 32 * 1024
+	stdout := execOutputBuffer{remaining: maxStreamBytes}
+	stderr := execOutputBuffer{remaining: maxStreamBytes}
+	err = stream.StreamWithContext(streamCtx, remotecommand.StreamOptions{Stdout: &stdout, Stderr: &stderr})
+	if err != nil {
+		var exit utilexec.ExitError
+		if !errors.As(err, &exit) {
+			return Outcome{}, errors.New("kubectl exec outcome unknown")
+		}
+		code = exit.ExitStatus()
+	}
+	return Outcome{Confirmed: true, ExitCode: &code, Goal: NotVerified, Stdout: stdout.buffer.String(), Stderr: stderr.buffer.String(), OutputTruncated: stdout.truncated || stderr.truncated}, nil
+}
+
+type execDispatchTransport struct {
+	next   http.RoundTripper
+	permit store.ExecutionPermit
+}
+
+func (transport execDispatchTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	request = request.Clone(request.Context())
+	permit := transport.permit
+	request.Header.Set("X-AegisOps-Lease-ID", permit.TargetLeaseRef)
+	request.Header.Set("X-AegisOps-Execution-ID", permit.ExecutionID)
+	request.Header.Set("X-AegisOps-Spec-Digest", permit.SpecDigest)
+	request.Header.Set("X-AegisOps-Claim-Generation", strconv.FormatInt(permit.ClaimGeneration, 10))
+	request.Header.Set("X-AegisOps-Permit-ID", permit.PermitID)
+	request.Header.Set("X-AegisOps-Dispatch-ID", permit.DispatchID)
+	return transport.next.RoundTrip(request)
+}
+
+type execOutputBuffer struct {
+	buffer    bytes.Buffer
+	remaining int
+	truncated bool
+}
+
+func (out *execOutputBuffer) Write(data []byte) (int, error) {
+	limit := min(out.remaining, len(data))
+	out.buffer.Write(data[:limit])
+	out.remaining -= limit
+	out.truncated = out.truncated || limit < len(data)
+	return len(data), nil
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -67,7 +68,7 @@ func (a EffectiveAccess) CheckRequest(r *http.Request) error {
 			if attr.Resource != "pods" {
 				return denied
 			}
-			action = ActionExec
+			action = ActionOperate
 		case "log":
 			if attr.Resource != "pods" {
 				return denied
@@ -105,10 +106,10 @@ func (a EffectiveAccess) CheckRequest(r *http.Request) error {
 	}
 	switch info.Subresource {
 	case "exec":
-		if info.Resource != "pods" || info.Name == "" || r.Method != "POST" {
+		if info.Resource != "pods" || info.Name == "" || (r.Method != "POST" && (r.Method != "GET" || !strings.EqualFold(r.Header.Get("Upgrade"), "websocket"))) {
 			return denied
 		}
-		act = ActionExec
+		act = ActionOperate
 	case "":
 	case "scale":
 		if info.APIGroup != "apps" {

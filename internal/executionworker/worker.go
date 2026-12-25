@@ -58,10 +58,12 @@ const (
 )
 
 type Outcome struct {
-	Confirmed    bool
-	ExitCode     *int
-	Goal         Verification
-	EvidenceRefs []string
+	Confirmed       bool
+	ExitCode        *int
+	Goal            Verification
+	EvidenceRefs    []string
+	Stdout, Stderr  string
+	OutputTruncated bool
 }
 
 type Config struct {
@@ -284,11 +286,14 @@ func makeResult(dispatchID string, outcome Outcome, dispatchErr error) store.Exe
 		}
 	}
 	summary, _ := json.Marshal(struct {
-		DispatchID string       `json:"dispatchId"`
-		Confirmed  bool         `json:"confirmed"`
-		ExitCode   *int         `json:"exitCode"`
-		Goal       Verification `json:"goalVerification"`
-	}{dispatchID, confirmed, exitCode, goal})
+		DispatchID      string       `json:"dispatchId"`
+		Confirmed       bool         `json:"confirmed"`
+		ExitCode        *int         `json:"exitCode"`
+		Goal            Verification `json:"goalVerification"`
+		Stdout          string       `json:"stdout,omitempty"`
+		Stderr          string       `json:"stderr,omitempty"`
+		OutputTruncated bool         `json:"outputTruncated,omitempty"`
+	}{DispatchID: dispatchID, Confirmed: confirmed, ExitCode: exitCode, Goal: goal, Stdout: outcome.Stdout, Stderr: outcome.Stderr, OutputTruncated: outcome.OutputTruncated})
 	evidence, _ := json.Marshal(refs)
-	return store.ExecutionResult{ResultID: "dispatch-" + dispatchID, Status: status, Summary: string(summary), EvidenceRefs: string(evidence)}
+	return store.ExecutionResult{ResultID: "dispatch-" + dispatchID, Status: status, Summary: store.RedactJSONPayload(string(summary)), EvidenceRefs: string(evidence)}
 }

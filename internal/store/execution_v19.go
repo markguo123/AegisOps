@@ -13,6 +13,11 @@ type ExecutionSpec struct {
 	ApprovalID, ActorID, ExecutorType, ToolName, ToolVersion  string
 	Arguments, Target, IdentityRef, OutputPolicy, ContentRefs string
 	CredentialVersion, SpecDigest                             string
+	// Frozen origin, goal version and step binding. ApprovalKind is "human"
+	// (default) for TaskApproval rows and "auto_read" for a server-verifiable
+	// read-only policy decision.
+	OriginType, OriginID, GoalID, StepID, ApprovalKind string
+	GoalVersion                                        int64
 }
 
 type ExecutionFence struct {
@@ -55,20 +60,15 @@ func optionalExecutionText(value string) any {
 }
 
 // CreateCanonicalExecution accepts only API-validated, normalized and redacted fields or safe references.
+// Auto read-only executions must use CreateAutoReadExecution with a verifiable
+// server-side policy decision instead of a fabricated human approval.
 func (s *dbStore) CreateCanonicalExecution(ctx context.Context, spec ExecutionSpec, status string) error {
-	if spec.ExecutionID == "" || (status != "pending_approval" && status != "approved") ||
-		(spec.ExecutorType != "cluster_tool" && spec.ExecutorType != "sandbox" && spec.ExecutorType != "host") ||
-		(spec.TaskID != "" && spec.RunID == "") || (spec.TaskID == "" && spec.SessionID == "") {
-		return fmt.Errorf("invalid canonical execution")
+	if spec.ApprovalKind == "auto_read" {
+		return fmt.Errorf("auto read-only execution requires a policy decision")
 	}
-	now := executionNow()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO executions (execution_id,task_id,run_id,tool_call_id,session_id,
- approval_id,actor_id,executor_type,tool_name,tool_version,arguments,target,identity_ref,output_policy,content_refs,
- credential_version,spec_digest,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		spec.ExecutionID, optionalExecutionText(spec.TaskID), optionalExecutionText(spec.RunID), optionalExecutionText(spec.ToolCallID), optionalExecutionText(spec.SessionID),
-		spec.ApprovalID, spec.ActorID, spec.ExecutorType, spec.ToolName, spec.ToolVersion, spec.Arguments, spec.Target, spec.IdentityRef, spec.OutputPolicy,
-		spec.ContentRefs, spec.CredentialVersion, spec.SpecDigest, status, now, now)
-	return mapErr(err, "create canonical execution")
+	return s.withChatTx(ctx, func(tx *sql.Tx) error {
+		return s.createCanonicalExecutionTx(ctx, tx, spec, status)
+	})
 }
 
 const canonicalClaimPredicate = `executor_type=? AND (status='approved' OR
@@ -134,7 +134,8 @@ func (s *dbStore) claimExecutionTx(ctx context.Context, tx *sql.Tx, executorType
 	}
 	query := `SELECT execution_id, COALESCE(task_id,''), COALESCE(run_id,''), COALESCE(tool_call_id,''), COALESCE(session_id,''),
  approval_id,actor_id,executor_type,tool_name,tool_version,arguments,target,identity_ref,output_policy,content_refs,
- credential_version,spec_digest,claim_generation,revision,status,COALESCE(dispatch_id,(SELECT dispatch_id FROM execution_permits WHERE execution_id=executions.execution_id AND consumed_at IS NOT NULL LIMIT 1),'') FROM executions WHERE ` + selectPredicate + ` ORDER BY created_at, execution_id LIMIT 1`
+ credential_version,spec_digest,claim_generation,revision,status,COALESCE(dispatch_id,(SELECT dispatch_id FROM execution_permits WHERE execution_id=executions.execution_id AND consumed_at IS NOT NULL LIMIT 1),''),
+ COALESCE(origin_type,''),COALESCE(origin_id,''),COALESCE(goal_id,''),goal_version,COALESCE(step_id,''),approval_kind FROM executions WHERE ` + selectPredicate + ` ORDER BY created_at, execution_id LIMIT 1`
 	if s.dialect.name() == "mysql" {
 		query += " FOR UPDATE SKIP LOCKED"
 	}
@@ -142,7 +143,8 @@ func (s *dbStore) claimExecutionTx(ctx context.Context, tx *sql.Tx, executorType
 	spec := &candidate.ExecutionSpec
 	err := tx.QueryRowContext(ctx, query, queryArgs...).Scan(&spec.ExecutionID, &spec.TaskID, &spec.RunID, &spec.ToolCallID, &spec.SessionID,
 		&spec.ApprovalID, &spec.ActorID, &spec.ExecutorType, &spec.ToolName, &spec.ToolVersion, &spec.Arguments, &spec.Target, &spec.IdentityRef, &spec.OutputPolicy, &spec.ContentRefs,
-		&spec.CredentialVersion, &spec.SpecDigest, &candidate.Fence.Generation, &candidate.Revision, &candidate.PreviousStatus, &candidate.DispatchID)
+		&spec.CredentialVersion, &spec.SpecDigest, &candidate.Fence.Generation, &candidate.Revision, &candidate.PreviousStatus, &candidate.DispatchID,
+		&spec.OriginType, &spec.OriginID, &spec.GoalID, &spec.GoalVersion, &spec.StepID, &spec.ApprovalKind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

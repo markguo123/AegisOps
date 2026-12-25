@@ -7,15 +7,126 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/authz"
 	"github.com/k8s-ai/k8s-ai/internal/cluster"
 	"github.com/k8s-ai/k8s-ai/internal/store"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestBoundRunRevocationAndCredentialRotation(t *testing.T) {
+	t.Run("chat", func(t *testing.T) { testBoundRunRevocation(t, false) })
+	t.Run("scan", func(t *testing.T) { testBoundRunRevocation(t, true) })
+}
+
+func TestScanLeaseBindsOriginalWebSession(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
 	ctx := context.Background()
-	st := newArchiveStore(t)
+	dbPath := filepath.Join(t.TempDir(), "scan-session.db")
+	st, err := store.OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(st.Migrate(ctx))
+	authSvc := auth.New(st.Users(), st.Roles())
+	must(authSvc.Bootstrap(ctx, "admin-password"))
+	roles, err := st.Roles().List(ctx)
+	must(err)
+	var userRole string
+	for _, role := range roles {
+		if role.Name == auth.RoleUser {
+			userRole = role.ID
+		}
+	}
+	user, err := authSvc.CreateUser(ctx, auth.CreateUserRequest{Username: "tester", Password: "password-123", RoleID: userRole})
+	must(err)
+	login, err := authSvc.Login(ctx, "tester", "password-123")
+	must(err)
+	sessionHash := auth.TokenHash(login.Token)
+	cipher, err := cluster.NewCipher(make([]byte, 32))
+	must(err)
+	config := []byte("apiVersion: v1\nkind: Config\ncurrent-context: local\nclusters:\n- name: c\n  cluster:\n    server: " + upstream.URL + "\ncontexts:\n- name: local\n  context:\n    cluster: c\n    user: u\nusers:\n- name: u\n  user:\n    token: example\n")
+	enc, err := cipher.Encrypt(config)
+	must(err)
+	must(st.Clusters().Create(ctx, &store.Cluster{ID: "c", Name: "cluster"}))
+	must(st.Credentials().Create(ctx, &store.Credential{ID: "cred", ClusterID: "c", KubeconfigSecret: enc}))
+	grants := authz.New(st)
+	_, err = grants.CreateResourceGrant(ctx, authz.ResourceGrantRequest{ClusterID: "c", UserID: user.ID, ScopeType: "namespace", Namespaces: []string{"team"}, Actions: []string{"read"}}, user.ID)
+	must(err)
+	access, err := grants.EffectiveAccess(ctx, user.ID, "c")
+	must(err)
+	verify := func(service *auth.Service) func(context.Context, string, string) error {
+		return func(ctx context.Context, hash, actor string) error {
+			u, role, err := service.RecheckSessionHash(ctx, hash)
+			if err != nil || u == nil || role == nil || u.ID != actor {
+				return errors.New("scan session unavailable")
+			}
+			return nil
+		}
+	}
+	noop := func(context.Context) error { return nil }
+	p := PlatformAccess{ScanLeases: st.(store.ScanAccessLeaseStore), Grants: grants, Clusters: cluster.New(st.Clusters(), st.Credentials(), cipher), VerifySession: verify(authSvc)}
+	run, err := p.BindScanSession(ctx, user.ID, sessionHash, access.Coverage(), noop, "scan-session", time.Minute)
+	must(err)
+	defer run.Close()
+	if _, err := run.Access(ctx); err != nil {
+		t.Fatalf("session-bound scan access denied: %v", err)
+	}
+
+	replicaStore, err := store.OpenSQLite(dbPath)
+	must(err)
+	defer replicaStore.Close()
+	replicaAuth := auth.New(replicaStore.Users(), replicaStore.Roles())
+	replica := PlatformAccess{ScanLeases: replicaStore.(store.ScanAccessLeaseStore), Grants: authz.New(replicaStore), Clusters: cluster.New(replicaStore.Clusters(), replicaStore.Credentials(), cipher), VerifySession: verify(replicaAuth)}
+	if _, err := replica.ResumeScan(ctx, "other-user", "scan-session", noop); err == nil {
+		t.Fatal("another actor resumed a session-bound scan")
+	}
+	resumed, err := replica.ResumeScan(ctx, user.ID, "scan-session", noop)
+	must(err)
+	defer resumed.Close()
+	if _, err := resumed.Access(ctx); err != nil {
+		t.Fatalf("replica session recheck denied active session: %v", err)
+	}
+	must(replicaAuth.Logout(login.Token))
+	if _, err := resumed.Access(ctx); err == nil {
+		t.Fatal("resumed scan survived original web session logout")
+	}
+	if _, err := replica.ResumeScan(ctx, user.ID, "scan-session", noop); err == nil {
+		t.Fatal("resume accepted a logged out web session")
+	}
+}
+
+func testBoundRunRevocation(t *testing.T, scan bool) {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "scan.db")
+	st, err := store.OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
 	users := auth.New(st.Users(), st.Roles())
 	if err := users.Bootstrap(ctx, "admin-password"); err != nil {
 		t.Fatal(err)
@@ -38,7 +149,7 @@ func TestBoundRunRevocationAndCredentialRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := []byte("apiVersion: v1\nkind: Config\ncurrent-context: local\nclusters:\n- name: c\n  cluster:\n    server: https://unused.test\ncontexts:\n- name: local\n  context:\n    cluster: c\n    user: u\nusers:\n- name: u\n  user:\n    token: example\n")
+	config := []byte("apiVersion: v1\nkind: Config\ncurrent-context: local\nclusters:\n- name: c\n  cluster:\n    server: " + upstream.URL + "\ncontexts:\n- name: local\n  context:\n    cluster: c\n    user: u\nusers:\n- name: u\n  user:\n    token: example\n")
 	enc, err := cipher.Encrypt(config)
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +161,7 @@ func TestBoundRunRevocationAndCredentialRotation(t *testing.T) {
 	if err := st.Credentials().Create(ctx, cred); err != nil {
 		t.Fatal(err)
 	}
-	p := PlatformAccess{Grants: authz.New(st), Clusters: cluster.New(st.Clusters(), st.Credentials(), cipher)}
+	p := PlatformAccess{ScanLeases: st.(store.ScanAccessLeaseStore), Grants: authz.New(st), Clusters: cluster.New(st.Clusters(), st.Credentials(), cipher)}
 	req := authz.ResourceGrantRequest{ClusterID: "c", UserID: user.ID, ScopeType: "namespace", Namespaces: []string{"team"}, Actions: []string{"read"}}
 	g, err := p.Grants.CreateResourceGrant(ctx, req, user.ID)
 	if err != nil {
@@ -60,40 +171,153 @@ func TestBoundRunRevocationAndCredentialRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	active := true
-	run, err := p.Bind(ctx, user.ID, a.Coverage(), func(context.Context) error {
-		if !active {
+	var active atomic.Bool
+	active.Store(true)
+	checkActive := func(context.Context) error {
+		if !active.Load() {
 			return errors.New("session revoked")
 		}
 		return nil
-	})
+	}
+	var run *BoundRun
+	if scan {
+		run, err = p.BindScan(ctx, user.ID, a.Coverage(), checkActive, "test-scan", time.Minute)
+	} else {
+		run, err = p.Bind(ctx, user.ID, a.Coverage(), checkActive)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer run.Close()
+	var client, automaticClient *http.Client
+	var endpoint string
+	if scan {
+		config, err := clientcmd.BuildConfigFromFlags("", run.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		endpoint = config.Host
+		client, err = rest.HTTPClientFor(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		automaticConfig := rest.CopyConfig(config)
+		automaticConfig.Wrap(run.WrapScanTransport)
+		automaticClient, err = rest.HTTPClientFor(automaticConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if config.BearerToken == "" || config.BearerToken == "example" || endpoint == upstream.URL {
+			t.Fatal("scanner did not receive isolated Gateway credentials")
+		}
+	}
 	check := func(path string, want bool) {
 		t.Helper()
+		if scan {
+			response, err := client.Get(endpoint + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			if (response.StatusCode == http.StatusOK) != want {
+				t.Fatalf("%s allowed=%t status=%d", path, want, response.StatusCode)
+			}
+			return
+		}
 		err := run.CheckRequest(httptest.NewRequest("GET", path, nil))
 		if (err == nil) != want {
 			t.Fatalf("%s allowed=%t err=%v", path, want, err)
 		}
 	}
 	const pods = "/api/v1/namespaces/team/pods"
-	check(pods, true)
-	check("/api/v1/namespaces/other/pods", false)
-	check("/api/v1/nodes", false)
-	check(pods+"/p/log", false)
-	active = false
-	check(pods, false)
-	active = true
+	if scan {
+		check(pods, true)
+		check(pods+"?watch=true", false)
+		check("/api/v1/namespaces/team/secrets", false)
+		run.closeScanTransport()
+		if response, err := client.Get(endpoint + pods); err == nil {
+			response.Body.Close()
+			t.Fatal("failed Gateway listener still served requests")
+		}
+		response, err := automaticClient.Get(endpoint + pods)
+		if err != nil {
+			t.Fatalf("automatic scan continuation: %v", err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("automatic scan continuation returned %d", response.StatusCode)
+		}
+	}
+	var replicaClient *http.Client
+	var replicaEndpoint string
+	if scan {
+		replicaStore, err := store.OpenSQLite(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer replicaStore.Close()
+		replica := PlatformAccess{ScanLeases: replicaStore.(store.ScanAccessLeaseStore), Grants: authz.New(replicaStore), Clusters: cluster.New(replicaStore.Clusters(), replicaStore.Credentials(), cipher)}
+		if _, err := replica.ResumeScan(ctx, "different-user", "test-scan", checkActive); err == nil {
+			t.Fatal("another actor resumed the scan")
+		}
+		resumed, err := replica.ResumeScan(ctx, user.ID, "test-scan", checkActive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resumed.Close()
+		cfg, err := clientcmd.BuildConfigFromFlags("", resumed.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		replicaEndpoint = cfg.Host
+		replicaClient, err = rest.HTTPClientFor(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if replicaEndpoint == endpoint {
+			t.Fatal("scan resumed on the original listener")
+		}
+	}
+	checkReplica := func(path string, want bool) {
+		t.Helper()
+		if !scan {
+			return
+		}
+		response, err := replicaClient.Get(replicaEndpoint + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if (response.StatusCode == http.StatusOK) != want {
+			t.Fatalf("replica allowed=%t status=%d", want, response.StatusCode)
+		}
+	}
+	checkOriginal := func(path string, want bool) {
+		if !scan {
+			check(path, want)
+		}
+	}
+	checkOriginal(pods, true)
+	checkReplica(pods, true)
+	checkOriginal("/api/v1/namespaces/other/pods", false)
+	checkReplica("/api/v1/namespaces/other/pods", false)
+	checkOriginal("/api/v1/nodes", false)
+	checkReplica("/api/v1/nodes", false)
+	checkOriginal(pods+"/p/log", false)
+	checkReplica(pods+"/p/log", false)
+	active.Store(false)
+	checkOriginal(pods, false)
+	checkReplica(pods, false)
+	active.Store(true)
 	if err := p.Grants.DeleteGrant(ctx, g.GrantID); err != nil {
 		t.Fatal(err)
 	}
-	check(pods, false)
+	checkOriginal(pods, false)
+	checkReplica(pods, false)
 	if _, err := p.Grants.CreateResourceGrant(ctx, req, user.ID); err != nil {
 		t.Fatal(err)
 	}
-	check(pods, true)
+	checkOriginal(pods, true)
 	cred.KubeconfigSecret, err = cipher.Encrypt(config)
 	if err != nil {
 		t.Fatal(err)
@@ -101,8 +325,22 @@ func TestBoundRunRevocationAndCredentialRotation(t *testing.T) {
 	if err := st.Credentials().Update(ctx, cred); err != nil {
 		t.Fatal(err)
 	}
-	check(pods, false)
+	checkOriginal(pods, false)
+	checkReplica(pods, false)
 	run.Close()
+	if scan {
+		if _, err := p.ScanLeases.ActiveScanAccessLease(ctx, "test-scan"); !errors.Is(err, store.ErrScanLeaseDenied) {
+			t.Fatalf("closed scan lease remains active: %v", err)
+		}
+	}
+	checkReplica(pods, false)
+	if scan {
+		response, err := client.Get(endpoint + pods)
+		if err == nil {
+			response.Body.Close()
+			t.Fatal("closed scan channel still served requests")
+		}
+	}
 	if _, err := os.Stat(run.Path); !os.IsNotExist(err) {
 		t.Fatal("credential file retained")
 	}

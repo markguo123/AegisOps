@@ -11,6 +11,7 @@ import (
 
 	"github.com/k8s-ai/k8s-ai/internal/cmdplan"
 	"github.com/k8s-ai/k8s-ai/internal/executioncontrol"
+	"github.com/k8s-ai/k8s-ai/internal/executor"
 	"github.com/k8s-ai/k8s-ai/internal/k8sgateway"
 	"github.com/k8s-ai/k8s-ai/internal/workloadidentity"
 	corev1 "k8s.io/api/core/v1"
@@ -21,17 +22,27 @@ import (
 
 // PodContainer is the live instance binding Gateway observed for a container.
 type PodContainer struct {
-	UID         string
-	ContainerID string
+	UID               string
+	ContainerID       string
+	IsolationSnapshot string
 }
 
 // PodInstanceReader reads the target Pod through the Gateway-held credential.
 // It exists so the binding check can be tested without a real API Server.
 type PodInstanceReader interface {
 	ContainerInstance(context.Context, *rest.Config, string, string, string) (PodContainer, error)
+	CanExec(context.Context, *rest.Config, string, string, string) (bool, error)
 }
 
 type ClientPodReader struct{}
+
+func (ClientPodReader) CanExec(ctx context.Context, config *rest.Config, verb, namespace, pod string) (bool, error) {
+	client, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		return false, err
+	}
+	return executor.ReviewAccess(ctx, client.AuthorizationV1().SelfSubjectAccessReviews(), verb, "", "pods/exec", namespace, pod)
+}
 
 func (ClientPodReader) ContainerInstance(ctx context.Context, config *rest.Config, namespace, pod, container string) (PodContainer, error) {
 	client, err := kubernetes.NewForConfig(config)
@@ -42,7 +53,15 @@ func (ClientPodReader) ContainerInstance(ctx context.Context, config *rest.Confi
 	if err != nil {
 		return PodContainer{}, err
 	}
-	return podContainer(current, container)
+	instance, err := podContainer(current, container)
+	if err != nil {
+		return PodContainer{}, err
+	}
+	instance.IsolationSnapshot, err = executor.CheckPodExecIsolation(current, container)
+	if err != nil {
+		return PodContainer{}, err
+	}
+	return instance, nil
 }
 
 func podContainer(pod *corev1.Pod, container string) (PodContainer, error) {
@@ -75,6 +94,7 @@ var _ k8sgateway.ExecAccessAuthorizer = ExecAuthorizer{}
 
 type execBinding struct {
 	leaseID, executionID, specDigest string
+	permitID, dispatchID             string
 	generation                       int64
 }
 
@@ -114,7 +134,11 @@ func (a ExecAuthorizer) AuthorizeExec(request *http.Request) (k8sgateway.ExecPro
 	if err != nil || instance.UID == "" || instance.ContainerID == "" {
 		return k8sgateway.ExecProxyAccess{}, ErrDenied
 	}
-	input := executioncontrol.TargetRequest{ExecutionID: binding.executionID, Generation: binding.generation, SpecDigest: binding.specDigest, ClusterID: cluster, Group: "", Resource: "pods", Subresource: "exec", Namespace: namespace, Name: pod, Verb: "create", PodUID: instance.UID, Container: container, ContainerID: instance.ContainerID, ArgvDigest: digest}
+	verb := "create"
+	if request.Method == http.MethodGet {
+		verb = "get"
+	}
+	input := executioncontrol.TargetRequest{ExecutionID: binding.executionID, Generation: binding.generation, SpecDigest: binding.specDigest, ClusterID: cluster, Group: "", Resource: "pods", Subresource: "exec", Namespace: namespace, Name: pod, Verb: verb, PodUID: instance.UID, Container: container, ContainerID: instance.ContainerID, ArgvDigest: digest}
 	decision, err := a.Authority.Authorize(request.Context(), binding.leaseID, input)
 	if err != nil {
 		return k8sgateway.ExecProxyAccess{}, err
@@ -122,8 +146,18 @@ func (a ExecAuthorizer) AuthorizeExec(request *http.Request) (k8sgateway.ExecPro
 	if !execDecisionMatches(decision, input, version, holderFor(identity)) {
 		return k8sgateway.ExecProxyAccess{}, ErrDenied
 	}
+	allowed, err := a.Pods.CanExec(request.Context(), config, verb, namespace, pod)
+	if err != nil {
+		return k8sgateway.ExecProxyAccess{}, ErrUnavailable
+	}
+	if !allowed {
+		return k8sgateway.ExecProxyAccess{}, ErrDenied
+	}
 	until := decision.ExpiresAt
-	return k8sgateway.ExecProxyAccess{LeaseID: binding.leaseID, ClusterID: cluster, Namespace: namespace, Pod: pod, PodUID: instance.UID, Container: container, ContainerID: instance.ContainerID, ArgvDigest: digest, ExpiresAt: until, Config: config, Validate: func(ctx context.Context) error {
+	return k8sgateway.ExecProxyAccess{LeaseID: binding.leaseID, ClusterID: cluster, Namespace: namespace, Pod: pod, PodUID: instance.UID, Container: container, ContainerID: instance.ContainerID, ArgvDigest: digest, ExpiresAt: until, Config: config, Admit: func(ctx context.Context) error {
+		_, err := a.Authority.Admit(ctx, binding.leaseID, executioncontrol.DispatchAdmission{TargetRequest: input, PermitID: binding.permitID, DispatchID: binding.dispatchID, BodyDigest: digest})
+		return err
+	}, Validate: func(ctx context.Context) error {
 		if _, err := a.Identity.Authenticate(ctx, request.TLS); err != nil {
 			return identityFailure(err)
 		}
@@ -138,7 +172,7 @@ func (a ExecAuthorizer) AuthorizeExec(request *http.Request) (k8sgateway.ExecPro
 			return ErrDenied
 		}
 		live, err := a.Pods.ContainerInstance(ctx, config, namespace, pod, container)
-		if err != nil || live.UID != instance.UID || live.ContainerID != instance.ContainerID {
+		if err != nil || live != instance {
 			return ErrDenied
 		}
 		latest, err := a.Authority.Authorize(ctx, binding.leaseID, input)
@@ -155,6 +189,11 @@ func (a ExecAuthorizer) AuthorizeExec(request *http.Request) (k8sgateway.ExecPro
 func execHeaders(request *http.Request) (execBinding, bool) {
 	generation, err := strconv.ParseInt(request.Header.Get("X-AegisOps-Claim-Generation"), 10, 64)
 	binding := execBinding{leaseID: request.Header.Get("X-AegisOps-Lease-ID"), executionID: request.Header.Get("X-AegisOps-Execution-ID"), specDigest: request.Header.Get("X-AegisOps-Spec-Digest"), generation: generation}
+	binding.permitID = request.Header.Get("X-AegisOps-Permit-ID")
+	binding.dispatchID = request.Header.Get("X-AegisOps-Dispatch-ID")
+	if !workloadidentity.Identifier(binding.permitID) || !workloadidentity.Identifier(binding.dispatchID) {
+		return execBinding{}, false
+	}
 	if err != nil || generation <= 0 || !workloadidentity.Identifier(binding.leaseID) || !workloadidentity.Identifier(binding.executionID) || binding.specDigest == "" {
 		return execBinding{}, false
 	}
@@ -165,10 +204,10 @@ func execHeaders(request *http.Request) (execBinding, bool) {
 // non-interactive query. Anything else is denied before any Pod read.
 func execTarget(request *http.Request) (cluster, namespace, pod, container string, argv []string, ok bool) {
 	parts := strings.Split(strings.TrimPrefix(request.URL.Path, "/gateway/v1/clusters/"), "/")
-	if len(parts) != 6 || parts[1] != "namespaces" || parts[3] != "pods" || parts[5] != "exec" {
+	if len(parts) != 8 || parts[1] != "api" || parts[2] != "v1" || parts[3] != "namespaces" || parts[5] != "pods" || parts[7] != "exec" {
 		return "", "", "", "", nil, false
 	}
-	cluster, namespace, pod = parts[0], parts[2], parts[4]
+	cluster, namespace, pod = parts[0], parts[4], parts[6]
 	if !workloadidentity.Identifier(cluster) || !workloadidentity.Identifier(namespace) || !workloadidentity.Identifier(pod) {
 		return "", "", "", "", nil, false
 	}
@@ -205,5 +244,5 @@ func execDecisionMatches(decision *executioncontrol.TargetDecision, input execut
 		return false
 	}
 	c := decision.Constraints
-	return c.Subresource == "exec" && slices.Contains(c.Verbs, "create") && c.ClaimGeneration == input.Generation && c.SpecDigest == input.SpecDigest && c.CredentialVersion == version && c.WorkerID == holder && c.ActorID != "" && c.Group == "" && c.Resource == "pods" && c.Namespace == input.Namespace && c.Name == input.Name && c.PodUID == input.PodUID && c.Container == input.Container && c.ArgvDigest == input.ArgvDigest
+	return c.Subresource == "exec" && slices.Contains(c.Verbs, input.Verb) && c.ClaimGeneration == input.Generation && c.SpecDigest == input.SpecDigest && c.CredentialVersion == version && c.WorkerID == holder && c.ActorID != "" && c.Group == "" && c.Resource == "pods" && c.Namespace == input.Namespace && c.Name == input.Name && c.PodUID == input.PodUID && c.Container == input.Container && c.ContainerID == input.ContainerID && c.ArgvDigest == input.ArgvDigest
 }

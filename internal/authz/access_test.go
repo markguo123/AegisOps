@@ -46,7 +46,7 @@ func TestResourceGrantsPreserveNamespaceAndClusterBoundaries(t *testing.T) {
 		{"no empty cluster", "", "orders", false, ActionRead, false},
 		{"namespace read includes secret", "prod", "orders", false, ActionSecretRead, true},
 		{"secret outside scope denied", "prod", "other", false, ActionSecretRead, false},
-		{"no exec", "prod", "testing", false, ActionExec, false},
+		{"no exec", "prod", "testing", false, "exec", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := s.Authorize(ctx, uid, Target{ClusterID: tc.cluster, Namespace: tc.ns, ClusterScoped: tc.clusterScoped, Actions: []string{tc.action}})
@@ -103,7 +103,7 @@ func TestResourceAccessDoesNotTrustRoleUsernameOrLegacyGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	limited := access.Coverage().Limit(access)
-	for _, action := range []string{ActionExec, ActionSecretRead} {
+	for _, action := range []string{ActionOperate, ActionSecretRead} {
 		if err := limited.Check(Target{ClusterID: "prod", Namespace: "orders", Actions: []string{action}}); err != nil {
 			t.Fatalf("new admin conversation should retain %s: %v", action, err)
 		}
@@ -195,7 +195,7 @@ func TestClusterAdministratorBindingIsolation(t *testing.T) {
 		}
 	}
 	check("prod-a", true, "", ActionOperate, true)
-	check("prod-a", false, "future-namespace", ActionExec, true)
+	check("prod-a", false, "future-namespace", ActionOperate, true)
 	check("prod-a", false, "future-namespace", ActionDestroy, false)
 	check("prod-b", false, "orders", ActionRead, true)
 	check("stage", true, "", ActionRead, false)
