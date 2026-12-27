@@ -134,6 +134,10 @@ func clearActiveRun(ctx context.Context, tx *sql.Tx, taskID, runID string, now t
 }
 
 func (s *dbStore) CreateRun(ctx context.Context, spec RunSpec) error {
+	return s.withChatTx(ctx, func(tx *sql.Tx) error { return s.createRunTx(ctx, tx, spec) })
+}
+
+func (s *dbStore) createRunTx(ctx context.Context, tx *sql.Tx, spec RunSpec) error {
 	switch spec.Status {
 	case "pending", "claimed", "running", "waiting", "succeeded", "failed", "canceled":
 	default:
@@ -145,43 +149,41 @@ func (s *dbStore) CreateRun(ctx context.Context, spec RunSpec) error {
 	if spec.GoalVersion < 0 || (spec.GoalID == "" && spec.GoalVersion != 0) || (spec.GoalID != "" && spec.GoalVersion <= 0) {
 		return fmt.Errorf("invalid run goal binding")
 	}
-	return s.withChatTx(ctx, func(tx *sql.Tx) error {
-		now := executionNow()
-		owner, originType := "", "task"
-		if spec.TaskID == "" {
-			originType = "session"
-			actor, err := s.lockPersonalSource(ctx, tx, spec.SessionID)
-			if err != nil {
-				return err
-			}
-			owner = actor
-			var active int
-			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM task_runs WHERE task_id IS NULL AND session_id=? AND status NOT IN ('succeeded','failed','canceled')", spec.SessionID).Scan(&active); err != nil {
-				return err
-			}
-			if active != 0 {
-				return ErrActiveRunConflict
-			}
-		} else if spec.GoalID != "" {
-			query := "SELECT owner_id FROM tasks WHERE task_id=?"
-			if s.dialect.name() == "mysql" {
-				query += " FOR UPDATE"
-			}
-			if err := tx.QueryRowContext(ctx, query, spec.TaskID).Scan(&owner); err != nil {
-				return mapErr(err, "lock run task")
-			}
-		}
-		if spec.GoalID != "" {
-			if err := s.bindGoalHeadTx(ctx, tx, spec, originType, owner, now); err != nil {
-				return err
-			}
-		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO task_runs (run_id,task_id,session_id,turn_id,status,input,model_id,skills,goal_id,goal_version,step_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", spec.RunID, optionalExecutionText(spec.TaskID), optionalExecutionText(spec.SessionID), optionalExecutionText(spec.TurnID), spec.Status, spec.Input, spec.ModelID, spec.Skills, optionalExecutionText(spec.GoalID), spec.GoalVersion, optionalExecutionText(spec.StepID), now, now)
+	now := executionNow()
+	owner, originType := "", "task"
+	if spec.TaskID == "" {
+		originType = "session"
+		actor, err := s.lockPersonalSource(ctx, tx, spec.SessionID)
 		if err != nil {
-			return mapErr(err, "create run")
+			return err
 		}
-		return nil
-	})
+		owner = actor
+		var active int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM task_runs WHERE task_id IS NULL AND session_id=? AND status NOT IN ('succeeded','failed','canceled')", spec.SessionID).Scan(&active); err != nil {
+			return err
+		}
+		if active != 0 {
+			return ErrActiveRunConflict
+		}
+	} else if spec.GoalID != "" {
+		query := "SELECT owner_id FROM tasks WHERE task_id=?"
+		if s.dialect.name() == "mysql" {
+			query += " FOR UPDATE"
+		}
+		if err := tx.QueryRowContext(ctx, query, spec.TaskID).Scan(&owner); err != nil {
+			return mapErr(err, "lock run task")
+		}
+	}
+	if spec.GoalID != "" {
+		if err := s.bindGoalHeadTx(ctx, tx, spec, originType, owner, now); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, "INSERT INTO task_runs (run_id,task_id,session_id,turn_id,status,input,model_id,skills,goal_id,goal_version,step_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", spec.RunID, optionalExecutionText(spec.TaskID), optionalExecutionText(spec.SessionID), optionalExecutionText(spec.TurnID), spec.Status, spec.Input, spec.ModelID, spec.Skills, optionalExecutionText(spec.GoalID), spec.GoalVersion, optionalExecutionText(spec.StepID), now, now)
+	if err != nil {
+		return mapErr(err, "create run")
+	}
+	return nil
 }
 
 func (s *dbStore) bindGoalHeadTx(ctx context.Context, tx *sql.Tx, spec RunSpec, originType, owner string, now time.Time) error {
@@ -215,7 +217,7 @@ func (s *dbStore) ClaimRun(ctx context.Context, workerID string, lease time.Dura
 	var claim *RunClaim
 	err := s.withChatTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		claim, err = s.claimRunTx(ctx, tx, workerID, lease)
+		claim, err = s.claimRunTx(ctx, tx, workerID, lease, "agent.v1")
 		return err
 	})
 	if err != nil {
@@ -224,9 +226,16 @@ func (s *dbStore) ClaimRun(ctx context.Context, workerID string, lease time.Dura
 	return claim, nil
 }
 
-func (s *dbStore) claimRunTx(ctx context.Context, tx *sql.Tx, workerID string, lease time.Duration) (*RunClaim, error) {
+func (s *dbStore) claimRunTx(ctx context.Context, tx *sql.Tx, workerID string, lease time.Duration, capability string) (*RunClaim, error) {
 	now := executionNow()
-	query := "SELECT run_id,COALESCE(task_id,''),COALESCE(session_id,''),COALESCE(turn_id,''),input,model_id,skills,claim_generation,revision,status,COALESCE(goal_id,''),goal_version,COALESCE(step_id,''),budget_used FROM task_runs WHERE " + runClaimPredicate + " ORDER BY created_at,run_id LIMIT 1"
+	query := "SELECT run_id,COALESCE(task_id,''),COALESCE(session_id,''),COALESCE(turn_id,''),input,model_id,skills,claim_generation,revision,status,COALESCE(goal_id,''),goal_version,COALESCE(step_id,''),budget_used FROM task_runs WHERE " + runClaimPredicate
+	if capability == "agent.chat.v1" {
+		query += " AND task_id IS NULL AND turn_id IS NOT NULL AND goal_id IS NULL AND skills='[]' AND EXISTS (SELECT 1 FROM sessions WHERE id=task_runs.session_id AND mode IN ('general','cluster'))"
+	}
+	if capability == "agent.general.v1" {
+		query += " AND task_id IS NULL AND turn_id IS NOT NULL AND skills='[]' AND EXISTS (SELECT 1 FROM sessions WHERE id=task_runs.session_id AND mode='general')"
+	}
+	query += " ORDER BY created_at,run_id LIMIT 1"
 	if s.dialect.name() == "mysql" {
 		query += " FOR UPDATE SKIP LOCKED"
 	}

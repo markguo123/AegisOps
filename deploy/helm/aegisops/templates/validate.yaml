@@ -1,4 +1,4 @@
-{{- if not (has .Values.mode (list "standard" "minimal")) }}{{ fail "mode must be standard or minimal" }}{{ end -}}
+{{- if not (has .Values.profile (list "production" "quickstart")) }}{{ fail "profile must be production or quickstart" }}{{ end -}}
 {{- if not (has .Values.migration.mode (list "auto" "external")) }}{{ fail "migration.mode must be auto or external" }}{{ end -}}
 {{- if and (eq .Values.database.driver "sqlite") (or (not (hasPrefix "/data/" .Values.database.sqlitePath)) (contains ".." .Values.database.sqlitePath)) }}{{ fail "SQLite path must stay under /data" }}{{ end -}}
 {{- if not (has .Values.database.driver (list "mysql" "sqlite")) }}{{ fail "database.driver must be mysql or sqlite" }}{{ end -}}

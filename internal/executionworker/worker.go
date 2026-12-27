@@ -9,6 +9,7 @@ import (
 	randv2 "math/rand/v2"
 	"time"
 
+	"github.com/k8s-ai/k8s-ai/internal/executor"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
 
@@ -58,6 +59,7 @@ const (
 )
 
 type Outcome struct {
+	ObjectStatus    *executor.ObjectStatus
 	Confirmed       bool
 	ExitCode        *int
 	Goal            Verification
@@ -74,9 +76,20 @@ type Config struct {
 	IdleInitial, IdleMax   time.Duration
 }
 
+type workerLedger interface {
+	RenewCanonicalExecution(context.Context, store.ExecutionFence, time.Duration) (time.Time, error)
+	SubmitExecutionResult(context.Context, store.ExecutionFence, store.ExecutionResult) (*store.ExecutionResult, error)
+	SubmitExecutionReconciliation(context.Context, store.ExecutionFence, string, []store.ExecutionObservation, []string, store.ReconciliationConclusion) error
+}
+
+type executionClaimer func(context.Context, string, string, time.Duration) (*store.CanonicalExecutionClaim, error)
+
+type executionStarter func(context.Context, store.CanonicalExecutionClaim) (*store.ExecutionPermit, error)
+
 type Worker struct {
-	store          Store
-	checker        AuthorizationChecker
+	store          workerLedger
+	claim          executionClaimer
+	start          executionStarter
 	dispatcher     Dispatcher
 	config         Config
 	wait           func(context.Context, time.Duration) bool
@@ -85,6 +98,21 @@ type Worker struct {
 }
 
 func New(ledger Store, checker AuthorizationChecker, dispatcher Dispatcher, cfg Config) (*Worker, error) {
+	if ledger == nil || checker == nil {
+		return nil, errors.New("invalid execution worker configuration")
+	}
+	return newWorker(ledger, func(ctx context.Context, executor, worker string, lease time.Duration) (*store.CanonicalExecutionClaim, error) {
+		claim, err := ledger.ClaimCanonicalExecution(ctx, executor, worker, lease)
+		if err == nil && claim == nil && ctx.Err() == nil {
+			return ledger.ClaimExecutionRecovery(ctx, executor, worker, lease)
+		}
+		return claim, err
+	}, func(ctx context.Context, claim store.CanonicalExecutionClaim) (*store.ExecutionPermit, error) {
+		return startLocalExecution(ctx, ledger, checker, claim)
+	}, dispatcher, cfg)
+}
+
+func newWorker(ledger workerLedger, claim executionClaimer, start executionStarter, dispatcher Dispatcher, cfg Config) (*Worker, error) {
 	if cfg.Lease == 0 {
 		cfg.Lease = 30 * time.Second
 	}
@@ -94,12 +122,12 @@ func New(ledger Store, checker AuthorizationChecker, dispatcher Dispatcher, cfg 
 	if cfg.IdleMax == 0 {
 		cfg.IdleMax = 30 * time.Second
 	}
-	if ledger == nil || checker == nil || dispatcher == nil || cfg.WorkerID == "" ||
+	if ledger == nil || claim == nil || start == nil || dispatcher == nil || cfg.WorkerID == "" ||
 		(cfg.ExecutorType != "cluster_tool" && cfg.ExecutorType != "sandbox" && cfg.ExecutorType != "host") ||
 		cfg.Lease < 10*time.Second || cfg.Lease > 120*time.Second || cfg.IdleInitial < time.Millisecond || cfg.IdleMax < cfg.IdleInitial {
 		return nil, errors.New("invalid execution worker configuration")
 	}
-	worker := &Worker{store: ledger, checker: checker, dispatcher: dispatcher, config: cfg, wait: wait, random: randv2.Float64}
+	worker := &Worker{store: ledger, claim: claim, start: start, dispatcher: dispatcher, config: cfg, wait: wait, random: randv2.Float64}
 	worker.waitForRenewal = func(ctx context.Context, until time.Time) bool { return wait(ctx, time.Until(until)-cfg.Lease/3) }
 	return worker, nil
 }
@@ -118,10 +146,7 @@ func wait(ctx context.Context, delay time.Duration) bool {
 func (w *Worker) Run(ctx context.Context) error {
 	idle := w.config.IdleInitial
 	for ctx.Err() == nil {
-		claim, err := w.store.ClaimCanonicalExecution(ctx, w.config.ExecutorType, w.config.WorkerID, w.config.Lease)
-		if err == nil && claim == nil && ctx.Err() == nil {
-			claim, err = w.store.ClaimExecutionRecovery(ctx, w.config.ExecutorType, w.config.WorkerID, w.config.Lease)
-		}
+		claim, err := w.claim(ctx, w.config.ExecutorType, w.config.WorkerID, w.config.Lease)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -174,48 +199,60 @@ func (w *Worker) execute(parent context.Context, claim store.CanonicalExecutionC
 	return err
 }
 
-func (w *Worker) executeClaim(ctx context.Context, claim store.CanonicalExecutionClaim) error {
+func startLocalExecution(ctx context.Context, ledger Store, checker AuthorizationChecker, claim store.CanonicalExecutionClaim) (*store.ExecutionPermit, error) {
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
-	auth, err := w.checker.CheckStart(ctx, claim)
+	auth, err := checker.CheckStart(ctx, claim)
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
 	if err != nil || !auth.Allowed {
 		reason := "start_authorization_denied"
 		if err != nil {
 			reason = "start_authorization_unavailable"
 		}
-		return safeError(w.store.RejectCanonicalExecutionStart(ctx, claim.Fence, reason), "record start rejection")
+		return nil, safeError(ledger.RejectCanonicalExecutionStart(ctx, claim.Fence, reason), "record start rejection")
 	}
 	permitID, dispatchID := newID(), newID()
-	if _, err := w.store.IssueExecutionPermit(ctx, claim.Fence, permitID, claim.SpecDigest, auth.TargetLeaseRef); err != nil {
-		return safeError(err, "issue execution permit")
+	if _, err := ledger.IssueExecutionPermit(ctx, claim.Fence, permitID, claim.SpecDigest, auth.TargetLeaseRef); err != nil {
+		return nil, safeError(err, "issue execution permit")
 	}
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
-	permit, err := w.store.ConsumeExecutionPermit(ctx, claim.Fence, permitID, dispatchID)
+	permit, err := ledger.ConsumeExecutionPermit(ctx, claim.Fence, permitID, dispatchID)
 	if err != nil && ctx.Err() == nil && !errors.Is(err, store.ErrExecutionClaimConflict) && !errors.Is(err, store.ErrExecutionPermitConflict) {
-		permit, err = w.store.GetExecutionPermit(ctx, permitID, dispatchID)
+		permit, err = ledger.GetExecutionPermit(ctx, permitID, dispatchID)
 	}
 	if err != nil {
-		return safeError(err, "consume execution permit")
+		return nil, safeError(err, "consume execution permit")
 	}
 	if permit == nil || !permit.ConsumedAt.Valid || permit.DispatchID != dispatchID || permit.PermitID != permitID ||
 		permit.ExecutionID != claim.ExecutionID || permit.ClaimGeneration != claim.Fence.Generation || permit.SpecDigest != claim.SpecDigest {
-		return errors.New("execution permit identity mismatch")
+		return nil, errors.New("execution permit identity mismatch")
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err := ledger.StartCanonicalExecution(ctx, claim.Fence, permitID, dispatchID, "", ""); err != nil {
+		return nil, safeError(err, "record execution start")
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return permit, nil
+}
+
+func (w *Worker) executeClaim(ctx context.Context, claim store.CanonicalExecutionClaim) error {
+	permit, err := w.start(ctx, claim)
+	if err != nil || permit == nil {
+		return err
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err := w.store.StartCanonicalExecution(ctx, claim.Fence, permitID, dispatchID, "", ""); err != nil {
-		return safeError(err, "record execution start")
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
+	dispatchID := permit.DispatchID
 	outcome, err := w.dispatcher.Dispatch(ctx, DispatchRequest{Claim: claim, Permit: *permit})
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -296,10 +333,12 @@ func makeResult(dispatchID string, outcome Outcome, dispatchErr error) store.Exe
 	status := "needs_review"
 	goal := NotVerified
 	var exitCode *int
+	var observed *executor.ObjectStatus
 	refs := []string{}
 	confirmed := dispatchErr == nil && outcome.Confirmed
 	if confirmed {
 		exitCode = outcome.ExitCode
+		observed = outcome.ObjectStatus
 		if outcome.Goal == GoalMet || outcome.Goal == GoalNotMet {
 			goal = outcome.Goal
 		}
@@ -312,15 +351,16 @@ func makeResult(dispatchID string, outcome Outcome, dispatchErr error) store.Exe
 		}
 	}
 	summary, _ := json.Marshal(struct {
-		DispatchID      string       `json:"dispatchId"`
-		Confirmed       bool         `json:"confirmed"`
-		ExitCode        *int         `json:"exitCode"`
-		Goal            Verification `json:"goalVerification"`
-		Stdout          string       `json:"stdout,omitempty"`
-		Stderr          string       `json:"stderr,omitempty"`
-		OutputTruncated bool         `json:"outputTruncated,omitempty"`
-		OutputNote      string       `json:"outputNote,omitempty"`
-	}{DispatchID: dispatchID, Confirmed: confirmed, ExitCode: exitCode, Goal: goal, Stdout: outcome.Stdout, Stderr: outcome.Stderr, OutputTruncated: outcome.OutputTruncated, OutputNote: outcome.OutputNote})
+		DispatchID      string                 `json:"dispatchId"`
+		Confirmed       bool                   `json:"confirmed"`
+		ExitCode        *int                   `json:"exitCode"`
+		Goal            Verification           `json:"goalVerification"`
+		Stdout          string                 `json:"stdout,omitempty"`
+		Stderr          string                 `json:"stderr,omitempty"`
+		OutputTruncated bool                   `json:"outputTruncated,omitempty"`
+		OutputNote      string                 `json:"outputNote,omitempty"`
+		ObjectStatus    *executor.ObjectStatus `json:"objectStatus,omitempty"`
+	}{DispatchID: dispatchID, Confirmed: confirmed, ExitCode: exitCode, Goal: goal, Stdout: outcome.Stdout, Stderr: outcome.Stderr, OutputTruncated: outcome.OutputTruncated, OutputNote: outcome.OutputNote, ObjectStatus: observed})
 	evidence, _ := json.Marshal(refs)
 	return store.ExecutionResult{ResultID: "dispatch-" + dispatchID, Status: status, Summary: store.RedactJSONPayload(string(summary)), EvidenceRefs: string(evidence)}
 }

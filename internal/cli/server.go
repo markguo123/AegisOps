@@ -31,6 +31,7 @@ import (
 func newServerCmd(deps Dependencies) *cobra.Command {
 	var addr, dbPath string
 	var skipMigrations bool
+	var chatRuntime bool
 	cmd := &cobra.Command{
 		Use:   "server",
 		Short: "Start the platform HTTP server (API + embedded web UI)",
@@ -257,6 +258,20 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 				})
 			if internalPlane != nil {
 				internalPlane.Handler().SetRuntimeDeltaPublisher(chatAPI.PublishRuntimeDelta)
+				if approvals, ok := st.(interface {
+					DecideRunApproval(context.Context, string, string, string, string, uint64) error
+				}); ok {
+					chatAPI.WithRuntimeApprovals(approvals.DecideRunApproval)
+				}
+			}
+			if chatRuntime {
+				cancelStore, ok := st.(interface {
+					CancelRuntimeChatRun(context.Context, string, string) error
+				})
+				if internalPlane == nil || !ok {
+					return fmt.Errorf("--chat-runtime requires the internal control API and durable chat storage")
+				}
+				chatAPI.WithChatRuntime(cancelStore.CancelRuntimeChatRun)
 			}
 			sessionHandler := server.CORS(server.DefaultCORS())(
 				server.RequestID(chatAPI.AuthenticatedHandler(authSvc.RecheckToken)),
@@ -332,6 +347,7 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 	cmd.Flags().StringVar(&addr, "addr", "", "listen address override (default from config platform.server.addr, e.g. :8080)")
 	cmd.Flags().StringVar(&dbPath, "db", "", "SQLite database path override (sqlite driver only; first start reads AEGISOPS_ADMIN_PASSWORD)")
 	cmd.Flags().BoolVar(&skipMigrations, "skip-migrations", false, "Check database readiness without applying migrations (run aopsctl db migrate before starting)")
+	cmd.Flags().BoolVar(&chatRuntime, "chat-runtime", false, "Queue personal conversations for an enrolled V5 Agent Runtime")
 	return cmd
 }
 

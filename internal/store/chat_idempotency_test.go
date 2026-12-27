@@ -274,3 +274,92 @@ func TestChatIdempotencyLookupMissingAndBadOperation(t *testing.T) {
 		t.Fatalf("error text = %q", err.Error())
 	}
 }
+
+func TestReserveRuntimeRunMySQL(t *testing.T) {
+	st := openMySQLIsolated(t)
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	chat := st.(ChatStore)
+	runs := st.(RuntimeAPIStore)
+	sess := &session.Session{ID: "runtime-chat", UserID: "user", Mode: session.ModeGeneral}
+	if err := st.Sessions().Create(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	turn := &session.Turn{ID: "turn", SessionID: sess.ID, UserID: sess.UserID,
+		Status: session.TurnPending, Input: "question", CreatedAt: now, UpdatedAt: now}
+	spec := &RunSpec{RunID: "run", SessionID: sess.ID, TurnID: turn.ID, Status: "pending",
+		Input: `{"mode":"general","query":"question"}`, ModelID: "profile", Skills: "[]"}
+	commit := ChatCommit{
+		SessionID: sess.ID, CommandID: "reserve:turn", Turn: turn, RuntimeRun: spec,
+		Events: []sse.Event{sse.NewEvent(sess.ID, turn.ID, sse.EventTurnStatus, sse.TurnStatusData{
+			TurnID: turn.ID, SessionID: sess.ID, Status: sse.TurnPending,
+		})},
+		Idempotency: &ChatIdempotency{UserID: sess.UserID, Operation: IdempotencyOperationSendMessage,
+			Key: "request", Material: "question"},
+	}
+
+	spec.TurnID = "wrong-turn"
+	if _, err := chat.CommitChat(ctx, commit); !errors.Is(err, ErrRunClaimConflict) {
+		t.Fatalf("invalid binding: %v", err)
+	}
+	turns, err := st.Turns().ListBySession(ctx, sess.ID)
+	if err != nil || len(turns) != 0 {
+		t.Fatalf("failed reservation left turns: %+v, %v", turns, err)
+	}
+	head, _, err := chat.ChatHead(ctx, sess.ID)
+	if err != nil || head != 0 {
+		t.Fatalf("failed reservation advanced head: %d, %v", head, err)
+	}
+
+	spec.TurnID = turn.ID
+	if _, err := chat.CommitChat(ctx, commit); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := runs.GetRunSnapshot(ctx, spec.RunID)
+	if err != nil || snapshot.RunSpec != *spec {
+		t.Fatalf("queued run: %+v, %v", snapshot, err)
+	}
+
+	retryTurn := *turn
+	retryTurn.ID = "retry-turn"
+	retryRun := *spec
+	retryRun.RunID, retryRun.TurnID = "retry-run", retryTurn.ID
+	retry := commit
+	retry.CommandID, retry.Turn, retry.RuntimeRun = "reserve:retry-turn", &retryTurn, &retryRun
+	result, err := chat.CommitChat(ctx, retry)
+	if err != nil || !result.Idempotency.Duplicate || result.Idempotency.TurnID != turn.ID {
+		t.Fatalf("replayed reservation: %+v, %v", result, err)
+	}
+	if _, err := runs.GetRunSnapshot(ctx, retryRun.RunID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("replayed reservation enqueued a second run: %v", err)
+	}
+	if err := st.(*dbStore).RecoverChatRuns(ctx); err != nil {
+		t.Fatal(err)
+	}
+	turns, err = st.Turns().ListBySession(ctx, sess.ID)
+	if err != nil || len(turns) != 1 || turns[0].Status != session.TurnPending {
+		t.Fatalf("API recovery changed queued turn: %+v, %v", turns, err)
+	}
+	other := *spec
+	other.RunID, other.TurnID, other.Skills = "a-skill-run", "other-turn", `["diagnostic"]`
+	other.SessionID = "skill-chat"
+	if err := st.Sessions().Create(ctx, &session.Session{ID: other.SessionID, UserID: sess.UserID, Mode: session.ModeGeneral}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.(TaskRunStore).CreateRun(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	key := ExecutionRequestKey{Principal: "runtime", Path: "/runs/claims", Key: "claim-general", Fingerprint: "general"}
+	receipt, err := runs.ClaimRunRequest(ctx, key, "runtime", time.Minute, true, "agent.general.v1")
+	if err != nil || receipt == nil || receipt.Run == nil || receipt.Run.RunID != spec.RunID || receipt.Run.Fence.Generation != 1 {
+		t.Fatalf("runtime claim: %+v, %v", receipt, err)
+	}
+	key.Key = "empty-general"
+	receipt, err = runs.ClaimRunRequest(ctx, key, "runtime", time.Minute, true, "agent.general.v1")
+	if err != nil || receipt == nil || receipt.StatusCode != 204 {
+		t.Fatalf("general runtime should leave skill runs queued: %+v, %v", receipt, err)
+	}
+}

@@ -26,7 +26,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: {{ $name }}-{{ if eq .Values.mode "standard" }}web{{ else }}server{{ end }}
+                name: {{ $name }}-{{ if eq .Values.profile "production" }}web-console{{ else }}platform-api{{ end }}
                 port:
-                  number: {{ if eq .Values.mode "standard" }}80{{ else }}8080{{ end }}
+                  number: {{ if eq .Values.profile "production" }}80{{ else }}8080{{ end }}
 {{- end }}

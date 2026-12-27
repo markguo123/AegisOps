@@ -124,7 +124,7 @@ func hcArgs(c map[string]any) string { return fmt.Sprint(c["args"]) }
 
 func TestHelmProductionMigrationContract(t *testing.T) {
 	docs := hcMustRender(t, "--set", "database.migrationSecret=mysql-ddl")
-	server := hcFind(t, docs, "Deployment", "aegisops-server")
+	server := hcFind(t, docs, "Deployment", "aegisops-platform-api")
 	pod := hcPod(server)
 	init := hcFirst(pod, "initContainers")
 	main := hcFirst(pod, "containers")
@@ -177,7 +177,7 @@ func TestHelmQuickstartAndExternalMigrationContract(t *testing.T) {
 					t.Fatal("this mode must not create MySQL migration Job")
 				}
 			}
-			pod := hcPod(hcFind(t, docs, "Deployment", "aegisops-server"))
+			pod := hcPod(hcFind(t, docs, "Deployment", "aegisops-platform-api"))
 			if !strings.Contains(hcArgs(hcFirst(pod, "initContainers")), tc.initWords) {
 				t.Fatalf("wrong init args: %v", hcFirst(pod, "initContainers"))
 			}
@@ -223,7 +223,7 @@ func TestHelmStorageCapacityAndClaimsContract(t *testing.T) {
 			t.Fatal("bring-your-own reports claim must not be recreated")
 		}
 	}
-	pod := hcPod(hcFind(t, docs, "Deployment", "aegisops-server"))
+	pod := hcPod(hcFind(t, docs, "Deployment", "aegisops-platform-api"))
 	found := false
 	for _, item := range pod["volumes"].([]any) {
 		v := hcMap(item)
@@ -237,9 +237,9 @@ func TestHelmStorageCapacityAndClaimsContract(t *testing.T) {
 }
 
 func TestHelmPrivateImagesIngressAndOIDCContract(t *testing.T) {
-	for _, mode := range []string{"standard", "minimal"} {
+	for _, mode := range []string{"production", "quickstart"} {
 		t.Run(mode, func(t *testing.T) {
-			docs := hcMustRender(t, "--set", "mode="+mode, "--set", "imagePullSecrets[0].name=registry-key", "--set", "ingress.enabled=true", "--set", "ingress.host=ops.invalid", "--set", "server.publicURL=https://ops.invalid", "--set", "auth.oidcCASecret=idp-ca", "--set", "auth.oidcDisablePKCE=true", "--set", "auth.oidcAllowMissingNonce=true")
+			docs := hcMustRender(t, "--set", "profile="+mode, "--set", "imagePullSecrets[0].name=registry-key", "--set", "ingress.enabled=true", "--set", "ingress.host=ops.invalid", "--set", "server.publicURL=https://ops.invalid", "--set", "auth.oidcCASecret=idp-ca", "--set", "auth.oidcDisablePKCE=true", "--set", "auth.oidcAllowMissingNonce=true")
 			for _, doc := range docs {
 				if doc["kind"] != "Deployment" && doc["kind"] != "Job" {
 					continue
@@ -252,14 +252,14 @@ func TestHelmPrivateImagesIngressAndOIDCContract(t *testing.T) {
 			ingress := hcFind(t, docs, "Ingress", "aegisops")
 			rules := hcAt(ingress, "spec", "rules").([]any)
 			paths := hcAt(rules[0], "http", "paths").([]any)
-			want := "aegisops-web"
-			if mode == "minimal" {
-				want = "aegisops-server"
+			want := "aegisops-web-console"
+			if mode == "quickstart" {
+				want = "aegisops-platform-api"
 			}
 			if hcAt(paths[0], "backend", "service", "name") != want {
 				t.Fatalf("wrong ingress backend: %v", paths)
 			}
-			pod := hcPod(hcFind(t, docs, "Deployment", "aegisops-server"))
+			pod := hcPod(hcFind(t, docs, "Deployment", "aegisops-platform-api"))
 			mounted := false
 			for _, item := range hcFirst(pod, "containers")["volumeMounts"].([]any) {
 				if hcAt(item, "name") == "oidc-ca" && hcAt(item, "mountPath") == "/etc/aegisops/oidc" && hcAt(item, "readOnly") == true {
@@ -378,5 +378,39 @@ func TestHelmDefaultRBACAndContainerBoundaries(t *testing.T) {
 	}
 	if roleCount != 1 {
 		t.Fatalf("default must grant exactly one read-only role, got %d", roleCount)
+	}
+}
+
+func TestHelmV5ProfileTopology(t *testing.T) {
+	for _, profile := range []string{"production", "quickstart"} {
+		t.Run(profile, func(t *testing.T) {
+			docs := hcMustRender(t, "--set", "profile="+profile)
+			want := map[string]bool{"aegisops-platform-api": true}
+			if profile == "production" {
+				for _, role := range []string{"web-console", "agent-runtime", "tool-executor", "access-gateway"} {
+					want["aegisops-"+role] = true
+				}
+			}
+			for _, doc := range docs {
+				if doc["kind"] != "Deployment" {
+					continue
+				}
+				name, _ := hcAt(doc, "metadata", "name").(string)
+				if !want[name] {
+					t.Errorf("unexpected Deployment %q", name)
+				}
+				delete(want, name)
+			}
+			if len(want) != 0 {
+				t.Fatalf("missing Deployments: %v", want)
+			}
+			if profile == "quickstart" {
+				pod := hcPod(hcFind(t, docs, "Deployment", "aegisops-platform-api"))
+				containers, _ := pod["containers"].([]any)
+				if len(containers) != 4 {
+					t.Fatalf("expected 4 colocated containers, got %d", len(containers))
+				}
+			}
+		})
 	}
 }

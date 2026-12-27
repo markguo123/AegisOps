@@ -166,7 +166,7 @@ func TestDeploymentQuickstartDataProtection(t *testing.T) {
 	}
 
 	// 未归属实例拒绝接管。
-	out, trace, e = dsRun(t, "deploy/install.sh", []string{"TEST_DEPLOYMENT=deployment/aegisops-server"})
+	out, trace, e = dsRun(t, "deploy/install.sh", []string{"TEST_DEPLOYMENT=deployment/aegisops-platform-api"})
 	if e == nil || strings.Contains(trace, "helm upgrade") {
 		t.Fatalf("unowned instance accepted: %v %s", e, out)
 	}

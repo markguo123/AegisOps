@@ -30,6 +30,7 @@ func requestMethod(key ExecutionRequestKey) string {
 // ExecutionAPIReceipt is committed in the same transaction as the mutation.
 // A nil receipt means an empty poll which has not yet reached its deadline.
 type ControlAPIReceipt struct {
+	Proposal        *RunExecutionProposal    `json:"proposal,omitempty"`
 	Run             *RunClaim                `json:"run,omitempty"`
 	Checkpoint      string                   `json:"checkpoint,omitempty"`
 	Cursor          int64                    `json:"cursor,omitempty"`

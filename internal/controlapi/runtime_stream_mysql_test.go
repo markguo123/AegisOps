@@ -7,24 +7,157 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/k8s-ai/k8s-ai/internal/agentruntime"
 	"github.com/k8s-ai/k8s-ai/internal/auth"
 	"github.com/k8s-ai/k8s-ai/internal/authz"
+	"github.com/k8s-ai/k8s-ai/internal/config"
+	"github.com/k8s-ai/k8s-ai/internal/controlclient"
 	"github.com/k8s-ai/k8s-ai/internal/executioncontrol"
+	"github.com/k8s-ai/k8s-ai/internal/executionworker"
+	"github.com/k8s-ai/k8s-ai/internal/gatewayresolver"
 	"github.com/k8s-ai/k8s-ai/internal/objectstore"
+	"github.com/k8s-ai/k8s-ai/internal/service"
 	"github.com/k8s-ai/k8s-ai/internal/session"
+	"github.com/k8s-ai/k8s-ai/internal/sessionapi"
 	"github.com/k8s-ai/k8s-ai/internal/sse"
 	"github.com/k8s-ai/k8s-ai/internal/store"
+	"github.com/k8s-ai/k8s-ai/internal/workloadidentity"
+	"k8s.io/client-go/rest"
 )
 
-func TestRuntimeDeltaRelayMySQL(t *testing.T) {
+func TestGeneralAgentRuntimeMySQL(t *testing.T) {
+	ctx := t.Context()
+	st := openControlMySQL(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(auth.New(st.Users(), st.Roles()).Bootstrap(ctx, "test-only-password"))
+	owner, err := st.Users().GetByUsername(ctx, "admin")
+	must(err)
+	sess := &session.Session{ID: "general-chat", UserID: owner.ID, Mode: session.ModeGeneral}
+	must(st.Sessions().Create(ctx, sess))
+
+	modelCalls := 0
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		modelCalls++
+		var body struct {
+			Messages []struct{ Role, Content string }
+			Tools    []json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Messages) < 2 || len(body.Tools) != 0 {
+			t.Errorf("unexpected model input: %+v, %v", body, err)
+		} else if modelCalls == 1 && body.Messages[len(body.Messages)-1].Content != "hello" {
+			t.Errorf("initial query missing: %+v", body.Messages)
+		} else if modelCalls == 2 && (len(body.Messages) < 4 || body.Messages[len(body.Messages)-2].Content != "hello from runtime") {
+			t.Errorf("durable history missing: %+v", body.Messages)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"hello from runtime"},"finish_reason":"stop"}]}`))
+	}))
+	defer model.Close()
+	cfg := &config.Config{}
+	cfg.LLM.ModelProfiles = []config.ModelProfile{{
+		ID: "runtime-model", Model: "test-model", Endpoint: model.URL, ContextWindow: 128000, MaxTokens: 4096,
+	}}
+	cfg.LLM.DefaultChatModel = "runtime-model"
+	chat := service.NewChatWithStoreAndConfig(cfg, st)
+	cancelStore := st.(interface {
+		CancelRuntimeChatRun(context.Context, string, string) error
+	})
+	web := sessionapi.New(chat, "runtime-model").WithChatRuntime(cancelStore.CancelRuntimeChatRun).
+		AuthenticatedHandler(func(context.Context, string) (*store.User, *store.Role, error) {
+			return owner, &store.Role{}, nil
+		})
+	send := func(key, body string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/"+sess.ID+"/send-message", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer test-token")
+		req.Header.Set("Idempotency-Key", key)
+		resp := perform(web, req)
+		var data struct{ TurnID string }
+		if resp.Code != http.StatusAccepted || json.Unmarshal(resp.Body.Bytes(), &data) != nil || data.TurnID == "" {
+			t.Fatalf("web reservation returned %d %s", resp.Code, resp.Body)
+		}
+		return data.TurnID
+	}
+	first := send("send", `{"query":"hello"}`)
+	if replay := send("send", `{"query":"hello"}`); replay != first {
+		t.Fatalf("web idempotency returned turn %s, expected %s", replay, first)
+	}
+
+	f := newFixtureWithStore(t, st)
+	f.h.runtime = &executioncontrol.RuntimeService{Store: st.(executioncontrol.RuntimeStore), Authorizer: authz.New(st)}
+	leaf, key := f.issue(t, "spiffe://test.internal/api/runtime/runtime1", time.Now().Add(time.Hour))
+	server := httptest.NewUnstartedServer(f.h)
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: f.h.ca}
+	server.StartTLS()
+	defer server.Close()
+	client := server.Client()
+	client.Transport.(*http.Transport).TLSClientConfig.Certificates = []tls.Certificate{
+		{Certificate: [][]byte{leaf.Raw, f.ca.Raw}, PrivateKey: key},
+	}
+	api, err := controlclient.New(server.URL, client)
+	must(err)
+	engine := &agentruntime.GeneralEngine{Config: cfg, Checkpoints: RuntimeClient{Origin: server.URL, HTTP: client}}
+	runner, err := agentruntime.New(api, "runtime1", engine)
+	must(err)
+	worked, err := runner.Poll(ctx)
+	must(err)
+	if !worked || modelCalls != 1 {
+		t.Fatalf("runtime did not process one run: worked=%v calls=%d", worked, modelCalls)
+	}
+	runs := st.(store.RuntimeAPIStore)
+	run, err := runs.GetRunSnapshot(ctx, "run-"+first)
+	must(err)
+	if run.Status != "succeeded" {
+		t.Fatalf("runtime run: %+v", run)
+	}
+	events, err := st.(store.ChatStore).ChatEventsAfter(ctx, sess.ID, 0, 10)
+	must(err)
+	raw, err := json.Marshal(events)
+	must(err)
+	if !bytes.Contains(raw, []byte("hello from runtime")) || !bytes.Contains(raw, []byte(`"status":"done"`)) {
+		t.Fatalf("durable answer or terminal event missing: %s", raw)
+	}
+	send("follow-up", `{"query":"continue"}`)
+	worked, err = runner.Poll(ctx)
+	must(err)
+	if !worked || modelCalls != 2 {
+		t.Fatalf("runtime did not process follow-up: worked=%v calls=%d", worked, modelCalls)
+	}
+	pending := send("cancel-me", `{"query":"cancel this turn"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/"+sess.ID+"/cancel", nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	res := perform(web, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("cancel returned %d %s", res.Code, res.Body)
+	}
+	run, err = runs.GetRunSnapshot(ctx, "run-"+pending)
+	must(err)
+	if run.Status != "canceled" {
+		t.Fatalf("pending run not canceled: %+v", run)
+	}
+}
+
+func openControlMySQL(t *testing.T) store.Store {
+	t.Helper()
 	dsn := os.Getenv("AEGISOPS_TEST_MYSQL_DSN")
 	if dsn == "" {
 		t.Skip("AEGISOPS_TEST_MYSQL_DSN is required")
@@ -49,6 +182,288 @@ func TestRuntimeDeltaRelayMySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	if err := st.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func TestRuntimeReadProposalMySQL(t *testing.T) {
+	ctx := t.Context()
+	db := openControlMySQL(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(auth.New(db.Users(), db.Roles()).Bootstrap(ctx, "test-only-password"))
+	user, err := db.Users().GetByUsername(ctx, "admin")
+	must(err)
+	must(db.Clusters().Create(ctx, &store.Cluster{ID: "cluster", Name: "cluster"}))
+	must(db.Sessions().Create(ctx, &session.Session{
+		ID: "session", UserID: user.ID, Mode: session.ModeCluster, Cluster: "cluster",
+		Coverage: json.RawMessage(`{"version":1,"clusterId":"cluster","targets":[{"ClusterID":"cluster","Namespace":"prod","Actions":["read"]}]}`),
+	}))
+	runs := db.(store.TaskRunStore)
+	must(runs.CreateRun(ctx, store.RunSpec{RunID: "run", SessionID: "session", TurnID: "turn", Status: "pending", Input: "{}", Skills: "[]"}))
+	f := newFixtureWithStore(t, db)
+	authzSvc := authz.New(db)
+	f.h.runtime = &executioncontrol.RuntimeService{Store: db.(executioncontrol.RuntimeStore), Authorizer: authzSvc}
+	var upstreamCalls atomic.Int32
+	var writes atomic.Int32
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		if (r.Method != http.MethodGet && r.Method != http.MethodPut) || r.URL.Path != "/apis/apps/v1/namespaces/prod/deployments/api" ||
+			r.Header.Get("Authorization") != "Bearer target-credential" {
+			t.Errorf("unexpected Gateway upstream request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPut {
+			var update struct{ Spec struct{ Replicas int } }
+			if json.NewDecoder(r.Body).Decode(&update) != nil || update.Spec.Replicas != 3 || writes.Add(1) != 1 {
+				t.Error("invalid or duplicate write")
+			}
+		}
+		replicas := 1
+		if writes.Load() > 0 {
+			replicas = 3
+		}
+		_, _ = fmt.Fprintf(w, `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"api","namespace":"prod","uid":"observed-uid","resourceVersion":"42","creationTimestamp":null},"spec":{"replicas":%d,"selector":{"matchLabels":{"app":"api"}},"template":{"metadata":{"labels":{"app":"api"}},"spec":{"containers":[{"name":"api","image":"stable"}]}}}}`, replicas)
+	}))
+	defer upstream.Close()
+	targetCA := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upstream.Certificate().Raw}))
+	credentials := e2eCredentials{version: "version", kubeconfig: fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: bound\nclusters:\n- name: bound\n  cluster:\n    server: %s\n    certificate-authority-data: %s\nusers:\n- name: bound\n  user:\n    token: target-credential\ncontexts:\n- name: bound\n  context:\n    cluster: bound\n    user: bound\n", upstream.URL, targetCA)}
+	f.h.control, err = executioncontrol.NewClusterService(db.(executioncontrol.Store), authzSvc, credentials)
+	must(err)
+	const principal = "spiffe://test.internal/api/runtime/runtime1"
+	leaf, key := f.issue(t, principal, time.Now().Add(time.Hour))
+	_, err = runs.ClaimRun(ctx, holderID(Identity{Principal: principal}), time.Minute)
+	must(err)
+	send := func(key, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/internal/v1/runs/run/executions", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Request-ID", "request")
+		req.Header.Set("Idempotency-Key", key)
+		req.TLS = &tls.ConnectionState{HandshakeComplete: true, PeerCertificates: []*x509.Certificate{leaf},
+			VerifiedChains: [][]*x509.Certificate{{leaf, f.ca}}}
+		return perform(f.h, req)
+	}
+	const body = `{"claimGeneration":1,"toolCallId":"observe","executionSpec":{"toolName":"get_deployment","toolVersion":"1","arguments":{"namespace":"prod","name":"api"}}}`
+	first, replay := send("first", body), send("retry", body)
+	if first.Code != 200 || replay.Code != 200 || first.Body.String() != replay.Body.String() {
+		t.Fatalf("proposal or tool call replay returned %d %s / %d %s", first.Code, first.Body, replay.Code, replay.Body)
+	}
+	if conflict := send("first", strings.Replace(body, `"observe"`, `"different-call"`, 1)); conflict.Code != 409 {
+		t.Fatalf("idempotency key reuse returned %d: %s", conflict.Code, conflict.Body)
+	}
+	for _, tc := range []struct {
+		query string
+		code  int
+	}{
+		{strings.Replace(body, "prod", "other", 1), 403},
+		{strings.Replace(body, "get_deployment", "scale_deployment", 1), 400},
+		{strings.Replace(body, `"api"`, `"different"`, 1), 409},
+		{strings.Replace(body, `"claimGeneration":1`, `"claimGeneration":2`, 1), 409},
+	} {
+		res := send(rand.Text(), tc.query)
+		if res.Code != tc.code {
+			t.Errorf("proposal returned %d, want %d: %s", res.Code, tc.code, res.Body)
+		}
+	}
+	var result struct{ Data store.RunExecutionProposal }
+	must(json.Unmarshal(first.Body.Bytes(), &result))
+	execution, err := db.(executioncontrol.Store).GetCanonicalExecution(ctx, result.Data.ExecutionID)
+	must(err)
+	if execution.ApprovalKind != "auto_read" || execution.ActorID != user.ID || execution.RunID != "run" ||
+		execution.SpecDigest != result.Data.SpecDigest || !strings.Contains(execution.Target, `"namespace":"prod"`) {
+		t.Fatalf("incorrect frozen execution: %+v", execution)
+	}
+	const apiPrincipal = "spiffe://test.internal/api/api/api1"
+	server := resolverAPIServer(t, f, apiPrincipal, f.h)
+	defer server.Close()
+	client := server.Client()
+	client.Transport.(*http.Transport).TLSClientConfig.Certificates = []tls.Certificate{
+		{Certificate: [][]byte{leaf.Raw, f.ca.Raw}, PrivateKey: key},
+	}
+	api, err := controlclient.New(server.URL, client)
+	must(err)
+	proposal, err := api.ProposeDeploymentRead(ctx, "via-client", "run", 1, "observe", "prod", "api")
+	must(err)
+	if proposal.ExecutionID != result.Data.ExecutionID {
+		t.Fatalf("client replay changed execution: %+v", proposal)
+	}
+	gatewayLeaf, gatewayKey := f.issue(t, "spiffe://test.internal/api/gateway/gateway1", time.Now().Add(time.Hour))
+	gatewayTransport := &http.Transport{TLSClientConfig: &tls.Config{
+		MinVersion: tls.VersionTLS12, RootCAs: f.h.ca,
+		Certificates: []tls.Certificate{{Certificate: [][]byte{gatewayLeaf.Raw}, PrivateKey: gatewayKey}},
+	}}
+	defer gatewayTransport.CloseIdleConnections()
+	resolver := gatewayresolver.Resolver{
+		Authority:   gatewayresolver.HTTPAuthority{Client: &http.Client{Transport: gatewayTransport}, Endpoint: server.URL, Principal: apiPrincipal},
+		Credentials: credentials, Identity: workloadidentity.Authenticator{
+			Roots: f.h.ca, Domain: "test.internal", Audience: "gateway",
+			Active: func(context.Context, string) (bool, error) { return true, nil },
+		},
+	}
+	gateway := httptest.NewUnstartedServer(resolver)
+	gateway.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: f.h.ca}
+	gateway.StartTLS()
+	defer gateway.Close()
+	workerLeaf, workerKey := f.issue(t, "spiffe://test.internal/gateway/tool-executor/worker", time.Now().Add(time.Hour))
+	keyBytes, err := x509.MarshalPKCS8PrivateKey(workerKey)
+	must(err)
+	workerAPIClient := *client
+	workerTransport := client.Transport.(*http.Transport).Clone()
+	defer workerTransport.CloseIdleConnections()
+	workerTransport.TLSClientConfig.Certificates = []tls.Certificate{{Certificate: [][]byte{f.leaf.Raw}, PrivateKey: f.clientKey}}
+	workerAPIClient.Transport = workerTransport
+	workerAPI, err := controlclient.New(server.URL, &workerAPIClient)
+	must(err)
+	dispatcher := executionworker.ClusterDispatcher{Gateway: func(context.Context) (*rest.Config, error) {
+		return &rest.Config{Host: gateway.URL, TLSClientConfig: rest.TLSClientConfig{
+			CAData:   pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: gateway.Certificate().Raw}),
+			CertData: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: workerLeaf.Raw}),
+			KeyData:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyBytes}),
+		}}, nil
+	}}
+	worker, err := executionworker.NewRemote(workerAPI, []controlclient.Capability{{ToolName: "get_deployment", ToolVersion: "1"}, {ToolName: "scale_deployment", ToolVersion: "1"}},
+		dispatcher, executionworker.Config{ExecutorType: "cluster_tool", WorkerID: "worker"})
+	must(err)
+	workerCtx, stop := context.WithTimeout(ctx, 35*time.Second)
+	workerDone := make(chan error, 1)
+	go func() { workerDone <- worker.Run(workerCtx) }()
+	defer func() { stop(); must(<-workerDone) }()
+	var view controlclient.RunExecutionView
+	for view.Result == nil && workerCtx.Err() == nil {
+		view, err = api.ReadRunExecution(workerCtx, rand.Text(), "run", 1, proposal)
+		if workerCtx.Err() == nil {
+			must(err)
+		}
+		if view.Result == nil {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if view.Status != "succeeded" || view.Result == nil ||
+		!bytes.Contains(view.Result.Summary, []byte(`"uid":"observed-uid"`)) || upstreamCalls.Load() != 1 {
+		t.Fatalf("runtime result missing Gateway observation: %+v, upstream calls=%d", view, upstreamCalls.Load())
+	}
+	if _, err := api.ReadRunExecution(ctx, "stale-result", "run", 2, proposal); err == nil {
+		t.Fatal("stale generation read the execution")
+	}
+	scaleBody := fmt.Sprintf(`{"claimGeneration":1,"toolCallId":"scale","executionSpec":{"toolName":"scale_deployment","toolVersion":"1","arguments":{"namespace":"prod","name":"api","replicas":3,"observationId":%q}}}`, proposal.ExecutionID)
+	if wrong := send("wrong-target", strings.Replace(scaleBody, `"api"`, `"other"`, 1)); wrong.Code != 409 {
+		t.Fatalf("observation reused across targets: %d %s", wrong.Code, wrong.Body)
+	}
+	scaleResponse := send("scale", scaleBody)
+	var scale struct{ Data store.RunExecutionProposal }
+	must(json.Unmarshal(scaleResponse.Body.Bytes(), &scale))
+	if scaleResponse.Code != 200 || scale.Data.Status != "pending_approval" || scale.Data.ApprovalID == "" {
+		t.Fatalf("scale approval missing: %d %s", scaleResponse.Code, scaleResponse.Body)
+	}
+	replayedScale, err := api.ProposeDeploymentScale(ctx, "scale-client", "run", 1, "scale", "prod", "api", proposal.ExecutionID, 3)
+	must(err)
+	if replayedScale.ApprovalID != scale.Data.ApprovalID || replayedScale.ExecutionID != scale.Data.ExecutionID {
+		t.Fatal("scale replay changed approval binding")
+	}
+	frozen, err := db.(executioncontrol.Store).GetCanonicalExecution(ctx, scale.Data.ExecutionID)
+	must(err)
+	if !strings.Contains(frozen.Target, `"uid":"observed-uid"`) || !strings.Contains(frozen.Target, `"resourceVersion":"42"`) {
+		t.Fatalf("write missing frozen observation: %s", frozen.Target)
+	}
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"request","type":"function","function":{"name":"deployment","arguments":"{\"namespace\":\"prod\",\"name\":\"api\",\"replicas\":3}"}}]},"finish_reason":"tool_calls"}]}`))
+	}))
+	defer model.Close()
+	cfg := &config.Config{}
+	cfg.LLM.ModelProfiles = []config.ModelProfile{{ID: "model", Model: "test", Endpoint: model.URL, ContextWindow: 128000, MaxTokens: 4096}}
+	engine := agentruntime.GeneralEngine{API: api, Config: cfg, Checkpoints: RuntimeClient{Origin: server.URL, HTTP: client}}
+	claim := controlclient.RunClaim{RunID: "run", OwnerType: "session", OwnerID: "session", ModelID: "model", ClaimGeneration: 1, Skills: json.RawMessage("[]"), Input: json.RawMessage(`{"mode":"cluster","query":"将 prod/api 扩至 3 副本"}`)}
+	waiting, err := engine.Resume(ctx, claim, controlclient.RunCheckpoint{State: json.RawMessage("{}")})
+	must(err)
+	if !waiting.Waiting || waiting.Cursor != 2 {
+		t.Fatalf("runtime did not suspend: %+v", waiting)
+	}
+	ledger := db.(store.CanonicalExecutionStore)
+	premature, err := ledger.ClaimCanonicalExecution(ctx, "cluster_tool", "other", time.Minute)
+	must(err)
+	if premature != nil {
+		t.Fatal("scale was claimable before approval")
+	}
+	events, err := db.(store.ChatStore).ChatEventsAfter(ctx, "session", 0, 10)
+	must(err)
+	if len(events) != 1 {
+		t.Fatalf("expected an approval card, got %d events", len(events))
+	}
+	decisions := db.(interface {
+		DecideRunApproval(context.Context, string, string, string, string, uint64) error
+	})
+	decide := func(revision uint64) error {
+		return decisions.DecideRunApproval(ctx, "session", user.ID, scale.Data.ApprovalID, "yes", revision)
+	}
+	if decide(2) == nil {
+		t.Fatal("stale approval revision accepted")
+	}
+	must(decide(1))
+	if decide(1) == nil {
+		t.Fatal("duplicate decision accepted")
+	}
+	replacementLeaf, replacementKey := f.issue(t, "spiffe://test.internal/api/runtime/runtime2", time.Now().Add(time.Hour))
+	replacementTransport := client.Transport.(*http.Transport).Clone()
+	defer replacementTransport.CloseIdleConnections()
+	replacementTransport.TLSClientConfig.Certificates = []tls.Certificate{{Certificate: [][]byte{replacementLeaf.Raw}, PrivateKey: replacementKey}}
+	replacementClient := *client
+	replacementClient.Transport = replacementTransport
+	replacementAPI, err := controlclient.New(server.URL, &replacementClient)
+	must(err)
+	resumed, err := replacementAPI.ClaimRun(ctx, "resume", "runtime2", 0)
+	must(err)
+	if resumed == nil || resumed.ClaimGeneration != 2 {
+		t.Fatalf("approval did not resume original run: %+v", resumed)
+	}
+	if _, err := api.ReadCheckpoint(ctx, "former-holder", "run", resumed.ClaimGeneration); err == nil {
+		t.Fatal("former Runtime identity read the replacement checkpoint")
+	}
+	recovered, err := replacementAPI.ReadCheckpoint(ctx, "recover", "run", resumed.ClaimGeneration)
+	must(err)
+	if !bytes.Contains(recovered.State, []byte(scale.Data.ExecutionID)) {
+		t.Fatalf("execution reference lost on recovery: %s", recovered.State)
+	}
+	disabledSession, err := db.Sessions().Get(ctx, "session")
+	must(err)
+	disabledSession.ID = "disabled-session"
+	must(db.Sessions().Create(ctx, disabledSession))
+	must(runs.CreateRun(ctx, store.RunSpec{RunID: "disabled-run", SessionID: disabledSession.ID, TurnID: "disabled-turn",
+		Status: "pending", Input: `{"disabledTools":["get_deployment"]}`, Skills: "[]"}))
+	disabledClaim, err := replacementAPI.ClaimRun(ctx, "claim-disabled", "runtime2", 0)
+	must(err)
+	if disabledClaim == nil || disabledClaim.RunID != "disabled-run" {
+		t.Fatalf("missing disabled-tool run: %+v", disabledClaim)
+	}
+	_, err = replacementAPI.ProposeDeploymentRead(ctx, "disabled-read", disabledClaim.RunID, disabledClaim.ClaimGeneration, "read", "prod", "api")
+	var denied *controlclient.APIError
+	if !errors.As(err, &denied) || denied.Code != "PERMISSION_DENIED" {
+		t.Fatalf("disabled Deployment tool was not denied: %v", err)
+	}
+	for workerCtx.Err() == nil {
+		writeView, err := replacementAPI.ReadRunExecution(workerCtx, rand.Text(), "run", resumed.ClaimGeneration, replayedScale)
+		must(err)
+		if writeView.Result != nil {
+			if writeView.Status != "succeeded" || writes.Load() != 1 {
+				t.Fatalf("scale status %s, writes %d, summary %s", writeView.Status, writes.Load(), writeView.Result.Summary)
+			}
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	t.Fatal("no scale result after approval")
+}
+
+func TestRuntimeDeltaRelayMySQL(t *testing.T) {
+	st := openControlMySQL(t)
 	ctx := context.Background()
 	must := func(err error) {
 		t.Helper()
@@ -56,7 +471,6 @@ func TestRuntimeDeltaRelayMySQL(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	must(st.Migrate(ctx))
 	must(auth.New(st.Users(), st.Roles()).Bootstrap(ctx, "test-only-password"))
 	user, err := st.Users().GetByUsername(ctx, "admin")
 	must(err)

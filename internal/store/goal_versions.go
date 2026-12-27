@@ -116,6 +116,10 @@ func (s *dbStore) WriteRunCheckpointOptions(ctx context.Context, key ExecutionRe
 	if input.WaitReason == "observation" && input.NextCheckAt == nil && input.Deadline == nil {
 		return nil, ErrRunClaimConflict
 	}
+	var wait struct{ ApprovalID string }
+	if input.WaitReason == "approval" && json.Unmarshal([]byte(input.Checkpoint), &wait) != nil {
+		return nil, ErrRunClaimConflict
+	}
 	return s.executionRequest(ctx, key, func(tx *sql.Tx) (*ControlAPIReceipt, error) {
 		taskID, _, revision, now, err := s.lockRun(ctx, tx, fence)
 		if err != nil {
@@ -158,21 +162,29 @@ func (s *dbStore) WriteRunCheckpointOptions(ctx context.Context, key ExecutionRe
 			return nil, err
 		}
 		state := "running"
+		var waitingFor string
 		if input.WaitReason == "approval" {
 			query := "SELECT approval_id FROM task_approvals WHERE run_id=? AND status='pending' AND expires_at>? ORDER BY approval_id LIMIT 1"
+			args := []any{fence.RunID, now}
+			if wait.ApprovalID != "" {
+				query = "SELECT approval_id FROM task_approvals WHERE run_id=? AND expires_at>? AND approval_id=? AND status='pending'"
+				args = append(args, wait.ApprovalID)
+			}
 			if s.dialect.name() == "mysql" {
 				query += " FOR UPDATE"
 			}
 			var pending string
-			err := tx.QueryRowContext(ctx, query, fence.RunID, now).Scan(&pending)
+			err := tx.QueryRowContext(ctx, query, args...).Scan(&pending)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return nil, err
 			}
 			if err == nil {
 				state = "waiting"
+				waitingFor = "approval:" + pending
 			}
 		} else if input.WaitReason == "input" || input.WaitReason == "observation" {
 			state = "waiting"
+			waitingFor = input.WaitReason
 		}
 		nextCheck, deadline := input.NextCheckAt, input.Deadline
 		if state == "waiting" && input.WaitReason == "approval" {
@@ -183,8 +195,8 @@ func (s *dbStore) WriteRunCheckpointOptions(ctx context.Context, key ExecutionRe
 		}
 		nextCheckValue := nullTime(nextCheck)
 		deadlineValue := nullTime(deadline)
-		if _, err := tx.ExecContext(ctx, "UPDATE task_runs SET checkpoint_cursor=?,status=?,next_check_at=?,deadline=?,budget_used=COALESCE(?,budget_used),revision=revision+1,updated_at=? WHERE run_id=?",
-			cursor, state, nextCheckValue, deadlineValue, nullableInt(input.BudgetUsed), now, fence.RunID); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE task_runs SET checkpoint_cursor=?,status=?,status_reason=?,next_check_at=?,deadline=?,budget_used=COALESCE(?,budget_used),revision=revision+1,updated_at=? WHERE run_id=?",
+			cursor, state, optionalExecutionText(waitingFor), nextCheckValue, deadlineValue, nullableInt(input.BudgetUsed), now, fence.RunID); err != nil {
 			return nil, err
 		}
 		if state == "waiting" {

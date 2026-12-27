@@ -1,9 +1,9 @@
-{{- if eq .Values.mode "standard" -}}
+{{- if eq .Values.profile "production" -}}
 {{- $name := include "aegisops.name" . -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ $name }}-web
+  name: {{ $name }}-web-console
   labels:
     {{- include "aegisops.labels" . | nindent 4 }}
 data:
@@ -13,16 +13,16 @@ data:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ $name }}-web
+  name: {{ $name }}-web-console
   labels:
     {{- include "aegisops.labels" . | nindent 4 }}
 spec:
   replicas: 1
   selector:
-    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, component: web}
+    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: web-console}
   template:
     metadata:
-      labels: {app.kubernetes.io/instance: {{ .Release.Name }}, component: web}
+      labels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: web-console}
       annotations:
         checksum/nginx: {{ tpl (.Files.Get "files/nginx.conf") . | sha256sum }}
     spec:
@@ -37,7 +37,7 @@ spec:
           {{- if .Values.web.digest }}
           image: {{ .Values.web.repository }}@{{ .Values.web.digest }}
           {{- else }}
-          image: {{ .Values.web.repository }}:{{ default .Values.image.tag .Values.web.tag | required "web.tag, web.digest or image.tag is required in standard mode" }}
+          image: {{ .Values.web.repository }}:{{ default .Values.image.tag .Values.web.tag | required "web.tag, web.digest or image.tag is required in production profile" }}
           {{- end }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports: [{name: http, containerPort: 8080}]
@@ -55,7 +55,7 @@ spec:
             - {name: cache, mountPath: /var/cache/nginx}
       volumes:
         - name: nginx
-          configMap: {name: {{ $name }}-web}
+          configMap: {name: {{ $name }}-web-console}
         - name: tmp
           emptyDir: {}
         - name: cache
@@ -64,12 +64,12 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ $name }}-web
+  name: {{ $name }}-web-console
   labels:
     {{- include "aegisops.labels" . | nindent 4 }}
 spec:
   type: {{ .Values.service.type }}
-  selector: {app.kubernetes.io/instance: {{ .Release.Name }}, component: web}
+  selector: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: web-console}
   ports:
     - port: 80
       targetPort: http

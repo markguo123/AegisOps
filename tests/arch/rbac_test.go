@@ -308,10 +308,10 @@ func TestRBACServiceAccountContract(t *testing.T) {
 		serviceAccount string
 		automount      bool
 	}{
-		{[]string{"deploy", "allinone", "deployment.yaml"}, "aegisops", true},
-		{[]string{"deploy", "separated", "deployment.yaml"}, "aegisops", true},
+		{[]string{"tests", "arch", "testdata", "v4-manifests", "allinone", "deployment.yaml"}, "aegisops", true},
+		{[]string{"tests", "arch", "testdata", "v4-manifests", "separated", "deployment.yaml"}, "aegisops", true},
 		{[]string{"deploy", "scan", "cronjob.yaml"}, "aegisops", true},
-		{[]string{"deploy", "separated", "web-deployment.yaml"}, "", false},
+		{[]string{"tests", "arch", "testdata", "v4-manifests", "separated", "web-deployment.yaml"}, "", false},
 		{[]string{"deploy", "base", "db-migrate-job.yaml"}, "", false},
 	} {
 		spec := readWorkload(t, tc.manifest...).podSpec()

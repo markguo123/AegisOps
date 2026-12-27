@@ -1,6 +1,10 @@
 {{- $name := include "aegisops.name" . -}}
 {{- $config := .Files.Get "files/config.yaml" | fromYaml -}}
-{{- $_ := set $config.platform.server "static_enabled" (eq .Values.mode "minimal") -}}
+{{- $api := printf "%s-control" $name -}}
+{{- $gateway := printf "%s-access-gateway" $name -}}
+{{- $_ := set $config.platform "internal" (dict "enabled" true "instance" "api1" "addr" ":9443" "state_dir" "/data/control" "trust_domain" "aegisops.internal" "names" (list $api $gateway) "gateways" (list (dict "instance" "gateway1" "endpoint" (printf "https://%s:9444" $gateway)))) -}}
+{{- $_ := set $config.platform "gateway" (dict "enabled" true "instance" "gateway1" "addr" ":9444" "state_dir" "/identity" "trust_domain" "aegisops.internal" "names" (list $gateway) "internal_api" (printf "https://%s:9443" $api) "workload_id" "gateway-api") -}}
+{{- $_ := set $config.platform.server "static_enabled" (eq .Values.profile "quickstart") -}}
 {{- $_ := set $config.platform.server "public_url" .Values.server.publicURL -}}
 {{- $_ := set $config.platform.server "allow_loopback_http" .Values.server.allowLoopbackHTTP -}}
 {{- $_ := set $config.platform.auth "allow_quickstart_http" .Values.server.allowQuickstartHTTP -}}

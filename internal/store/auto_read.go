@@ -43,6 +43,12 @@ func (s *dbStore) GetAutoReadDecision(ctx context.Context, decisionID string) (*
 // CreateAutoReadExecution atomically records a read-only policy decision and
 // its approved execution. It never writes a TaskApproval row.
 func (s *dbStore) CreateAutoReadExecution(ctx context.Context, spec ExecutionSpec, decision AutoReadDecision) error {
+	return s.withChatTx(ctx, func(tx *sql.Tx) error {
+		return s.createAutoReadExecutionTx(ctx, tx, spec, decision)
+	})
+}
+
+func (s *dbStore) createAutoReadExecutionTx(ctx context.Context, tx *sql.Tx, spec ExecutionSpec, decision AutoReadDecision) error {
 	if spec.ApprovalKind != "auto_read" || spec.ApprovalID == "" || spec.ApprovalID != decision.DecisionID {
 		return ErrPolicyDecisionInvalid
 	}
@@ -54,13 +60,11 @@ func (s *dbStore) CreateAutoReadExecution(ctx context.Context, spec ExecutionSpe
 		decision.Policy != AutoReadPolicy || !decision.ExpiresAt.After(now) || decision.ExpiresAt.After(now.Add(10*time.Minute)) {
 		return ErrPolicyDecisionInvalid
 	}
-	return s.withChatTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO auto_read_decisions (decision_id,execution_id,actor_id,tool_name,tool_version,arguments_digest,target_digest,policy,expires_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-			decision.DecisionID, decision.ExecutionID, decision.ActorID, decision.ToolName, decision.ToolVersion, decision.ArgumentsDigest, decision.TargetDigest, decision.Policy, decision.ExpiresAt, now); err != nil {
-			return mapErr(err, "create auto read decision")
-		}
-		return s.createCanonicalExecutionTx(ctx, tx, spec, "approved")
-	})
+	if _, err := tx.ExecContext(ctx, "INSERT INTO auto_read_decisions (decision_id,execution_id,actor_id,tool_name,tool_version,arguments_digest,target_digest,policy,expires_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+		decision.DecisionID, decision.ExecutionID, decision.ActorID, decision.ToolName, decision.ToolVersion, decision.ArgumentsDigest, decision.TargetDigest, decision.Policy, decision.ExpiresAt, now); err != nil {
+		return mapErr(err, "create auto read decision")
+	}
+	return s.createCanonicalExecutionTx(ctx, tx, spec, "approved")
 }
 
 func (s *dbStore) createCanonicalExecutionTx(ctx context.Context, tx *sql.Tx, spec ExecutionSpec, status string) error {

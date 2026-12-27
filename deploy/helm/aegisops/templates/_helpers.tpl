@@ -16,3 +16,77 @@ app.kubernetes.io/name: aegisops
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/managed-by: Helm
 {{- end -}}
+{{- define "aegisops.component" -}}
+{{ printf "%s-%s" (include "aegisops.name" .root) .role }}
+{{- end -}}
+
+{{- define "aegisops.workerVolumes" -}}
+{{- $root := .root -}}
+{{- if ne .role "access-gateway" }}
+- name: trust
+  secret:
+    secretName: {{ include "aegisops.name" $root }}-workloads
+    items: [{key: ca.crt, path: ca.crt}]
+{{- end }}
+{{- if or (eq .role "all") (eq .role "agent-runtime") }}
+- name: model
+  secret:
+    secretName: {{ include "aegisops.name" $root }}-runtime-model
+{{- end }}
+{{- range $role := list "agent-runtime" "tool-executor" "access-gateway" }}
+{{- if or (eq $.role "all") (eq $.role $role) }}
+- name: {{ $role }}-state
+  persistentVolumeClaim: {claimName: {{ include "aegisops.name" $root }}-{{ $role }}-id}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{- define "aegisops.worker" -}}
+{{- $name := include "aegisops.name" .root -}}
+{{- $role := .role -}}
+{{- $api := printf "https://%s-control:9443" $name -}}
+{{- $gateway := printf "https://%s-access-gateway:9444" $name -}}
+- name: {{ $role }}
+  image: {{ include "aegisops.image" .root }}
+  imagePullPolicy: {{ .root.Values.image.pullPolicy }}
+  securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+  {{- if eq $role "access-gateway" }}
+  args: [gateway, --skip-migrations, --config, /etc/aegisops/config.yaml]
+  ports: [{name: gateway, containerPort: 9444}]
+  readinessProbe: {tcpSocket: {port: 9444}}
+  env:
+    - name: AEGISOPS_GATEWAY_BOOTSTRAP_TOKEN
+      valueFrom: {secretKeyRef: {name: {{ $name }}-workloads, key: gateway-token}}
+    - name: AEGISOPS_ENC_KEY
+      valueFrom: {secretKeyRef: {name: {{ include "aegisops.credentials" .root }}, key: key}}
+    {{- if eq .root.Values.database.driver "mysql" }}
+    - name: AEGISOPS_PLATFORM_STORE_DSN
+      valueFrom: {secretKeyRef: {name: {{ $name }}-workloads, key: gateway-dsn}}
+    {{- end }}
+  {{- else if eq $role "agent-runtime" }}
+  args: [agent-runtime, --config, /model/config.yaml, --api, {{ $api | quote }}, --trust-domain, aegisops.internal, --instance, runtime1, --api-workload-id, runtime-api, --state-dir, /identity, --ca, /trust/ca.crt]
+  env:
+    - name: AEGISOPS_RUNTIME_API_BOOTSTRAP_TOKEN
+      valueFrom: {secretKeyRef: {name: {{ $name }}-workloads, key: runtime-token}}
+  {{- else }}
+  args: [tool-executor, --api, {{ $api | quote }}, --gateway, {{ $gateway | quote }}, --trust-domain, aegisops.internal, --instance, worker1, --api-workload-id, executor-api, --gateway-workload-id, executor-gateway, --state-dir, /identity, --ca, /trust/ca.crt]
+  env:
+    - name: AEGISOPS_EXECUTOR_API_BOOTSTRAP_TOKEN
+      valueFrom: {secretKeyRef: {name: {{ $name }}-workloads, key: executor-api-token}}
+    - name: AEGISOPS_EXECUTOR_GATEWAY_BOOTSTRAP_TOKEN
+      valueFrom: {secretKeyRef: {name: {{ $name }}-workloads, key: executor-gateway-token}}
+  {{- end }}
+  volumeMounts:
+    - {name: {{ $role }}-state, mountPath: /identity}
+    {{- if eq $role "access-gateway" }}
+    - {name: config, mountPath: /etc/aegisops, readOnly: true}
+    {{- if eq .root.Values.database.driver "sqlite" }}
+    - {name: data, mountPath: /data}
+    {{- end }}
+    {{- else }}
+    - {name: trust, mountPath: /trust, readOnly: true}
+    {{- if eq $role "agent-runtime" }}
+    - {name: model, mountPath: /model, readOnly: true}
+    {{- end }}
+    {{- end }}
+{{- end -}}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/security"
+	"github.com/k8s-ai/k8s-ai/internal/session"
 	"github.com/k8s-ai/k8s-ai/internal/sse"
 )
 
@@ -76,11 +77,41 @@ func (s *dbStore) checkpointChatText(ctx context.Context, tx *sql.Tx, runID, ses
 	if err := upsertChatObjects(ctx, tx, s.dialect, ChatCommit{SessionID: sessionID, Messages: []*sse.Message{message}}, revisions, head, now); err != nil {
 		return err
 	}
+	if in.Complete {
+		if err := s.appendRuntimeHistory(ctx, tx, sessionID, message.Parts[0].Text, now); err != nil {
+			return err
+		}
+	}
 	next := head + uint64(len(committed))
 	if err := advanceChatHead(ctx, tx, sessionID, next, now); err != nil {
 		return err
 	}
 	return pruneChatEvents(ctx, tx, sessionID, next, now)
+}
+
+func (s *dbStore) appendRuntimeHistory(ctx context.Context, tx *sql.Tx, sessionID, answer string, now time.Time) error {
+	var raw []byte
+	err := tx.QueryRowContext(ctx, "SELECT data FROM sessions WHERE id=? AND mode IN ('general','cluster')", sessionID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var sess session.Session
+	if err := json.Unmarshal(raw, &sess); err != nil {
+		return err
+	}
+	if err := loadChatModelHistory(ctx, tx, &sess); err != nil {
+		return err
+	}
+	sess.AddMessage(session.Message{Role: "assistant", Type: "text", Content: answer, Timestamp: now})
+	metadata, err := persistChatModelHistory(ctx, tx, &sess, now)
+	if err != nil {
+		return err
+	}
+	_, err = updateSession(ctx, tx, metadata, s.sessionMaxBytes)
+	return err
 }
 
 func (s *dbStore) completeRuntimeChatTurn(ctx context.Context, tx *sql.Tx, runID, status, summary string, now time.Time) error {

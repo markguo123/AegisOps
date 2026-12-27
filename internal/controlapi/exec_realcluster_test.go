@@ -396,14 +396,9 @@ func TestKubectlExecRealClusterAcceptance(t *testing.T) {
 			if _, err := client.CoreV1().Pods(namespace).Get(context.Background(), target.pod, metav1.GetOptions{}); err != nil {
 				t.Fatalf("target pod disappeared during revocation: %v", err)
 			}
-			var code any = "nil"
-			if got.outcome.ExitCode != nil {
-				code = *got.outcome.ExitCode
+			if got.err == nil || got.outcome.Confirmed || got.outcome.ExitCode != nil {
+				t.Fatalf("revoked stream must have unknown outcome: %+v", got)
 			}
-			// A 20s remote command cut at ~3s can only have stopped because the
-			// platform closed the stream; the Worker outcome is recorded as-is so
-			// the accepted "empty EOF looks like success" limitation stays visible.
-			t.Logf("revocation cut a live stream after %s: confirmed=%v exitCode=%v goal=%s err=%v", got.elapsed.Round(time.Millisecond), got.outcome.Confirmed, code, got.outcome.Goal, got.err)
 			return
 		}
 		t.Fatalf("revocation was never exercised on a live stream: %+v", got)

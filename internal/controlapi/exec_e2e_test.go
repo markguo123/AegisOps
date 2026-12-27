@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -170,7 +171,11 @@ func execPlan() (store.ExecutionSpec, []string) {
 // rejection so the caller can prove no work reaches the Worker or target.
 func newExecE2E(t *testing.T, approve bool, lostReceipt *atomic.Bool, hold bool) *execE2E {
 	t.Helper()
-	f := newFixture(t)
+	return newExecE2EWithFixture(t, newFixture(t), approve, lostReceipt, hold)
+}
+
+func newExecE2EWithFixture(t *testing.T, f *fixture, approve bool, lostReceipt *atomic.Bool, hold bool) *execE2E {
+	t.Helper()
 	ctx := context.Background()
 	db := f.store.(store.Store)
 	if err := auth.New(db.Users(), db.Roles()).Bootstrap(ctx, "test-only-password"); err != nil {
@@ -305,8 +310,21 @@ func (e *execE2E) dispatch(ctx context.Context) (executionworker.Outcome, error)
 }
 
 func TestKubectlExecEndToEnd(t *testing.T) {
+	runKubectlExecEndToEnd(t, newExecE2E)
+}
+
+func TestKubectlExecEndToEndMySQL(t *testing.T) {
+	if os.Getenv("AEGISOPS_TEST_MYSQL_DSN") == "" {
+		t.Skip("AEGISOPS_TEST_MYSQL_DSN is required")
+	}
+	runKubectlExecEndToEnd(t, func(t *testing.T, approve bool, lost *atomic.Bool, hold bool) *execE2E {
+		return newExecE2EWithFixture(t, newFixtureWithStore(t, openControlMySQL(t)), approve, lost, hold)
+	})
+}
+
+func runKubectlExecEndToEnd(t *testing.T, setup func(*testing.T, bool, *atomic.Bool, bool) *execE2E) {
 	t.Run("success", func(t *testing.T) {
-		env := newExecE2E(t, true, nil, false)
+		env := setup(t, true, nil, false)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		outcome, err := env.dispatch(ctx)
@@ -319,7 +337,7 @@ func TestKubectlExecEndToEnd(t *testing.T) {
 	})
 
 	t.Run("approval rejected", func(t *testing.T) {
-		env := newExecE2E(t, false, nil, false)
+		env := setup(t, false, nil, false)
 		result := perform(env.f.h, env.f.request(`{"workerId":"worker","executorType":"cluster_tool","capabilities":[{"toolName":"kubectl","toolVersion":"1"}],"waitSeconds":0}`, "claim", "/internal/v1/executions/claims"))
 		if result.Code != http.StatusNoContent {
 			t.Fatalf("rejected approval produced claim work: %d %s", result.Code, result.Body)
@@ -332,7 +350,7 @@ func TestKubectlExecEndToEnd(t *testing.T) {
 
 	t.Run("lost dispatch receipt", func(t *testing.T) {
 		var lost atomic.Bool
-		env := newExecE2E(t, true, &lost, false)
+		env := setup(t, true, &lost, false)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		lost.Store(true)
@@ -346,7 +364,7 @@ func TestKubectlExecEndToEnd(t *testing.T) {
 	})
 
 	t.Run("revocation closes active stream", func(t *testing.T) {
-		env := newExecE2E(t, true, nil, true)
+		env := setup(t, true, nil, true)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		type dispatchResult struct {
@@ -377,13 +395,8 @@ func TestKubectlExecEndToEnd(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("revocation left the Worker waiting on the closed stream")
 		}
-		if result.err == nil && result.outcome.Confirmed {
-			// 16 §结果不明 forbids counting a broken upgrade stream as success.
-			// client-go turns the aborted SPDY streams into an empty terminal
-			// status, so the Worker cannot tell revocation from a clean exit.
-			// This is recorded as an open cross-component contract item; the
-			// assertion below only proves the transport was actually closed.
-			t.Logf("revocation outcome still reported as success: %+v", result.outcome)
+		if result.err == nil || result.outcome.Confirmed || result.outcome.ExitCode != nil {
+			t.Fatalf("revoked stream must have unknown outcome: %+v", result)
 		}
 	})
 }

@@ -6,7 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 HELM_BIN="${HELM_BIN:-helm}"
 KUBECTL_BIN="${KUBECTL_BIN:-kubectl}"
-PARAM_KEYS="PROFILE ALLOW_QUICKSTART_HTTP IMAGE TAG IMAGE_WEB BUILD PUSH NAMESPACE FORM STORE_DRIVER MYSQL_DSN MYSQL_SECRET MIGRATION_SECRET SQLITE_PATH STORAGE_CLASS REPORT_STORAGE_SIZE DATA_STORAGE_SIZE PERSIST_REPORTS EXPOSE NODE_PORT INGRESS_HOST INGRESS_CLASS INGRESS_TLS_SECRET PUBLIC_URL ENABLE_WRITE ADMIN_USERNAME ADMIN_PASSWORD BLOBS_BACKEND BLOBS_DIR BLOBS_ENDPOINT BLOBS_REGION BLOBS_USE_TLS BLOBS_PATH_STYLE BLOBS_BUCKET BLOBS_ACCESS_KEY BLOBS_SECRET_KEY BLOBS_CREATE_BUCKET BLOBS_PREFIX BLOBS_MAX_OBJECT_SIZE BLOBS_SECRET IMAGE_PULL_SECRET IMAGE_PULL_POLICY OIDC_CA_FILE OIDC_DISABLE_PKCE OIDC_ALLOW_MISSING_NONCE GOPROXY NPM_REGISTRY KUBECTL_VERSION KUBECTL_DOWNLOAD_BASE CACHE_BUILD"
+PARAM_KEYS="PROFILE ALLOW_QUICKSTART_HTTP IMAGE TAG IMAGE_WEB BUILD PUSH NAMESPACE STORE_DRIVER MYSQL_DSN MYSQL_SECRET MIGRATION_SECRET SQLITE_PATH STORAGE_CLASS REPORT_STORAGE_SIZE DATA_STORAGE_SIZE PERSIST_REPORTS EXPOSE NODE_PORT INGRESS_HOST INGRESS_CLASS INGRESS_TLS_SECRET PUBLIC_URL ENABLE_WRITE ADMIN_USERNAME ADMIN_PASSWORD BLOBS_BACKEND BLOBS_DIR BLOBS_ENDPOINT BLOBS_REGION BLOBS_USE_TLS BLOBS_PATH_STYLE BLOBS_BUCKET BLOBS_ACCESS_KEY BLOBS_SECRET_KEY BLOBS_CREATE_BUCKET BLOBS_PREFIX BLOBS_MAX_OBJECT_SIZE BLOBS_SECRET IMAGE_PULL_SECRET IMAGE_PULL_POLICY OIDC_CA_FILE OIDC_DISABLE_PKCE OIDC_ALLOW_MISSING_NONCE GOPROXY NPM_REGISTRY KUBECTL_VERSION KUBECTL_DOWNLOAD_BASE CACHE_BUILD"
 declare -A cfg=() cli=() original_env=()
 for key in $PARAM_KEYS; do if [[ -v "$key" ]]; then original_env[$key]="${!key}"; fi; done
 ENV_FILE=""; VALUES=(); PROFILE=""; RELEASE=aegisops; NAMESPACE=""
@@ -18,7 +18,7 @@ quickstart_summary() {
   [[ "$PROFILE" == quickstart ]] || return 0
   "$KUBECTL_BIN" --request-timeout=15s -n "$NAMESPACE" get services -o wide || true
   local port node encoded password
-  port="$("$KUBECTL_BIN" --request-timeout=15s -n "$NAMESPACE" get service "$RELEASE-server" --ignore-not-found -o 'jsonpath={.spec.ports[0].nodePort}' 2>/dev/null || true)"
+  port="$("$KUBECTL_BIN" --request-timeout=15s -n "$NAMESPACE" get service "$RELEASE-platform-api" --ignore-not-found -o 'jsonpath={.spec.ports[0].nodePort}' 2>/dev/null || true)"
   node="$("$KUBECTL_BIN" --request-timeout=15s get nodes -o 'jsonpath={.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null || true)"
   if [[ -n "$port" && -n "$node" ]]; then info "访问：http://$node:$port （节点 IP 必须可从浏览器访问）"; fi
   info "初始用户：admin；模型与集群在页面配置。"
@@ -92,7 +92,7 @@ diagnose_failure() {
   printf '\n[诊断] 安装/更新失败，收集现场：\n' >&2
   "$KUBECTL_BIN" -n "$NAMESPACE" get pods,svc,pvc,jobs -o wide 2>/dev/null || true
   "$KUBECTL_BIN" -n "$NAMESPACE" get events --sort-by=.lastTimestamp 2>/dev/null | tail -n 15 || true
-  "$KUBECTL_BIN" -n "$NAMESPACE" logs "deployment/$RELEASE-server" --all-containers --tail=50 2>/dev/null || true
+  "$KUBECTL_BIN" -n "$NAMESPACE" logs "deployment/$RELEASE-platform-api" --all-containers --tail=50 2>/dev/null || true
   printf '[诊断] Pod 处于 ImagePullBackOff/ErrImagePull 时：确认镜像已载入集群或已推送到节点可达仓库。\n' >&2
 }
 usage() {
@@ -101,7 +101,7 @@ AegisOps 安装 / 更新（唯一模板源 deploy/helm）
   配置只需一个文件：生产填写 install.env 后用 --env-file 交给本脚本；
   原生 Helm 用户才直接改 deploy/helm/aegisops/values.yaml。
   优先级：CLI > 环境变量 > install.env > 内置默认（脚本转成 --set，覆盖 values 预设）。
-  默认：当前源码本地构建，快速体验（minimal + SQLite + 本地文件 + NodePort HTTP）
+  默认：当前源码本地构建，快速体验（SQLite + 本地文件 + NodePort HTTP）
   --profile=quickstart|production   无配置文件默认 quickstart，否则 production
   --env-file=<file>                 install.env（推荐，生产唯一配置入口）；不执行文件中的命令
   --values=<file>                  可选 Helm values 叠加，可重复；仅需覆盖脚本未暴露的字段时使用
@@ -166,7 +166,7 @@ PROFILE="${PROFILE:-${cfg[PROFILE]:-}}"
 [[ -n "$PROFILE" ]] || { if [[ -n "$ENV_FILE" || ${#VALUES[@]} -gt 0 ]]; then PROFILE=production; else PROFILE=quickstart; fi; }
 [[ "$PROFILE" == quickstart || "$PROFILE" == production ]] || die "profile 必须为 quickstart 或 production"
 NAMESPACE="${NAMESPACE:-${cfg[NAMESPACE]:-aegisops}}"
-[[ "$RELEASE" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ && ${#RELEASE} -le 40 ]] || die "release 必须是最长40字符的小写 DNS 名"
+[[ "$RELEASE" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ && ${#RELEASE} -le 45 ]] || die "release 必须是最长45字符的小写 DNS 名"
 [[ "$NAMESPACE" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ && ${#NAMESPACE} -le 63 ]] || die "namespace 不合法"
 for key in BUILD PUSH PERSIST_REPORTS ENABLE_WRITE ALLOW_QUICKSTART_HTTP OIDC_DISABLE_PKCE OIDC_ALLOW_MISSING_NONCE BLOBS_USE_TLS BLOBS_PATH_STYLE BLOBS_CREATE_BUCKET CACHE_BUILD; do
   [[ ! -v "cfg[$key]" || "${cfg[$key]}" == true || "${cfg[$key]}" == false ]] || die "$key 必须为 true 或 false"
@@ -178,7 +178,6 @@ if [[ "${cfg[CACHE_BUILD]:-false}" == true ]]; then BUILD_CACHE=1; fi
 # 快速体验：默认从当前源码构建并分发，不依赖 GitHub Release/公开镜像。
 if [[ "$PROFILE" == quickstart ]]; then
   [[ -n "${cfg[IMAGE]:-}" ]] || cfg[IMAGE]=aegisops
-  [[ -n "${cfg[FORM]:-}" ]] || cfg[FORM]=minimal
   if [[ -z "${cfg[TAG]:-}" ]]; then
     if [[ $DRY_RUN -eq 1 ]]; then cfg[TAG]=preview; else cfg[TAG]="$(default_build_tag)"; fi
   fi
@@ -195,6 +194,7 @@ ARGS=(-f "$SCRIPT_DIR/helm/aegisops/values-$PROFILE.yaml")
 for file in "${VALUES[@]}"; do ARGS+=(-f "$file"); done
 set_value() { local v="${2//,/\\,}"; ARGS+=(--set-string "$1=$v"); }
 set_bool() { ARGS+=(--set "$1=$2"); }
+set_value profile "$PROFILE"
 if [[ "$PROFILE" == quickstart ]]; then
   if [[ $DRY_RUN -eq 1 ]]; then
     # Offline preview cannot infer storage and therefore represents ephemeral mode.
@@ -207,7 +207,7 @@ if [[ "$PROFILE" == quickstart ]]; then
       'false|sqlite|dir')
         # 固定为临时存储，重跑不自动切卷；重建 Pod 会丢数据，必须明确告知。
         set_bool persistence.enabled false
-        actual="$("$KUBECTL_BIN" --request-timeout=15s -n "$NAMESPACE" get deployment "$RELEASE-server" --ignore-not-found -o 'jsonpath={.status.readyReplicas}{"|"}{.spec.template.spec.containers[0].image}')" || die "无法检查体验实例"
+        actual="$("$KUBECTL_BIN" --request-timeout=15s -n "$NAMESPACE" get deployment "$RELEASE-platform-api" --ignore-not-found -o 'jsonpath={.status.readyReplicas}{"|"}{.spec.template.spec.containers[0].image}')" || die "无法检查体验实例"
         wanted="${cfg[IMAGE]}:${cfg[TAG]}"
         if [[ "$actual" == "1|$wanted" ]]; then
           info "临时存储体验实例已在运行；镜像未变化时本次 Helm 更新为幂等操作。"
@@ -216,7 +216,7 @@ if [[ "$PROFILE" == quickstart ]]; then
         fi
         info "提示：临时数据在任何 Pod 重建时都会丢失；需要保留请备份并迁移到持久卷。";;
       '||'|'')
-        existing="$("$KUBECTL_BIN" --request-timeout=15s -n "$NAMESPACE" get deployment "$RELEASE-server" --ignore-not-found -o name)" || die "无法检查已有实例"
+        existing="$("$KUBECTL_BIN" --request-timeout=15s -n "$NAMESPACE" get deployment "$RELEASE-platform-api" --ignore-not-found -o name)" || die "无法检查已有实例"
         [[ -z "$existing" ]] || die "已有无安装记录的实例，快速体验拒绝覆盖"
         classes="$("$KUBECTL_BIN" --request-timeout=15s get storageclass -o 'jsonpath={range .items[*]}{.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}{" "}{.metadata.annotations.storageclass\.beta\.kubernetes\.io/is-default-class}{"\n"}{end}')" || die "无法检查存储类"
         if [[ "$classes" == *true* ]]; then set_bool persistence.enabled true; else set_bool persistence.enabled false; info "没有默认存储类：使用临时存储，Pod 重建或升级会丢失体验数据"; fi;;
@@ -240,10 +240,9 @@ fi
 for pair in PERSIST_REPORTS:persistence.enabled ENABLE_WRITE:writeAccess ALLOW_QUICKSTART_HTTP:server.allowQuickstartHTTP OIDC_DISABLE_PKCE:auth.oidcDisablePKCE OIDC_ALLOW_MISSING_NONCE:auth.oidcAllowMissingNonce; do
   key="${pair%%:*}"; if [[ -v "cfg[$key]" ]]; then set_bool "${pair#*:}" "${cfg[$key]}"; fi
 done
-case "${cfg[FORM]:-}" in allinone|minimal) set_value mode minimal;; separated|standard) set_value mode standard;; '') :;; *) die "FORM 不合法";; esac
 # 前端镜像仓库：显式 IMAGE_WEB 优先，否则默认 <IMAGE>-web；与是否构建无关。
 # 少了这段，--no-build 会跳过构建分支而回落 Chart 默认的 ghcr.io/...，直接 ErrImagePull。
-if [[ "${cfg[FORM]:-standard}" != allinone && "${cfg[FORM]:-standard}" != minimal ]]; then
+if [[ "$PROFILE" == production ]]; then
   if [[ -z "${cfg[IMAGE_WEB]:-}" && -n "${cfg[IMAGE]:-}" ]]; then
     set_value web.repository "${cfg[IMAGE]}-web"
   fi
@@ -311,7 +310,10 @@ if [[ $YES -eq 0 ]]; then
 fi
 # Never silently adopt a script-managed instance or reset an existing database.
 if ! "$HELM_BIN" status "$RELEASE" -n "$NAMESPACE" >/dev/null 2>&1; then
-  existing="$("$KUBECTL_BIN" --request-timeout=15s -n "$NAMESPACE" get deployment "$RELEASE-server" --ignore-not-found -o name)" || die "无法检查既有部署"
+  existing="$("$KUBECTL_BIN" --request-timeout=15s -n "$NAMESPACE" get deployment "$RELEASE-platform-api" --ignore-not-found -o name)" || die "无法检查既有部署"
+  if [[ -z "$existing" ]]; then
+    existing="$("$KUBECTL_BIN" --request-timeout=15s -n "$NAMESPACE" get deployment "$RELEASE-server" --ignore-not-found -o name)" || die "无法检查旧版部署"
+  fi
   [[ -z "$existing" ]] || die "发现未归属本 Helm Release 的实例；请先按文档完成备份与显式接管迁移"
 fi
 BUILD_TOOL="${CONTAINER_TOOL:-docker}"
@@ -365,7 +367,7 @@ if [[ "${cfg[BUILD]:-false}" == true ]]; then
     --build-arg "KUBECTL_DOWNLOAD_BASE=${cfg[KUBECTL_DOWNLOAD_BASE]:-https://files.m.daocloud.io/dl.k8s.io/release}" \
     -t "${cfg[IMAGE]}:${cfg[TAG]}" "$REPO_ROOT" || die "镜像构建失败：${cfg[IMAGE]}:${cfg[TAG]}"
   built_images+=("${cfg[IMAGE]}:${cfg[TAG]}")
-  if [[ "${cfg[FORM]:-standard}" != allinone && "${cfg[FORM]:-standard}" != minimal ]]; then
+  if [[ "$PROFILE" == production ]]; then
     web="${cfg[IMAGE_WEB]:-${cfg[IMAGE]}-web}"
     "$BUILD_TOOL" build -f "$SCRIPT_DIR/separated/web.Dockerfile" "${cache_args[@]+"${cache_args[@]}"}" --build-arg "VERSION=${cfg[TAG]}" --build-arg "COMMIT=$commit" -t "$web:${cfg[TAG]}" "$REPO_ROOT" || die "Web 镜像构建失败：$web:${cfg[TAG]}"
     built_images+=("$web:${cfg[TAG]}")

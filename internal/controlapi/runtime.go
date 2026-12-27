@@ -58,6 +58,10 @@ func (h *Handler) runtimeRequest(w http.ResponseWriter, r *http.Request, identit
 		return
 	}
 	runID, action := parts[0], parts[1]
+	if r.Method == http.MethodPost && action == "executions" {
+		h.proposeRunExecution(w, r, identity, runID)
+		return
+	}
 	if r.Method == http.MethodPost && action == "stream" {
 		h.runtimeStream(w, r, identity, runID)
 		return
@@ -246,7 +250,7 @@ func (h *Handler) claimRun(w http.ResponseWriter, r *http.Request, identity Iden
 		fail(w, r, 403, "PERMISSION_DENIED", "运行持有者与服务身份不匹配")
 		return
 	}
-	if len(input.Capabilities) != 1 || input.Capabilities[0] != "agent.v1" {
+	if len(input.Capabilities) != 1 || (input.Capabilities[0] != "agent.v1" && input.Capabilities[0] != "agent.general.v1" && input.Capabilities[0] != "agent.chat.v1") {
 		fail(w, r, 400, "INVALID_ARGUMENT", "运行能力版本不支持")
 		return
 	}
@@ -269,7 +273,7 @@ func (h *Handler) claimRun(w http.ResponseWriter, r *http.Request, identity Iden
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		receipt, err := h.runtime.Store.ClaimRunRequest(ctx, key, holderID(identity), time.Duration(input.LeaseSeconds)*time.Second, !time.Now().Before(deadline))
+		receipt, err := h.runtime.Store.ClaimRunRequest(ctx, key, holderID(identity), time.Duration(input.LeaseSeconds)*time.Second, !time.Now().Before(deadline), input.Capabilities[0])
 		cancel()
 		if r.Context().Err() != nil {
 			return

@@ -163,7 +163,7 @@ func TestDeployPathsMatchVolumeMounts(t *testing.T) {
 	}
 
 	var mounts []string
-	for _, c := range readWorkload(t, "deploy", "allinone", "deployment.yaml").podSpec().Containers {
+	for _, c := range readWorkload(t, "tests", "arch", "testdata", "v4-manifests", "allinone", "deployment.yaml").podSpec().Containers {
 		for _, m := range c.VolumeMounts {
 			mounts = append(mounts, m.MountPath)
 		}
@@ -202,8 +202,8 @@ func TestDeployConfigVolumePointsAtExpectedConfigMap(t *testing.T) {
 		manifest []string
 		want     string
 	}{
-		{[]string{"deploy", "allinone", "deployment.yaml"}, "aegisops-config"},
-		{[]string{"deploy", "separated", "deployment.yaml"}, "aegisops-config"},
+		{[]string{"tests", "arch", "testdata", "v4-manifests", "allinone", "deployment.yaml"}, "aegisops-config"},
+		{[]string{"tests", "arch", "testdata", "v4-manifests", "separated", "deployment.yaml"}, "aegisops-config"},
 		{[]string{"deploy", "base", "db-migrate-job.yaml"}, "aegisops-config"},
 		{[]string{"deploy", "scan", "cronjob.yaml"}, "aegisops-scan-config"},
 	} {
@@ -228,8 +228,8 @@ const staticEnabledEnvKey = "AEGISOPS_PLATFORM_SERVER_STATIC_ENABLED"
 // 形态 B 漏掉开关就会静默地把内嵌 SPA 又跑起来，或者两边的镜像、探针、安全上下文悄悄分叉。
 // 这里按结构逐字段比对——把形态 B 的该 env 项摘掉之后，两份清单必须完全等价。
 func TestDeployFormsDifferOnlyByStaticSwitch(t *testing.T) {
-	allInOne := readManifestDoc(t, "deploy", "allinone", "deployment.yaml")
-	separated := readManifestDoc(t, "deploy", "separated", "deployment.yaml")
+	allInOne := readManifestDoc(t, "tests", "arch", "testdata", "v4-manifests", "allinone", "deployment.yaml")
+	separated := readManifestDoc(t, "tests", "arch", "testdata", "v4-manifests", "separated", "deployment.yaml")
 
 	if _, ok := envVarValue(t, allInOne, staticEnabledEnvKey); ok {
 		t.Errorf("形态 A 不应设置 %s：默认就该内嵌托管 SPA", staticEnabledEnvKey)
@@ -262,8 +262,8 @@ func TestDeployObjectStorageBackendWiring(t *testing.T) {
 	}
 
 	for _, rel := range [][]string{
-		{"deploy", "allinone", "deployment.yaml"},
-		{"deploy", "separated", "deployment.yaml"},
+		{"tests", "arch", "testdata", "v4-manifests", "allinone", "deployment.yaml"},
+		{"tests", "arch", "testdata", "v4-manifests", "separated", "deployment.yaml"},
 	} {
 		body := readRepoFile(t, rel...)
 		for _, needle := range []string{"driver=sqlite", "driver=dir", "driver=s3 仅报告可选", "tmp_dir"} {

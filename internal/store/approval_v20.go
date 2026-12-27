@@ -37,6 +37,12 @@ type TaskApprovalStore interface {
 var _ TaskApprovalStore = (*dbStore)(nil)
 
 func (s *dbStore) CreateApproval(ctx context.Context, spec ApprovalSpec) error {
+	return s.withApprovalTx(ctx, func(tx *sql.Tx) error {
+		return s.createApprovalTx(ctx, tx, spec)
+	})
+}
+
+func (s *dbStore) createApprovalTx(ctx context.Context, tx *sql.Tx, spec ApprovalSpec) error {
 	if spec.Checks == "" {
 		spec.Checks = "[]"
 	}
@@ -54,95 +60,96 @@ func (s *dbStore) CreateApproval(ctx context.Context, spec ApprovalSpec) error {
 		return err
 	}
 
-	return s.withApprovalTx(ctx, func(tx *sql.Tx) error {
-		if spec.TaskID != "" {
-			if _, err := s.lockEventTask(ctx, tx, spec.TaskID); err != nil {
-				return err
-			}
-		} else {
-			owner, err := s.lockPersonalSource(ctx, tx, spec.SessionID)
-			if err != nil {
-				return err
-			}
-			if owner != spec.ActorID {
-				return ErrApprovalConflict
-			}
-			var runSession string
-			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(session_id,'') FROM task_runs WHERE run_id=? AND task_id IS NULL", spec.RunID).Scan(&runSession); err != nil {
-				return err
-			}
-			if runSession != spec.SessionID {
-				return ErrApprovalConflict
-			}
-		}
-
-		runQuery := "SELECT COALESCE(task_id,''),COALESCE(session_id,''),COALESCE(goal_id,''),goal_version FROM task_runs WHERE run_id=?"
-		if s.dialect.name() == "mysql" {
-			runQuery += " FOR UPDATE"
-		}
-		var runTask, runSession, runGoal string
-		var runGoalVersion int64
-		if err := tx.QueryRowContext(ctx, runQuery, spec.RunID).Scan(&runTask, &runSession, &runGoal, &runGoalVersion); err != nil {
+	if spec.TaskID != "" {
+		if _, err := s.lockEventTask(ctx, tx, spec.TaskID); err != nil {
 			return err
 		}
-		if runTask != spec.TaskID || spec.TaskID == "" && runSession != spec.SessionID {
+	} else {
+		owner, err := s.lockPersonalSource(ctx, tx, spec.SessionID)
+		if err != nil {
+			return err
+		}
+		if owner != spec.ActorID {
 			return ErrApprovalConflict
 		}
-		if spec.GoalID != runGoal || spec.GoalVersion != runGoalVersion {
-			return ErrGoalVersionConflict
+		var runSession string
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(session_id,'') FROM task_runs WHERE run_id=? AND task_id IS NULL", spec.RunID).Scan(&runSession); err != nil {
+			return err
 		}
-		executionQuery := "SELECT status,spec_digest,COALESCE(task_id,''),COALESCE(session_id,''),COALESCE(run_id,''),actor_id FROM executions WHERE execution_id=?"
-		if s.dialect.name() == "mysql" {
-			executionQuery += " FOR UPDATE"
+		if runSession != spec.SessionID {
+			return ErrApprovalConflict
 		}
-		now := executionNow()
-		type replacedApproval struct {
-			id       string
-			revision int64
+	}
+
+	runQuery := "SELECT COALESCE(task_id,''),COALESCE(session_id,''),COALESCE(goal_id,''),goal_version FROM task_runs WHERE run_id=?"
+	if s.dialect.name() == "mysql" {
+		runQuery += " FOR UPDATE"
+	}
+	var runTask, runSession, runGoal string
+	var runGoalVersion int64
+	if err := tx.QueryRowContext(ctx, runQuery, spec.RunID).Scan(&runTask, &runSession, &runGoal, &runGoalVersion); err != nil {
+		return err
+	}
+	if runTask != spec.TaskID || spec.TaskID == "" && runSession != spec.SessionID {
+		return ErrApprovalConflict
+	}
+	if spec.GoalID != runGoal || spec.GoalVersion != runGoalVersion {
+		return ErrGoalVersionConflict
+	}
+	executionQuery := "SELECT status,spec_digest,COALESCE(task_id,''),COALESCE(session_id,''),COALESCE(run_id,''),actor_id FROM executions WHERE execution_id=?"
+	if s.dialect.name() == "mysql" {
+		executionQuery += " FOR UPDATE"
+	}
+	now := executionNow()
+	type replacedApproval struct {
+		id       string
+		revision int64
+	}
+	replaced, err := listV21(ctx, tx, func(row scanner) (replacedApproval, error) {
+		var approval replacedApproval
+		err := row.Scan(&approval.id, &approval.revision)
+		return approval, err
+	}, "SELECT approval_id,revision FROM task_approvals WHERE COALESCE(task_id,'')=? AND COALESCE(session_id,'')=? AND run_id=? AND status='pending' ORDER BY approval_id", spec.TaskID, spec.SessionID, spec.RunID)
+	if err != nil {
+		return err
+	}
+	var existingID string
+	err = tx.QueryRowContext(ctx, "SELECT approval_id FROM task_approvals WHERE approval_id=?", spec.ApprovalID).Scan(&existingID)
+	if err == nil {
+		return ErrExists
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	for _, id := range spec.ExecutionIDs {
+		var status, digest, taskID, sessionID, runID, actor string
+		err := tx.QueryRowContext(ctx, executionQuery, id).Scan(&status, &digest, &taskID, &sessionID, &runID, &actor)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (status != "pending_approval" || digest != spec.SpecDigest || taskID != spec.TaskID || runID != spec.RunID || actor != spec.ActorID || spec.TaskID == "" && sessionID != spec.SessionID)) {
+			return ErrApprovalConflict
 		}
-		replaced, err := listV21(ctx, tx, func(row scanner) (replacedApproval, error) {
-			var approval replacedApproval
-			err := row.Scan(&approval.id, &approval.revision)
-			return approval, err
-		}, "SELECT approval_id,revision FROM task_approvals WHERE COALESCE(task_id,'')=? AND COALESCE(session_id,'')=? AND run_id=? AND status='pending' ORDER BY approval_id", spec.TaskID, spec.SessionID, spec.RunID)
 		if err != nil {
 			return err
 		}
-		var existingID string
-		err = tx.QueryRowContext(ctx, "SELECT approval_id FROM task_approvals WHERE approval_id=?", spec.ApprovalID).Scan(&existingID)
-		if err == nil {
-			return ErrExists
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO task_approvals (approval_id,task_id,run_id,proposer,actor_id,execution_ids,spec_digest,risk_summary,checks,session_id,origin_type,goal_id,goal_version,status,expires_at,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,1,?,?)",
+		spec.ApprovalID, optionalExecutionText(spec.TaskID), spec.RunID, spec.Proposer, spec.ActorID, string(ids), spec.SpecDigest, spec.RiskSummary, spec.Checks, optionalExecutionText(spec.SessionID), spec.OriginType, optionalExecutionText(spec.GoalID), spec.GoalVersion, now.Add(24*time.Hour), now, now)
+	if err != nil {
+		return mapErr(err, "create approval")
+	}
+	for _, approval := range replaced {
+		if err := executionAffected(ErrApprovalConflict, tx.ExecContext, ctx,
+			"UPDATE task_approvals SET status='superseded',revision=revision+1,updated_at=? WHERE approval_id=? AND status='pending' AND revision=?",
+			now, approval.id, approval.revision); err != nil {
 			return err
 		}
-		for _, id := range spec.ExecutionIDs {
-			var status, digest, taskID, sessionID, runID, actor string
-			err := tx.QueryRowContext(ctx, executionQuery, id).Scan(&status, &digest, &taskID, &sessionID, &runID, &actor)
-			if errors.Is(err, sql.ErrNoRows) || (err == nil && (status != "pending_approval" || digest != spec.SpecDigest || taskID != spec.TaskID || runID != spec.RunID || actor != spec.ActorID || spec.TaskID == "" && sessionID != spec.SessionID)) {
-				return ErrApprovalConflict
-			}
-			if err != nil {
-				return err
-			}
+		if err := appendApprovalEvent(ctx, tx, spec.TaskID, approval.id, "superseded", approval.revision+1, now); err != nil {
+			return err
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO task_approvals (approval_id,task_id,run_id,proposer,actor_id,execution_ids,spec_digest,risk_summary,checks,session_id,origin_type,goal_id,goal_version,status,expires_at,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,1,?,?)",
-			spec.ApprovalID, optionalExecutionText(spec.TaskID), spec.RunID, spec.Proposer, spec.ActorID, string(ids), spec.SpecDigest, spec.RiskSummary, spec.Checks, optionalExecutionText(spec.SessionID), spec.OriginType, optionalExecutionText(spec.GoalID), spec.GoalVersion, now.Add(24*time.Hour), now, now)
-		if err != nil {
-			return mapErr(err, "create approval")
+		if err := wakeApprovalRun(ctx, tx, spec.TaskID, spec.RunID, approval.id, now); err != nil {
+			return err
 		}
-		for _, approval := range replaced {
-			if err := executionAffected(ErrApprovalConflict, tx.ExecContext, ctx,
-				"UPDATE task_approvals SET status='superseded',revision=revision+1,updated_at=? WHERE approval_id=? AND status='pending' AND revision=?",
-				now, approval.id, approval.revision); err != nil {
-				return err
-			}
-			if err := appendApprovalEvent(ctx, tx, spec.TaskID, approval.id, "superseded", approval.revision+1, now); err != nil {
-				return err
-			}
-		}
-		return appendApprovalEvent(ctx, tx, spec.TaskID, spec.ApprovalID, "pending", 1, now)
-	})
+	}
+	return appendApprovalEvent(ctx, tx, spec.TaskID, spec.ApprovalID, "pending", 1, now)
 }
 
 func (s *dbStore) GetApproval(ctx context.Context, approvalID string) (*TaskApproval, error) {
@@ -279,7 +286,12 @@ func advanceApprovalExecutions(ctx context.Context, tx *sql.Tx, taskID, approval
 	if err := tx.QueryRowContext(ctx, "SELECT run_id FROM task_approvals WHERE approval_id=?", approvalID).Scan(&runID); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, "UPDATE task_runs SET status='pending',claimed_by=NULL,lease_until=NULL,revision=revision+1,updated_at=? WHERE run_id=? AND status='waiting'", now, runID)
+	return wakeApprovalRun(ctx, tx, taskID, runID, approvalID, now)
+}
+
+func wakeApprovalRun(ctx context.Context, tx *sql.Tx, taskID, runID, approvalID string, now time.Time) error {
+	result, err := tx.ExecContext(ctx, "UPDATE task_runs SET status='pending',status_reason=NULL,claimed_by=NULL,lease_until=NULL,revision=revision+1,updated_at=? WHERE run_id=? AND status='waiting' AND (status_reason IS NULL OR status_reason=?)",
+		now, runID, "approval:"+approvalID)
 	if err != nil {
 		return err
 	}

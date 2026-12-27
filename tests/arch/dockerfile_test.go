@@ -211,8 +211,8 @@ func walkYAML(node any, fn func(map[string]any)) {
 func TestBackendManifestsMatchImageUser(t *testing.T) {
 	uid := imageUserUID(t)
 	manifests := [][]string{
-		{"deploy", "allinone", "deployment.yaml"},
-		{"deploy", "separated", "deployment.yaml"},
+		{"tests", "arch", "testdata", "v4-manifests", "allinone", "deployment.yaml"},
+		{"tests", "arch", "testdata", "v4-manifests", "separated", "deployment.yaml"},
 		{"deploy", "base", "db-migrate-job.yaml"},
 		{"deploy", "scan", "cronjob.yaml"},
 	}
@@ -248,7 +248,7 @@ func TestBackendManifestsMatchImageUser(t *testing.T) {
 // 必须被一个可写卷（emptyDir 或 PVC）盖住，否则 kubectl 会在运行期报缓存写入失败。
 func TestDeploymentsMountImageHome(t *testing.T) {
 	home := imageHome(t)
-	for _, rel := range [][]string{{"deploy", "allinone", "deployment.yaml"}, {"deploy", "separated", "deployment.yaml"}} {
+	for _, rel := range [][]string{{"tests", "arch", "testdata", "v4-manifests", "allinone", "deployment.yaml"}, {"tests", "arch", "testdata", "v4-manifests", "separated", "deployment.yaml"}} {
 		doc := readManifestDoc(t, rel...)
 		podSpec, _ := nestedMap(doc, "spec", "template", "spec")
 		if podSpec == nil {

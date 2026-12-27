@@ -114,6 +114,8 @@ func writeSendIdempotencyError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, err)
 	case errors.Is(err, store.ErrExists):
 		writeError(w, http.StatusConflict, err)
+	case errors.Is(err, store.ErrActiveRunConflict):
+		writeError(w, http.StatusConflict, err)
 	case errors.Is(err, errIdempotencyUnavailable):
 		writeError(w, http.StatusServiceUnavailable, err)
 	default:

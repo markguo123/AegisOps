@@ -12,7 +12,7 @@
 #   docker build -f deploy/separated/web.Dockerfile --build-context webdist=<dir-containing-dist> -t aegisops-web:dev .
 #
 # 运行镜像选 nginx-unprivileged：非 root 运行、监听 8080，直接满足 Pod Security
-# restricted（见 deploy/separated/web-deployment.yaml 的端口说明）。
+# restricted。
 
 FROM node:22-alpine AS webdist
 WORKDIR /web

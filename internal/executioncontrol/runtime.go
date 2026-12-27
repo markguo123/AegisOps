@@ -2,6 +2,7 @@ package executioncontrol
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/k8s-ai/k8s-ai/internal/authz"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 	"time"
@@ -48,7 +49,17 @@ func (s *RuntimeService) Authorize(ctx context.Context, fence store.RunFence) (*
 		}
 		owner = session.UserID
 		if session.Cluster != "" {
-			targets = []store.TaskTarget{{TargetType: "cluster", TargetID: session.Cluster, Namespace: session.Namespace}}
+			if run.TurnID != "" {
+				var coverage authz.Coverage
+				active, err := s.Authorizer.EffectiveAccess(ctx, owner, session.Cluster)
+				if err != nil || json.Unmarshal(session.Coverage, &coverage) != nil || !coverage.CoveredBy(active) {
+					return nil, ErrAccessDenied
+				}
+			}
+			// Frozen coverage can authorize namespaced chat without cluster scope.
+			if run.TurnID == "" || session.Namespace != "" {
+				targets = []store.TaskTarget{{TargetType: "cluster", TargetID: session.Cluster, Namespace: session.Namespace}}
+			}
 		}
 	}
 	actor, err := s.Store.Users().Get(ctx, owner)

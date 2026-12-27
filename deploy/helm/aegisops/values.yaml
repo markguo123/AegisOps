@@ -5,8 +5,8 @@
 #   2) 直接使用原生 `helm install/upgrade` 时，才在私有 values 文件中覆盖以下字段。
 # 安装前请先把 image.tag（或 image.digest）固定到已发布的不可变版本。
 
-# 部署形态：standard（Web 与 Backend 分离）/ minimal（内嵌 SPA 单镜像）
-mode: standard
+# production 部署五个组件，quickstart 将组件合装在同一个 Pod。
+profile: production
 
 image:
   # Backend 镜像仓库

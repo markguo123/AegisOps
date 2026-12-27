@@ -2,7 +2,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ $name }}-server
+  name: {{ $name }}-platform-api
   labels:
     {{- include "aegisops.labels" . | nindent 4 }}
 spec:
@@ -10,10 +10,10 @@ spec:
   strategy:
     type: Recreate
   selector:
-    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, component: server}
+    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: platform-api}
   template:
     metadata:
-      labels: {app.kubernetes.io/instance: {{ .Release.Name }}, component: server}
+      labels: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: platform-api}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
     spec:
@@ -47,10 +47,10 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
       containers:
-        - name: aegisops
+        - name: platform-api
           image: {{ include "aegisops.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          args: [server, --skip-migrations, --config, /etc/aegisops/config.yaml, --addr, ":8080"]
+          args: [server, --chat-runtime, --skip-migrations, --config, /etc/aegisops/config.yaml, --addr, ":8080"]
           ports: [{name: http, containerPort: 8080}]
           env:
             - name: AEGISOPS_ENC_KEY
@@ -86,7 +86,15 @@ spec:
             {{- if .Values.auth.oidcCASecret }}
             - {name: oidc-ca, mountPath: /etc/aegisops/oidc, readOnly: true}
             {{- end }}
+        {{- if eq .Values.profile "quickstart" }}
+        {{- range $role := list "agent-runtime" "tool-executor" "access-gateway" }}
+        {{- include "aegisops.worker" (dict "root" $ "role" $role) | nindent 8 }}
+        {{- end }}
+        {{- end }}
       volumes:
+        {{- if eq .Values.profile "quickstart" }}
+        {{- include "aegisops.workerVolumes" (dict "root" . "role" "all") | nindent 8 }}
+        {{- end }}
         - name: config
           configMap: {name: {{ $name }}-config}
         - name: data
@@ -115,15 +123,15 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ $name }}-server
+  name: {{ $name }}-platform-api
   labels:
     {{- include "aegisops.labels" . | nindent 4 }}
 spec:
-  type: {{ if eq .Values.mode "minimal" }}{{ .Values.service.type }}{{ else }}ClusterIP{{ end }}
-  selector: {app.kubernetes.io/instance: {{ .Release.Name }}, component: server}
+  type: {{ if eq .Values.profile "quickstart" }}{{ .Values.service.type }}{{ else }}ClusterIP{{ end }}
+  selector: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: platform-api}
   ports:
     - port: 8080
       targetPort: http
-      {{- if and (eq .Values.mode "minimal") (eq .Values.service.type "NodePort") .Values.service.nodePort }}
+      {{- if and (eq .Values.profile "quickstart") (eq .Values.service.type "NodePort") .Values.service.nodePort }}
       nodePort: {{ .Values.service.nodePort }}
       {{- end }}

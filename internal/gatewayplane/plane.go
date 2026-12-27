@@ -32,9 +32,9 @@ import (
 )
 
 const (
-	caBundleFile       = "ca.crt"
+	caBundleFile        = "ca.crt"
 	maintenanceInterval = time.Minute
-	readyPath          = "/readyz"
+	readyPath           = "/readyz"
 )
 
 // Options carries the composition-root dependencies. Exec and Trust are
@@ -46,6 +46,7 @@ type Options struct {
 	Trust    func(context.Context) ([]byte, error)
 	Store    store.Store
 	Exec     k8sgateway.ExecAccessAuthorizer
+	Resource http.Handler
 	Logger   *slog.Logger
 }
 
@@ -133,7 +134,13 @@ func New(ctx context.Context, opts Options) (*Plane, error) {
 	mux := http.NewServeMux()
 	mux.Handle(readyPath, ready{instance: instance})
 	mux.Handle("/internal/v1/access-leases/", revocations)
-	mux.Handle("/gateway/v1/clusters/", exec)
+	mux.HandleFunc("/gateway/v1/clusters/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/exec") || r.Header.Get("Upgrade") != "" || opts.Resource == nil {
+			exec.ServeHTTP(w, r)
+			return
+		}
+		opts.Resource.ServeHTTP(w, r)
+	})
 	return &Plane{instance: instance, addr: strings.TrimSpace(opts.Config.Addr), dir: dir, enrol: opts.Enroller, trust: opts.Trust, store: registry,
 		tls: material, streams: streams, handler: mux, logger: logger}, nil
 }

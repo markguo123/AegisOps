@@ -156,6 +156,8 @@ type Server struct {
 	chat          chatService
 	model         string
 	platform      *service.PlatformAccess
+	runtimeCancel func(context.Context, string, string) error
+	runtimeDecide func(context.Context, string, string, string, string, uint64) error
 	scope         ScopeResolver
 	// audit 写跨用户会话操作留痕（U-06）；nil 时跳过，不影响业务请求。
 	audit AuditSink
@@ -229,6 +231,16 @@ func (s *Server) WithOwnerNames(resolve func(context.Context) (map[string]string
 }
 
 func (s *Server) WithPlatformAccess(p *service.PlatformAccess) *Server { s.platform = p; return s }
+
+func (s *Server) WithChatRuntime(cancel func(context.Context, string, string) error) *Server {
+	s.runtimeCancel = cancel
+	return s
+}
+
+func (s *Server) WithRuntimeApprovals(decide func(context.Context, string, string, string, string, uint64) error) *Server {
+	s.runtimeDecide = decide
+	return s
+}
 
 // Handler 返回路由。
 func (s *Server) Handler() http.Handler {
@@ -1177,9 +1189,20 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		Query: body.Query, ModelID: body.ModelID, Skills: body.Skills,
 		IdempotencyKey: idemKey,
 	}
+	if s.runtimeCancel != nil && len(body.Skills) == 0 {
+		req.QueueRuntime = true
+		if idemKey == "" {
+			idemKey = "runtime-" + rand.Text()
+			req.IdempotencyKey = idemKey
+		}
+	}
 	_, hasLookup := s.chat.(turnIdempotencyLookup)
 	_, hasReserve := s.chat.(turnReserver)
 	persistent := idemKey != "" && hasLookup && hasReserve
+	if req.QueueRuntime && !persistent {
+		writeError(w, http.StatusServiceUnavailable, errIdempotencyUnavailable)
+		return
+	}
 	if idemKey != "" && hasLookup && !hasReserve {
 		writeError(w, http.StatusServiceUnavailable, errIdempotencyUnavailable)
 		return
@@ -1396,6 +1419,17 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		reservation = res
 	}
+	if req.QueueRuntime {
+		s.mu.Unlock()
+		if err := s.checkSendVisibility(r, id, caller.User.ID); err != nil {
+			writeSessionAccessError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"sessionId": id, "turnId": turnID, "status": reservation.Status, "protocolVersion": sse.ProtocolVersion,
+		})
+		return
+	}
 	respond = make(chan string, 1)
 	chatCtx, cancelChat := context.WithCancel(context.Background())
 	if bound != nil {
@@ -1523,7 +1557,8 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	cancel, ok := s.runs[id]
 	s.mu.Unlock()
-	if !ok {
+	remote := !ok && s.runtimeCancel != nil
+	if !ok && !remote {
 		writeError(w, http.StatusConflict, fmt.Errorf("no active run for session %s", id))
 		return
 	}
@@ -1531,7 +1566,18 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, fmt.Errorf("audit unavailable"))
 		return
 	}
-	cancel()
+	if remote {
+		if err := s.runtimeCancel(r.Context(), id, sess.UserID); err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrRunClaimConflict) {
+				writeError(w, http.StatusConflict, fmt.Errorf("no active run for session %s", id))
+				return
+			}
+			writeError(w, http.StatusServiceUnavailable, err)
+			return
+		}
+	} else {
+		cancel()
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"sessionId": id})
 }
 
@@ -1583,6 +1629,24 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.mu.Unlock()
+	if !ok && s.runtimeDecide != nil && strings.HasPrefix(body.ApprovalID, "approval-") {
+		event := store.AuditEvent{Action: "approval.answer.attempt", EventType: store.AuditEventApproval, SessionID: id,
+			ClusterID: sess.Cluster, UserID: caller.User.ID, ApprovalID: body.ApprovalID, Status: "pending"}
+		if s.audit == nil || s.audit(r.Context(), event) != nil {
+			writeError(w, 503, fmt.Errorf("audit unavailable"))
+			return
+		}
+		if err := s.runtimeDecide(r.Context(), id, caller.User.ID, body.ApprovalID, body.Choice, body.ExpectedRevision); err != nil {
+			status := http.StatusServiceUnavailable
+			if errors.Is(err, store.ErrApprovalConflict) {
+				status = http.StatusConflict
+			}
+			writeError(w, status, fmt.Errorf("approval decision was not accepted"))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"sessionId": id})
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusConflict, fmt.Errorf("no pending approval for session %s", id))
 		return

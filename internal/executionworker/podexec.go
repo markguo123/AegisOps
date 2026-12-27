@@ -7,8 +7,11 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"time"
 
+	"k8s.io/apimachinery/pkg/util/httpstream"
+	streamapi "k8s.io/apimachinery/pkg/util/remotecommand"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/client-go/transport/spdy"
@@ -104,7 +107,8 @@ func (dispatcher ClusterDispatcher) dispatchKubectlExec(ctx context.Context, req
 	if err != nil {
 		return Outcome{}, err
 	}
-	stream, err := remotecommand.NewSPDYExecutorRejectRedirects(transport, upgrader, http.MethodPost, endpoint)
+	status := &execStatusUpgrader{Upgrader: upgrader}
+	stream, err := remotecommand.NewSPDYExecutorRejectRedirects(transport, status, http.MethodPost, endpoint)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -121,8 +125,56 @@ func (dispatcher ClusterDispatcher) dispatchKubectlExec(ctx context.Context, req
 			return Outcome{}, errors.New("kubectl exec outcome unknown")
 		}
 		code = exit.ExitStatus()
+	} else if !status.received.Load() || streamCtx.Err() != nil {
+		return Outcome{}, errors.New("kubectl exec outcome unknown")
 	}
 	return Outcome{Confirmed: true, ExitCode: &code, Goal: NotVerified, Stdout: stdout.buffer.String(), Stderr: stderr.buffer.String(), OutputTruncated: stdout.truncated || stderr.truncated}, nil
+}
+
+// client-go treats EOF on an empty status stream as success. Require an
+// explicit status message on protocols that carry a structured exit status.
+type execStatusUpgrader struct {
+	spdy.Upgrader
+	received atomic.Bool
+}
+
+func (u *execStatusUpgrader) NewConnection(resp *http.Response) (httpstream.Connection, error) {
+	switch resp.Header.Get(httpstream.HeaderProtocolVersion) {
+	case streamapi.StreamProtocolV4Name, streamapi.StreamProtocolV5Name:
+	default:
+		return nil, errors.New("exec gateway did not negotiate an exit status protocol")
+	}
+	conn, err := u.Upgrader.NewConnection(resp)
+	if err != nil {
+		return nil, err
+	}
+	return execStatusConnection{Connection: conn, received: &u.received}, nil
+}
+
+type execStatusConnection struct {
+	httpstream.Connection
+	received *atomic.Bool
+}
+
+func (c execStatusConnection) CreateStream(headers http.Header) (httpstream.Stream, error) {
+	stream, err := c.Connection.CreateStream(headers)
+	if err != nil || headers.Get("streamType") != "error" {
+		return stream, err
+	}
+	return execStatusStream{Stream: stream, received: c.received}, nil
+}
+
+type execStatusStream struct {
+	httpstream.Stream
+	received *atomic.Bool
+}
+
+func (s execStatusStream) Read(p []byte) (int, error) {
+	n, err := s.Stream.Read(p)
+	if n > 0 {
+		s.received.Store(true)
+	}
+	return n, err
 }
 
 type execDispatchTransport struct {

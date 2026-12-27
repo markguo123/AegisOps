@@ -6,7 +6,7 @@
 #
 # 敏感值一律不写 ConfigMap：admin 首启口令 AEGISOPS_ADMIN_PASSWORD、凭据加密密钥
 # AEGISOPS_ENC_KEY、模型密钥 AEGISOPS_LLM_API_KEY、存储 DSN AEGISOPS_PLATFORM_STORE_DSN
-# 全部经 Secret 注入（见 deploy/base/secret.example.yaml 与 deploy/allinone/deployment.yaml）。
+# 全部经 Secret 注入（见 deploy/base/secret.example.yaml）。
 #
 # 环境专有值同样不进清单：模型服务地址在配置中心页面填，数据库地址在 DSN 里，
 # 域名在 Ingress 里，存储类在 PVC 里。
@@ -25,7 +25,7 @@ data:
         addr: ":8080"            # 监听地址（编排层 --addr 可覆盖）
         public_url: ""            # 浏览器访问的 HTTPS 根地址；OIDC 回调与 CSRF Origin 使用，安装时由 PUBLIC_URL 渲染
         allow_loopback_http: false # 仅本机 localhost HTTP 调试可打开；集群部署保持 false
-        static_enabled: true     # 形态 A 内嵌 SPA；形态 B 用 deploy/separated/deployment.yaml（env 置 false）
+        static_enabled: true     # quickstart 内嵌 SPA，production 由 Chart 关闭此选项
         tls:
           enabled: false         # 需要 TLS 时挂证书卷并把 cert_file/key_file 配成一对
           cert_file: ""

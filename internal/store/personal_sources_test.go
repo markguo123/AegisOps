@@ -57,7 +57,14 @@ func runPersonalRunApproval(t *testing.T, db *dbStore) {
 	_, err = db.ReadRunExecution(ctx, run.Fence, "foreign")
 	requireV19Error(t, err, ErrNotFound)
 	key := ExecutionRequestKey{Principal: "runtime", Method: "PUT", Path: "/runs/run/checkpoint", Key: "wait", Fingerprint: "wait"}
-	receipt, err := db.WriteRunWaitingCheckpointRequest(ctx, key, run.Fence, 0, `{"approvalId":"approval"}`)
+	unrelated := key
+	unrelated.Key, unrelated.Fingerprint = "unrelated", "unrelated"
+	receipt, err := db.WriteRunWaitingCheckpointRequest(ctx, unrelated, run.Fence, 0, `{"approvalId":"foreign-approval"}`)
+	must(err)
+	if receipt.Status != "running" {
+		t.Fatal("run suspended for an unrelated approval")
+	}
+	receipt, err = db.WriteRunWaitingCheckpointRequest(ctx, key, run.Fence, receipt.Cursor, `{"approvalId":"approval"}`)
 	must(err)
 	if receipt.Status != "waiting" {
 		t.Fatal("pending approval did not suspend run")
@@ -75,8 +82,54 @@ func runPersonalRunApproval(t *testing.T, db *dbStore) {
 		t.Fatal("approval did not wake original run")
 	}
 	requireV19Error(t, db.FinishRun(ctx, run.Fence, "succeeded", "stale", ""), ErrRunClaimConflict)
+	key.Key, key.Fingerprint = "already-decided", "already-decided"
+	receipt, err = db.WriteRunWaitingCheckpointRequest(ctx, key, recovered.Fence, receipt.Cursor, `{"approvalId":"approval"}`)
+	must(err)
+	if receipt.Status != "running" {
+		t.Fatal("resolved approval suspended the recovered run")
+	}
 	must(db.FinishRun(ctx, recovered.Fence, "succeeded", "observed", ""))
-	must(db.CreateRun(ctx, RunSpec{RunID: "next", SessionID: "session", Status: "pending", Input: "{}", Skills: "[]"}))
+	must(db.CreateRun(ctx, RunSpec{RunID: "next", SessionID: "session", TurnID: "next-turn", Status: "pending", Input: "{}", Skills: "[]"}))
+	writeSpec := ExecutionSpec{
+		ExecutionID: "next-execution", SessionID: "session", RunID: "next", ToolCallID: "next-call",
+		ApprovalID: "next-approval", ApprovalKind: "human", ActorID: "owner", ExecutorType: "cluster_tool", ToolName: "scale_deployment",
+		ToolVersion: "1", Arguments: "{}", Target: "{}", IdentityRef: "{}", OutputPolicy: "{}", ContentRefs: "[]",
+		CredentialVersion: "version", SpecDigest: "digest",
+	}
+	observation, err := db.ClaimRun(ctx, "runtime", time.Minute)
+	must(err)
+	proposalKey := ExecutionRequestKey{Principal: "runtime", Path: "/runs/next/executions", Key: "write", Fingerprint: "write"}
+	if _, err := db.ProposeRunHumanWrite(ctx, proposalKey, observation.Fence, writeSpec, "scale deployment", "invalid"); err == nil {
+		t.Fatal("invalid approval accepted")
+	}
+	_, err = db.GetCanonicalExecution(ctx, writeSpec.ExecutionID)
+	requireV19Error(t, err, ErrNotFound)
+	result, err := db.ProposeRunHumanWrite(ctx, proposalKey, observation.Fence, writeSpec, "scale deployment", "[]")
+	must(err)
+	if result.Proposal == nil || result.Proposal.Status != "pending_approval" || result.Proposal.ApprovalID != writeSpec.ApprovalID {
+		t.Fatalf("write proposal did not return mandatory approval: %+v", result)
+	}
+	proposalKey.Key = "write-replay"
+	replay, err := db.ProposeRunHumanWrite(ctx, proposalKey, observation.Fence, writeSpec, "scale deployment", "[]")
+	must(err)
+	if replay.Proposal == nil || *replay.Proposal != *result.Proposal {
+		t.Fatalf("tool call replay changed proposal: %+v", replay)
+	}
+	key.Key, key.Fingerprint = "observation", "observation"
+	nextCheck := executionNow().Add(time.Minute)
+	receipt, err = db.WriteRunCheckpointOptions(ctx, key, observation.Fence, RunCheckpointInput{
+		Checkpoint: "{}", WaitReason: "observation", NextCheckAt: &nextCheck,
+	})
+	must(err)
+	if receipt.Status != "waiting" {
+		t.Fatalf("observation checkpoint returned %s", receipt.Status)
+	}
+	must(db.DecideApproval(ctx, "next-approval", 1, "approve", "owner"))
+	observing, err := db.GetRunSnapshot(ctx, "next")
+	must(err)
+	if observing.Status != "waiting" {
+		t.Fatalf("approval decision interrupted observation: %s", observing.Status)
+	}
 	var tasks int
 	must(db.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks").Scan(&tasks))
 	if tasks != 0 {

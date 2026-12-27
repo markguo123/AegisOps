@@ -48,6 +48,7 @@ type ChatDelta struct {
 
 // ChatCommit 是一次原子提交的完整变更集。
 type ChatCommit struct {
+	RuntimeRun    *RunSpec
 	CreateSession bool
 	// CommandID 是本次提交命令的稳定 ID：事务内唯一登记，结果不明确时先用它
 	// 查询已提交结果，避免重复追加文本。
@@ -236,6 +237,18 @@ func (s *dbStore) CommitChat(ctx context.Context, c ChatCommit) (ChatCommitResul
 				return err
 			}
 			if _, err := updateSession(ctx, tx, metadata, s.sessionMaxBytes); err != nil {
+				return err
+			}
+		}
+		if c.RuntimeRun != nil {
+			run := *c.RuntimeRun
+			if c.Turn == nil || c.Turn.Status != session.TurnPending || c.Turn.SessionID != c.SessionID ||
+				c.Idempotency == nil || c.Idempotency.Operation != IdempotencyOperationSendMessage ||
+				c.Idempotency.UserID != c.Turn.UserID || run.TaskID != "" || run.SessionID != c.SessionID ||
+				run.TurnID != c.Turn.ID || run.Status != "pending" || run.GoalID != "" || run.GoalVersion != 0 || run.StepID != "" {
+				return ErrRunClaimConflict
+			}
+			if err := s.createRunTx(ctx, tx, run); err != nil {
 				return err
 			}
 		}

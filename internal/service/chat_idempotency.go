@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,6 +33,7 @@ type SessionCreateRequest struct {
 // TurnReservationRequest identifies one send-message request for durable
 // idempotency and first-turn registration.
 type TurnReservationRequest struct {
+	QueueRuntime   bool
 	SessionID      string
 	TurnID         string
 	UserID         string
@@ -251,6 +253,38 @@ func (s *chatService) ReserveTurn(ctx context.Context, req TurnReservationReques
 		if _, err := sess.PlatformMode(); err != nil {
 			return nil, session.ErrForbidden
 		}
+		var run *store.RunSpec
+		if req.QueueRuntime {
+			if (sess.Mode != session.ModeGeneral && sess.Mode != session.ModeCluster) || len(req.Skills) != 0 {
+				return nil, session.ErrForbidden
+			}
+			history := make([]session.Message, 0)
+			remaining := 256 << 10
+			for i := len(sess.Messages) - 1; i >= 0 && len(history) < 2*max(1, cfg.Agent.HistoryTurns); i-- {
+				message := sess.Messages[i]
+				if (message.Role != "user" && message.Role != "assistant") || message.Type != "text" {
+					continue
+				}
+				content := redactor.Redact(message.Content)
+				if len(content) > remaining {
+					break
+				}
+				remaining -= len(content)
+				history = append(history, session.Message{Role: message.Role, Type: "text", Content: content})
+			}
+			slices.Reverse(history)
+			input, err := json.Marshal(struct {
+				Mode          string            `json:"mode"`
+				Query         string            `json:"query"`
+				History       []session.Message `json:"history,omitempty"`
+				DisabledTools []string          `json:"disabledTools,omitempty"`
+			}{string(sess.Mode), redactor.Redact(req.Query), history, cfg.Agent.DisabledTools})
+			if err != nil {
+				return nil, err
+			}
+			run = &store.RunSpec{RunID: "run-" + req.TurnID, SessionID: req.SessionID, TurnID: req.TurnID, Status: "pending",
+				Input: string(input), ModelID: selected, Skills: "[]"}
+		}
 		now := time.Now().UTC()
 		updated := *sess
 		updated.Messages = append([]session.Message(nil), sess.Messages...)
@@ -272,7 +306,7 @@ func (s *chatService) ReserveTurn(ctx context.Context, req TurnReservationReques
 		}
 		result, err := cs.CommitChat(ctx, store.ChatCommit{
 			SessionID: req.SessionID, CommandID: "reserve:" + req.TurnID,
-			ExpectedHead: head, Turn: turn, Session: &updated,
+			ExpectedHead: head, Turn: turn, Session: &updated, RuntimeRun: run,
 			Events: []sse.Event{event},
 			Idempotency: &store.ChatIdempotency{
 				UserID: req.UserID, Operation: store.IdempotencyOperationSendMessage,

@@ -33,7 +33,7 @@ func runRuntimeAPIRequests(t *testing.T, db *dbStore) {
 	must(db.CreateTask(ctx, TaskSpec{TaskID: "task", OwnerID: "actor", Status: "pending", CompletionCriteria: "[]", Scope: "{}"}))
 	must(db.CreateRun(ctx, RunSpec{RunID: "run", TaskID: "task", Status: "pending", Input: "{}", Skills: "[]"}))
 	must(db.SetActiveRun(ctx, "task", "run", 1))
-	claimed, err := db.ClaimRunRequest(ctx, key("claim"), "runtime", 30*time.Second, true)
+	claimed, err := db.ClaimRunRequest(ctx, key("claim"), "runtime", 30*time.Second, true, "agent.v1")
 	must(err)
 	fence := claimed.Run.Fence
 	for i := int64(0); i < 6; i++ {
@@ -72,7 +72,7 @@ func runRuntimeAPIRequests(t *testing.T, db *dbStore) {
 	// reference; the old claimant cannot write through the new generation.
 	_, err = db.db.ExecContext(ctx, "UPDATE task_runs SET lease_until=? WHERE run_id='run'", executionNow().Add(-time.Second))
 	must(err)
-	recovered, err := db.ClaimRunRequest(ctx, key("recover"), "runtime2", 30*time.Second, true)
+	recovered, err := db.ClaimRunRequest(ctx, key("recover"), "runtime2", 30*time.Second, true, "agent.v1")
 	must(err)
 	if recovered.Run == nil || recovered.Run.Fence.Generation != 2 {
 		t.Fatal("running run not recoverable")

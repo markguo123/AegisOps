@@ -10,16 +10,71 @@ import (
 )
 
 type RuntimeAPIStore interface {
+	ProposeRunHumanWrite(context.Context, ExecutionRequestKey, RunFence, ExecutionSpec, string, string) (*ControlAPIReceipt, error)
+	ProposeRunAutoRead(context.Context, ExecutionRequestKey, RunFence, ExecutionSpec, AutoReadDecision) (*ControlAPIReceipt, error)
 	ReadRunExecution(context.Context, RunFence, string) (*ExecutionView, error)
 	WriteRunWaitingCheckpointRequest(context.Context, ExecutionRequestKey, RunFence, int64, string) (*ControlAPIReceipt, error)
 	WriteRunCheckpointOptions(context.Context, ExecutionRequestKey, RunFence, RunCheckpointInput) (*ControlAPIReceipt, error)
 	ReadExecutionRequest(context.Context, ExecutionRequestKey) (*ControlAPIReceipt, error)
 	GetRunSnapshot(context.Context, string) (*RunClaim, error)
-	ClaimRunRequest(context.Context, ExecutionRequestKey, string, time.Duration, bool) (*ControlAPIReceipt, error)
+	ClaimRunRequest(context.Context, ExecutionRequestKey, string, time.Duration, bool, string) (*ControlAPIReceipt, error)
 	RenewRunRequest(context.Context, ExecutionRequestKey, RunFence, time.Duration) (*ControlAPIReceipt, error)
 	ReadRunCheckpoint(context.Context, RunFence) (*ControlAPIReceipt, error)
 	WriteRunCheckpointRequest(context.Context, ExecutionRequestKey, RunFence, int64, string) (*ControlAPIReceipt, error)
 	CompleteRunRequest(context.Context, ExecutionRequestKey, RunFence, int64, string, string, []string) (*ControlAPIReceipt, error)
+}
+
+// CancelRuntimeChatRun invalidates the worker lease and projects cancellation
+// into the chat log in one transaction. The caller authorizes the session.
+func (s *dbStore) CancelRuntimeChatRun(ctx context.Context, sessionID, ownerID string) error {
+	return s.withChatTx(ctx, func(tx *sql.Tx) error {
+		owner, err := s.lockPersonalSource(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		if owner != ownerID {
+			return ErrRunClaimConflict
+		}
+		query := `SELECT r.run_id,r.revision FROM task_runs r WHERE r.session_id=? AND r.task_id IS NULL
+			AND r.turn_id IS NOT NULL AND r.goal_id IS NULL AND r.skills='[]'
+			AND r.status IN ('pending','claimed','running','waiting')
+			AND EXISTS (SELECT 1 FROM sessions WHERE id=r.session_id AND user_id=? AND mode IN ('general','cluster'))`
+		if s.dialect.name() == "mysql" {
+			query += " FOR UPDATE"
+		}
+		var runID string
+		var revision int64
+		err = tx.QueryRowContext(ctx, query, sessionID, ownerID).Scan(&runID, &revision)
+		if err != nil {
+			return mapErr(err, "cancel chat run")
+		}
+		now := executionNow()
+		if _, err := tx.ExecContext(ctx, `UPDATE executions SET status='canceled', revision=revision+1,updated_at=?
+			WHERE run_id=? AND session_id=? AND status IN ('pending_approval','approved')`, now, runID, sessionID); err != nil {
+			return err
+		}
+		var dispatched int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM executions WHERE run_id=? AND session_id=?
+			AND status NOT IN ('canceled','rejected','expired','superseded') AND NOT (approval_kind='auto_read' AND status IN ('succeeded','failed'))`, runID, sessionID).Scan(&dispatched); err != nil {
+			return err
+		}
+		if dispatched != 0 {
+			return ErrRunClaimConflict
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE task_approvals SET status='superseded',revision=revision+1,updated_at=?
+			WHERE run_id=? AND session_id=? AND status='pending'`, now, runID, sessionID); err != nil {
+			return err
+		}
+		if err := s.completeRuntimeChatTurn(ctx, tx, runID, "canceled", "", now); err != nil {
+			return err
+		}
+		if err := executionAffected(ErrRunClaimConflict, tx.ExecContext, ctx, `UPDATE task_runs
+			SET status='canceled',claimed_by=NULL,lease_until=NULL,next_check_at=NULL,deadline=NULL,
+				revision=revision+1,updated_at=? WHERE run_id=? AND revision=?`, now, runID, revision); err != nil {
+			return err
+		}
+		return insertRuntimeEvent(ctx, tx, "", runID, "run.updated", revision+1, now)
+	})
 }
 
 func migrateRuntimeEvidence(ctx context.Context, tx *sql.Tx, d dialect) error {
@@ -46,15 +101,16 @@ func (s *dbStore) GetRunSnapshot(ctx context.Context, id string) (*RunClaim, err
 
 var _ RuntimeAPIStore = (*dbStore)(nil)
 
-func (s *dbStore) ClaimRunRequest(ctx context.Context, key ExecutionRequestKey, worker string, lease time.Duration, finishEmpty bool) (*ControlAPIReceipt, error) {
-	if worker == "" || lease < 10*time.Second || lease > 120*time.Second {
+func (s *dbStore) ClaimRunRequest(ctx context.Context, key ExecutionRequestKey, worker string, lease time.Duration, finishEmpty bool, capability string) (*ControlAPIReceipt, error) {
+	if worker == "" || lease < 10*time.Second || lease > 120*time.Second ||
+		(capability != "agent.v1" && capability != "agent.general.v1" && capability != "agent.chat.v1") {
 		return nil, ErrRunClaimConflict
 	}
 	if _, err := s.WakeDueRuns(ctx, executionNow(), 20); err != nil {
 		return nil, err
 	}
 	return s.executionRequest(ctx, key, func(tx *sql.Tx) (*ControlAPIReceipt, error) {
-		claim, err := s.claimRunTx(ctx, tx, worker, lease)
+		claim, err := s.claimRunTx(ctx, tx, worker, lease, capability)
 		if err != nil {
 			return nil, s.mapRunConflict(err)
 		}

@@ -47,8 +47,15 @@ func TestGatewayWriteSingleDispatch(t *testing.T) {
 		t.Run(mode, func(t *testing.T) { runGatewayResolver(t, mode) })
 	}
 }
+func TestGatewayDeploymentHTTPMySQL(t *testing.T) {
+	runGatewayResolverWithFixture(t, "direct_http", newFixtureWithStore(t, openControlMySQL(t)))
+}
+
 func runGatewayResolver(t *testing.T, mode string) {
-	f := newFixture(t)
+	runGatewayResolverWithFixture(t, mode, newFixture(t))
+}
+
+func runGatewayResolverWithFixture(t *testing.T, mode string, f *fixture) {
 	ctx := context.Background()
 	db := f.store.(store.Store)
 	must := func(err error) {
@@ -156,7 +163,7 @@ func runGatewayResolver(t *testing.T, mode string) {
 	}
 	must(json.Unmarshal(result.Body.Bytes(), &issued))
 	gatewayCert, gatewayKey := f.issue(t, "spiffe://test.internal/api/gateway/gateway1", time.Now().Add(time.Hour))
-	workerCert, _ := f.issue(t, "spiffe://test.internal/gateway/tool-executor/worker", time.Now().Add(time.Hour))
+	workerCert, workerKey := f.issue(t, "spiffe://test.internal/gateway/tool-executor/worker", time.Now().Add(time.Hour))
 	otherWorker, _ := f.issue(t, "spiffe://test.internal/gateway/tool-executor/other", time.Now().Add(time.Hour))
 	registry := db.(store.WorkloadIdentityStore)
 	for _, cert := range []*x509.Certificate{f.leaf, gatewayCert, workerCert, otherWorker} {
@@ -265,6 +272,28 @@ func runGatewayResolver(t *testing.T, mode string) {
 	}
 	if credentials.reads.Load() != 0 {
 		t.Fatal("credentials decrypted before authority accepted binding")
+	}
+	if mode == "direct_http" {
+		gateway := httptest.NewUnstartedServer(resolver)
+		gateway.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: f.h.ca}
+		gateway.StartTLS()
+		defer gateway.Close()
+		gatewayCA := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: gateway.Certificate().Raw})
+		workerPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: workerCert.Raw})
+		key, err := x509.MarshalPKCS8PrivateKey(workerKey)
+		must(err)
+		config := &rest.Config{Host: gateway.URL + "/gateway/v1/clusters/cluster",
+			TLSClientConfig: rest.TLSClientConfig{CAData: gatewayCA, CertData: workerPEM, KeyData: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})},
+			ContentConfig:   rest.ContentConfig{ContentType: "application/json"}}
+		config.Wrap(func(next http.RoundTripper) http.RoundTripper {
+			return resourceTestTransport{next: next, binding: binding}
+		})
+		clientset, err := kubernetes.NewForConfig(config)
+		must(err)
+		deployment, err := clientset.AppsV1().Deployments("prod").Get(ctx, "api", metav1.GetOptions{})
+		must(err)
+		runGatewayScale(t, ctx, mode, resolver, binding, initial, clientset, deployment, &writes, &admissions)
+		return
 	}
 	channel, err := resolver.Open(ctx, binding, initial)
 	must(err)
@@ -483,4 +512,22 @@ func resolverAPIServer(t *testing.T, f *fixture, principal string, handler http.
 	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: f.h.ca, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
 	server.StartTLS()
 	return server
+}
+
+type resourceTestTransport struct {
+	next    http.RoundTripper
+	binding gatewayresolver.Binding
+}
+
+func (t resourceTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("X-AegisOps-Lease-ID", t.binding.LeaseID)
+	req.Header.Set("X-AegisOps-Execution-ID", t.binding.ExecutionID)
+	req.Header.Set("X-AegisOps-Spec-Digest", t.binding.SpecDigest)
+	req.Header.Set("X-AegisOps-Claim-Generation", "1")
+	req.Header.Set("X-AegisOps-Permit-ID", t.binding.PermitID)
+	req.Header.Set("X-AegisOps-Dispatch-ID", t.binding.DispatchID)
+	req.Header.Set("Impersonate-User", "fixture")
+	req.Header.Set("Cookie", "fixture")
+	return t.next.RoundTrip(req)
 }

@@ -81,10 +81,12 @@ func (dispatcher ClusterDispatcher) Dispatch(ctx context.Context, request Dispat
 	if err != nil {
 		return Outcome{}, err
 	}
-	if dispatcher.Resolve == nil {
-		return Outcome{}, errors.New("cluster executor unavailable")
+	var runner ClusterRunner
+	if dispatcher.Resolve != nil {
+		runner, err = dispatcher.Resolve(ctx, request)
+	} else {
+		runner, err = dispatcher.resolveDeploymentGateway(ctx, request, target.ClusterID)
 	}
-	runner, err := dispatcher.Resolve(ctx, request)
 	if err != nil || runner == nil {
 		return Outcome{}, errors.New("cluster executor unavailable")
 	}
@@ -94,6 +96,7 @@ func (dispatcher ClusterDispatcher) Dispatch(ctx context.Context, request Dispat
 		if err != nil {
 			return Outcome{}, errors.New("cluster read not confirmed")
 		}
+		outcome.ObjectStatus = &result
 		outcome.Goal = GoalNotMet
 		if result.Found && (target.UID == "" || result.UID == target.UID) {
 			outcome.Goal = GoalMet
