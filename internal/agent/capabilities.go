@@ -105,8 +105,8 @@ func (f CapabilityFacts) capabilities() []ProductCapability {
 		},
 		{
 			ID:         CapabilityExecPod,
-			Title:      "容器内只读诊断",
-			Detail:     "按三层策略执行：可证明只读自动执行，无法证明的逐次真人审批，写入/解释器/脚本硬拒绝",
+			Title:      "容器命令执行",
+			Detail:     "需要目标范围的 operate 权限，每次均须真人审批",
 			Disabled:   "本轮无法使用容器诊断工具，可按权限查看日志和资源状态",
 			Applicable: cluster,
 			Enabled:    f.ExecPodEnabled,

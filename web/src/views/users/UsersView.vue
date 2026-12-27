@@ -902,7 +902,7 @@ async function handleRevokeGrant(target: AuthzGrant): Promise<void> {
                   <el-checkbox value="logs" :disabled="!policy.actions.includes('read')">日志</el-checkbox>
                   <el-checkbox value="operate" :disabled="!policy.actions.includes('read')">创建与运维</el-checkbox>
                 </el-checkbox-group>
-                <p v-if="policy.actions.includes('operate')" class="hint">创建与运维包含在分配范围内申请执行容器命令，容器命令仍需逐次真人审批。</p>
+                <p v-if="policy.actions.includes('operate')" class="hint">创建与运维包含在授权范围内申请执行容器命令的能力。每次执行均须真人审批。命令可能读取挂载凭据、修改文件或访问其他服务，Kubernetes RBAC 无法约束容器内的具体行为。</p>
                 <el-form-item label="子授权最长有效期（天）"><el-input-number v-model="policy.maxDays" :min="1" :max="365" /></el-form-item>
               </template>
             </details>
@@ -954,7 +954,7 @@ async function handleRevokeGrant(target: AuthzGrant): Promise<void> {
         <el-form-item label="常用授权"><el-button v-for="(label,n) in ['只读诊断','普通变更','允许删除']" :key="label" @click="grantForm.permissions=['read',...(grantForm.scopeType==='namespace'?['logs']:[]),...(['operate','destroy'].slice(0,n))]">{{label}}</el-button></el-form-item>
         <p v-if="grantForm.scopeType === 'namespace'" class="form-hint">namespace 的 read 授权包含 Secret 读取资格；Agent 每次读取仍须用户确认。</p>
         <el-form-item label="允许的动作"><el-select v-model="grantForm.permissions" multiple><el-option v-for="a in (grantForm.scopeType==='cluster'?['read','operate','destroy','shell']:['read','logs','operate','destroy','secret.read'])" :key="a" :value="a" :label="a === 'operate' ? '创建与运维' : a"/></el-select></el-form-item>
-        <p v-if="grantForm.scopeType === 'namespace' && grantForm.permissions.includes('operate')" class="form-hint">创建与运维包含在所选命名空间内申请执行容器命令，容器命令仍需逐次真人审批。</p>
+        <p v-if="grantForm.permissions.includes('operate')" class="form-hint">创建与运维包含在授权范围内申请执行容器命令的能力。每次执行均须真人审批。命令可能读取挂载凭据、修改文件或访问其他服务，Kubernetes RBAC 无法约束容器内的具体行为。</p>
         <el-form-item label="有效期至（可选）">
           <el-date-picker
             v-model="grantForm.expiresAt"

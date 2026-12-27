@@ -240,7 +240,7 @@ onMounted(() => loadCatalog())
           >{{ capabilityLabels[capability] }}</el-checkbox
         >
       </fieldset>
-      <p v-if="input.capabilities.includes('operate')">创建与运维包含经逐次审批的容器命令。</p>
+      <p v-if="input.capabilities.includes('operate')">创建与运维包含在授权范围内申请执行容器命令的能力。每次执行均须真人审批。命令可能读取挂载凭据、修改文件或访问其他服务，Kubernetes RBAC 无法约束容器内的具体行为。</p>
       <fieldset>
         <legend>申请期限</legend>
         <el-radio-group v-model="durationMode">

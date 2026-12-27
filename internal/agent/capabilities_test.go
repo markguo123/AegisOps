@@ -75,7 +75,7 @@ func TestGeneralCapabilitiesExcludeClusterRows(t *testing.T) {
 		}
 	}
 	text := RenderCapabilityFacts(facts)
-	if strings.Contains(text, "集群巡检") || strings.Contains(text, "容器内只读诊断") {
+	if strings.Contains(text, "集群巡检") || strings.Contains(text, "容器命令执行") {
 		t.Fatalf("通用对话渲染了集群能力:\n%s", text)
 	}
 }
@@ -93,7 +93,7 @@ func TestRenderedCapabilitiesFollowFacts(t *testing.T) {
 	})
 	for _, want := range []string{
 		"结构化资源创建：生成清单草稿",
-		"容器内只读诊断：按三层策略执行",
+		"容器命令执行：需要目标范围的 operate 权限",
 		"Secret 按需诊断读取：按具体 Secret/key 逐次征得用户同意",
 		"产品排查技能：版本内置 6 篇排查方法",
 		"真人审批：写操作与无法证明只读的命令必须由真人逐次审批",
