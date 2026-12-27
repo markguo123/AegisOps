@@ -66,7 +66,14 @@ func (s *dbStore) submitReconciliationTx(ctx context.Context, tx *sql.Tx, fence 
 		return ErrExecutionClaimConflict
 	}
 	var dispatch string
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(executions.dispatch_id,'') FROM executions JOIN execution_permits ON executions.execution_id=execution_permits.execution_id AND executions.dispatch_id=execution_permits.dispatch_id WHERE executions.execution_id=? AND execution_permits.consumed_at IS NOT NULL AND execution_permits.claim_generation<?`, fence.ExecutionID, fence.Generation).Scan(&dispatch)
+	err = tx.QueryRowContext(ctx, `SELECT e.dispatch_id FROM executions e
+		WHERE e.execution_id = ? AND
+			(EXISTS (SELECT 1 FROM execution_permits p WHERE p.execution_id = e.execution_id
+				AND p.dispatch_id = e.dispatch_id AND p.consumed_at IS NOT NULL AND p.claim_generation < ?)
+			OR (e.run_id IS NULL AND e.origin_type = 'session' AND EXISTS (
+				SELECT 1 FROM execution_events v WHERE v.execution_id = e.execution_id
+					AND v.event_id = e.dispatch_id AND v.type = 'chat.inline.dispatch' AND v.idx = 0)))`,
+		fence.ExecutionID, fence.Generation).Scan(&dispatch)
 	if err == sql.ErrNoRows {
 		return ErrExecutionClaimConflict
 	}

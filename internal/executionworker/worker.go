@@ -64,9 +64,11 @@ type Outcome struct {
 	EvidenceRefs    []string
 	Stdout, Stderr  string
 	OutputTruncated bool
+	OutputNote      string
 }
 
 type Config struct {
+	UploadOutput           func(context.Context, store.ExecutionFence, string) (string, error)
 	ExecutorType, WorkerID string
 	Lease                  time.Duration
 	IdleInitial, IdleMax   time.Duration
@@ -218,7 +220,22 @@ func (w *Worker) executeClaim(ctx context.Context, claim store.CanonicalExecutio
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	var outputRef string
+	if len(outcome.Stdout)+len(outcome.Stderr) > 16<<10 {
+		if w.config.UploadOutput != nil {
+			if content, e := json.Marshal(map[string]string{"stdout": outcome.Stdout, "stderr": outcome.Stderr}); e == nil {
+				outputRef, _ = w.config.UploadOutput(ctx, claim.Fence, store.RedactJSONPayload(string(content)))
+			}
+		}
+		outcome.Stdout = outputPreview(outcome.Stdout)
+		outcome.Stderr = outputPreview(outcome.Stderr)
+		outcome.OutputTruncated = true
+		if outputRef == "" {
+			outcome.OutputNote = "结果超限且无法落盘，请缩小查询范围。"
+		}
+	}
 	result := makeResult(dispatchID, outcome, err)
+	result.OutputRef = outputRef
 	for attempt := range 3 {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -266,6 +283,15 @@ func safeError(err error, operation string) error {
 	return errors.New(operation + " failed")
 }
 
+func outputPreview(text string) string {
+	for i := range text {
+		if i >= 2048 {
+			return text[:i]
+		}
+	}
+	return text
+}
+
 func makeResult(dispatchID string, outcome Outcome, dispatchErr error) store.ExecutionResult {
 	status := "needs_review"
 	goal := NotVerified
@@ -293,7 +319,8 @@ func makeResult(dispatchID string, outcome Outcome, dispatchErr error) store.Exe
 		Stdout          string       `json:"stdout,omitempty"`
 		Stderr          string       `json:"stderr,omitempty"`
 		OutputTruncated bool         `json:"outputTruncated,omitempty"`
-	}{DispatchID: dispatchID, Confirmed: confirmed, ExitCode: exitCode, Goal: goal, Stdout: outcome.Stdout, Stderr: outcome.Stderr, OutputTruncated: outcome.OutputTruncated})
+		OutputNote      string       `json:"outputNote,omitempty"`
+	}{DispatchID: dispatchID, Confirmed: confirmed, ExitCode: exitCode, Goal: goal, Stdout: outcome.Stdout, Stderr: outcome.Stderr, OutputTruncated: outcome.OutputTruncated, OutputNote: outcome.OutputNote})
 	evidence, _ := json.Marshal(refs)
 	return store.ExecutionResult{ResultID: "dispatch-" + dispatchID, Status: status, Summary: store.RedactJSONPayload(string(summary)), EvidenceRefs: string(evidence)}
 }

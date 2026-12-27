@@ -58,6 +58,19 @@ func (s trackingLedger) ClaimExecutionRequest(ctx context.Context, key store.Exe
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	s, err := store.OpenSQLite(filepath.Join(t.TempDir(), "control.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if err := s.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return newFixtureWithStore(t, s)
+}
+
+func newFixtureWithStore(t *testing.T, s store.Store) *fixture {
+	t.Helper()
 	f := &fixture{empty: make(chan struct{}, 8)}
 	f.active.Store(true)
 	f.caKey, _ = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -74,14 +87,6 @@ func newFixture(t *testing.T) *fixture {
 	f.leaf, f.clientKey = f.issue(t, "spiffe://test.internal/api/tool-executor/worker", time.Now().Add(time.Hour))
 	pool := x509.NewCertPool()
 	pool.AddCert(f.ca)
-	s, err := store.OpenSQLite(filepath.Join(t.TempDir(), "control.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
-	if err := s.Migrate(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	f.ledger = s.(store.ExecutionClaimAPIStore)
 	f.store = s.(store.CanonicalExecutionStore)
 	f.h, err = New(trackingLedger{f.ledger, f.empty, &f.queries}, Config{ClientCAs: pool, TrustDomain: "test.internal", CertificateActive: func(context.Context, string) (bool, error) {

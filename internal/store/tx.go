@@ -60,7 +60,7 @@ func (s *dbStore) WithTx(ctx context.Context, fn func(*Tx) error) error {
 
 // UpdateSession 更新会话（与 Sessions().Update 共用 updateSession 这一条语句）。
 func (t *Tx) UpdateSession(ctx context.Context, sess *session.Session) error {
-	_, err := updateSession(ctx, t.tx, sess, t.sessionMaxBytes)
+	_, err := updateProjectedSession(ctx, t.tx, t.dialect, sess, t.sessionMaxBytes)
 	return err
 }
 

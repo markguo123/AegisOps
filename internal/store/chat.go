@@ -89,6 +89,8 @@ type ChatCommitResult struct {
 
 // ChatStore 是 Chat 展示事实源的存储能力（SQLite/MySQL 同时实现）。
 type ChatStore interface {
+	BeginChatInlineDispatch(ctx context.Context, sessionID, toolCallID string) error
+	BackfillChatModelHistory(ctx context.Context, sessionID string) error
 	CommitChat(ctx context.Context, c ChatCommit) (ChatCommitResult, error)
 	ChatSnapshot(ctx context.Context, sessionID string, turnLimit int, target ...string) (sse.Snapshot, error)
 	ChatEventsAfter(ctx context.Context, sessionID string, cursor uint64, limit int) ([]sse.Event, error)
@@ -151,7 +153,11 @@ func (s *dbStore) CommitChat(ctx context.Context, c ChatCommit) (ChatCommitResul
 			if c.Session == nil || c.Session.ID != c.SessionID {
 				return fmt.Errorf("commit chat: new session must match commit session")
 			}
-			if err := insertSession(ctx, tx, c.Session, s.sessionMaxBytes); err != nil {
+			metadata, err := persistChatModelHistory(ctx, tx, c.Session, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			if err := insertSession(ctx, tx, metadata, s.sessionMaxBytes); err != nil {
 				return err
 			}
 		}
@@ -189,66 +195,17 @@ func (s *dbStore) CommitChat(ctx context.Context, c ChatCommit) (ChatCommitResul
 			}
 		}
 		// 6. 追加语义事件并分配 seq；事件里携带的对象按该 seq 赋 revision。
-		seq := head
-		committed := make([]sse.Event, 0, len(c.Events))
-		revisionOf := map[string]uint64{}
-		var (
-			evValues strings.Builder
-			evArgs   []any
-			evRows   int
-		)
-		flushEvents := func() error {
-			if evRows == 0 {
-				return nil
-			}
-			query := `INSERT INTO chat_events (session_id, seq, event_type, turn_id, payload, created_at) VALUES ` + evValues.String()
-			if _, err := tx.ExecContext(ctx, query, evArgs...); err != nil {
-				return fmt.Errorf("insert chat event: %w", err)
-			}
-			evValues.Reset()
-			evArgs = evArgs[:0]
-			evRows = 0
-			return nil
-		}
-		for _, e := range c.Events {
-			if err := validateChatEvent(e); err != nil {
-				return err
-			}
-			seq++
-			e.Seq = seq
-			if e.Timestamp.IsZero() {
-				e.Timestamp = now
-			}
-			if e.ProtocolVersion == 0 {
-				e.ProtocolVersion = sse.ProtocolVersion
-			}
-			assignEventRevision(e.Data, seq, revisionOf)
-			raw, err := json.Marshal(e)
-			if err != nil {
-				return fmt.Errorf("marshal chat event: %w", err)
-			}
-			if evRows > 0 {
-				evValues.WriteString(",")
-			}
-			evValues.WriteString("(?, ?, ?, ?, ?, ?)")
-			evArgs = append(evArgs, c.SessionID, seq, string(e.EventType), e.TurnID, string(raw), now)
-			evRows++
-			committed = append(committed, e)
-			if evRows >= chatInsertBatchRows {
-				if err := flushEvents(); err != nil {
-					return err
-				}
-			}
-		}
-		if err := flushEvents(); err != nil {
+		committed, revisionOf, err := appendChatEvents(ctx, tx, c.SessionID, head, c.Events, now)
+		if err != nil {
 			return err
 		}
+		seq := head + uint64(len(committed))
 		// 7. 规范对象（整对象版本化载荷），revision 与携带它的事件 seq 一致。
 		if err := upsertChatObjects(ctx, tx, s.dialect, c, revisionOf, head, now); err != nil {
 			return err
 		}
 		for _, execution := range c.Executions {
-			if err := insertApprovedExecution(ctx, tx, c, execution, now); err != nil {
+			if err := s.insertApprovedExecution(ctx, tx, c, execution, now); err != nil {
 				return err
 			}
 		}
@@ -274,7 +231,11 @@ func (s *dbStore) CommitChat(ctx context.Context, c ChatCommit) (ChatCommitResul
 		}
 		// 10. 终态提交同事务保存模型历史与终态，避免“先宣告成功再保存会话”。
 		if c.Session != nil && !c.CreateSession {
-			if _, err := updateSession(ctx, tx, c.Session, s.sessionMaxBytes); err != nil {
+			metadata, err := persistChatModelHistory(ctx, tx, c.Session, now)
+			if err != nil {
+				return err
+			}
+			if _, err := updateSession(ctx, tx, metadata, s.sessionMaxBytes); err != nil {
 				return err
 			}
 		}
@@ -432,6 +393,65 @@ func (s *dbStore) writeTurnObservability(ctx context.Context, t *session.Turn) e
 
 // assignEventRevision 给事件载荷中的对象赋 revision，并记录对象 ID → seq。
 // 规范对象的 revision 必须等于更新它的那个事件的 seq（快照与事件同源）。
+// appendChatEvents assigns revisions and appends a contiguous batch in the caller's transaction.
+func appendChatEvents(ctx context.Context, tx *sql.Tx, sessionID string, head uint64, events []sse.Event, now time.Time) ([]sse.Event, map[string]uint64, error) {
+	seq := head
+	committed := make([]sse.Event, 0, len(events))
+	revisionOf := map[string]uint64{}
+	var (
+		evValues strings.Builder
+		evArgs   []any
+		evRows   int
+	)
+	flushEvents := func() error {
+		if evRows == 0 {
+			return nil
+		}
+		query := `INSERT INTO chat_events (session_id, seq, event_type, turn_id, payload, created_at) VALUES ` + evValues.String()
+		if _, err := tx.ExecContext(ctx, query, evArgs...); err != nil {
+			return fmt.Errorf("insert chat event: %w", err)
+		}
+		evValues.Reset()
+		evArgs = evArgs[:0]
+		evRows = 0
+		return nil
+	}
+	for _, e := range events {
+		if err := validateChatEvent(e); err != nil {
+			return nil, nil, err
+		}
+		seq++
+		e.Seq = seq
+		if e.Timestamp.IsZero() {
+			e.Timestamp = now
+		}
+		if e.ProtocolVersion == 0 {
+			e.ProtocolVersion = sse.ProtocolVersion
+		}
+		assignEventRevision(e.Data, seq, revisionOf)
+		raw, err := json.Marshal(e)
+		if err != nil {
+			return nil, nil, fmt.Errorf("marshal chat event: %w", err)
+		}
+		if evRows > 0 {
+			evValues.WriteString(",")
+		}
+		evValues.WriteString("(?, ?, ?, ?, ?, ?)")
+		evArgs = append(evArgs, sessionID, seq, string(e.EventType), e.TurnID, string(raw), now)
+		evRows++
+		committed = append(committed, e)
+		if evRows >= chatInsertBatchRows {
+			if err := flushEvents(); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	if err := flushEvents(); err != nil {
+		return nil, nil, err
+	}
+	return committed, revisionOf, nil
+}
+
 func assignEventRevision(data any, seq uint64, out map[string]uint64) {
 	switch v := data.(type) {
 	case sse.MessageStartedData:
@@ -628,21 +648,21 @@ func advanceChatHead(ctx context.Context, tx *sql.Tx, sessionID string, head uin
 // 清理只发生在文本已进入 chat_items/chat_chunks 之后（本事务先写实体再清理）。
 func pruneChatEvents(ctx context.Context, tx *sql.Tx, sessionID string, head uint64, now time.Time) error {
 	cutoff := now.Add(-chatReplayWindow)
-	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_events WHERE session_id = ? AND created_at < ?`, sessionID, cutoff); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_events WHERE session_id = ? AND seq > 0 AND created_at < ?`, sessionID, cutoff); err != nil {
 		return fmt.Errorf("prune chat events by age: %w", err)
 	}
 	var total int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_events WHERE session_id = ?`, sessionID).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_events WHERE session_id = ? AND seq > 0`, sessionID).Scan(&total); err != nil {
 		return fmt.Errorf("count chat events: %w", err)
 	}
 	if total > chatMaxEventsPerSession {
 		keepFrom := head - chatMaxEventsPerSession + 1
-		if _, err := tx.ExecContext(ctx, `DELETE FROM chat_events WHERE session_id = ? AND seq < ?`, sessionID, keepFrom); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM chat_events WHERE session_id = ? AND seq > 0 AND seq < ?`, sessionID, keepFrom); err != nil {
 			return fmt.Errorf("prune chat events by count: %w", err)
 		}
 	}
 	var minSeq sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT MIN(seq) FROM chat_events WHERE session_id = ?`, sessionID).Scan(&minSeq); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT MIN(seq) FROM chat_events WHERE session_id = ? AND seq > 0`, sessionID).Scan(&minSeq); err != nil {
 		return fmt.Errorf("read chat event floor: %w", err)
 	}
 	floor := head
@@ -976,14 +996,21 @@ func (s *dbStore) ChatEventsAfter(ctx context.Context, sessionID string, cursor 
 	if limit <= 0 || limit > 500 {
 		limit = 500
 	}
-	_, floor, err := s.ChatHead(ctx, sessionID)
+	// Pin the floor and the event batch to the same view. A concurrent
+	// writer can advance the floor and prune after this read starts.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin chat replay: %w", err)
+	}
+	defer tx.Rollback()
+	_, floor, err := lockChatHeadRead(ctx, tx, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	if cursor < floor {
 		return nil, fmt.Errorf("%w: cursor %d < floor %d", ErrChatReplayUnavailable, cursor, floor)
 	}
-	return readChatEvents(ctx, s.db, sessionID, cursor, limit)
+	return readChatEvents(ctx, tx, sessionID, cursor, limit)
 }
 
 // queryer 是 *sql.DB 与 *sql.Tx 共有的读能力。
@@ -997,7 +1024,7 @@ func readChatEvents(ctx context.Context, q queryer, sessionID string, after uint
 		limit = 500
 	}
 	rows, err := q.QueryContext(ctx, `
-		SELECT payload FROM chat_events WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
+		SELECT payload FROM chat_events WHERE session_id = ? AND seq > 0 AND seq > ? ORDER BY seq ASC LIMIT ?`,
 		sessionID, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read chat events: %w", err)

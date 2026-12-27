@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/k8s-ai/k8s-ai/internal/kubernetes"
 	"github.com/k8s-ai/k8s-ai/internal/llm"
 	"github.com/k8s-ai/k8s-ai/internal/scanner"
@@ -178,6 +179,61 @@ func TestChatFinalSaveFailureNeverPublishesDone(t *testing.T) {
 	}
 	if len(snap.Turns) != 1 || snap.Turns[0].Status != sse.TurnFailed {
 		t.Fatalf("save failure left a stale run: %+v", snap.Turns)
+	}
+	for _, item := range snap.Items {
+		if item.Message == nil {
+			continue
+		}
+		for _, part := range item.Message.Parts {
+			if strings.Contains(part.Text, "完成") {
+				return
+			}
+		}
+	}
+	t.Fatal("terminal write failure lost the completed answer")
+}
+
+type contendedChatStore struct {
+	store.ChatStore
+	failures int
+	attempts []store.ChatCommit
+}
+
+func (s *contendedChatStore) CommitChat(_ context.Context, c store.ChatCommit) (store.ChatCommitResult, error) {
+	s.attempts = append(s.attempts, c)
+	if len(s.attempts) <= s.failures {
+		return store.ChatCommitResult{}, &mysql.MySQLError{Number: 1213}
+	}
+	return store.ChatCommitResult{Head: 2, Events: c.Events}, nil
+}
+
+func TestChatFlushRetainsBatchOrderAcrossRetries(t *testing.T) {
+	for _, failures := range []int{2, 3} {
+		t.Run(map[int]string{2: "recovers", 3: "exhausted"}[failures], func(t *testing.T) {
+			db := &contendedChatStore{failures: failures}
+			var published []sse.Event
+			w := &chatWriter{
+				flow:      &chatFlow{store: db, publish: func(e sse.Event) { published = append(published, e) }},
+				sessionID: "session",
+				events:    []sse.Event{{EventType: sse.EventMessageStarted}, {EventType: sse.EventMessageCompleted}},
+			}
+			err := w.flush()
+			if (err != nil) != (failures == 3) || len(db.attempts) != 3 {
+				t.Fatalf("flush error = %v, attempts = %d", err, len(db.attempts))
+			}
+			for _, c := range db.attempts {
+				if c.CommandID != db.attempts[0].CommandID || len(c.Events) != 2 ||
+					c.Events[0].EventType != sse.EventMessageStarted || c.Events[1].EventType != sse.EventMessageCompleted {
+					t.Fatalf("batch changed on retry: %+v", c)
+				}
+			}
+			if err == nil && (len(published) != 2 || w.buffered()) {
+				t.Fatal("successful retry did not publish and clear the batch")
+			}
+			if err != nil && (len(published) != 0 || len(w.events) != 2) {
+				t.Fatal("exhausted retry published or discarded the batch")
+			}
+		})
 	}
 }
 

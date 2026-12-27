@@ -64,7 +64,7 @@ func (s *dbStore) CreateAutoReadExecution(ctx context.Context, spec ExecutionSpe
 }
 
 func (s *dbStore) createCanonicalExecutionTx(ctx context.Context, tx *sql.Tx, spec ExecutionSpec, status string) error {
-	if spec.ExecutionID == "" || (status != "pending_approval" && status != "approved") ||
+	if spec.ExecutionID == "" || (status != "pending_approval" && status != "approved" && status != "inline_approved") ||
 		(spec.ExecutorType != "cluster_tool" && spec.ExecutorType != "sandbox" && spec.ExecutorType != "host") ||
 		(spec.TaskID != "" && spec.RunID == "") || (spec.TaskID == "" && spec.SessionID == "") {
 		return fmt.Errorf("invalid canonical execution")

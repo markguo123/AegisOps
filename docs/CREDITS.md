@@ -201,3 +201,8 @@ Gateway 的升级入口调用已锁定的 Kubernetes apimachinery v0.36.3 `pkg/u
 ## V5 S1 受控写转发适配（2026-12-23）
 
 沿现有 execution_permits、目标租约、API 权威授权和 Gateway 通道增量接入 Deployment 扩缩容，无新增组件依赖。Kubernetes v0.36.3 原版公开接口：client-go/rest.HTTPClientFor、TransportFor/HTTPWrappersForConfig 的原有封装路径，apimachinery/pkg/util/net.RoundTripperWrapper；只通过公开接口取得底层标准 transport 的克隆，不修改或引用 trackedTransport 等私有类型。标准 net/http 的 Transport.Clone/TLSNextProto/DisableKeepAlives 用于写通道与登记的禁止自动重放，原认证/TLS 封装保留。JSON 快照校验、请求重建、归因注解和单次登记为 AegisOps 薄业务适配；证据见 gateway_dispatch_test.go、gateway_resolver_test.go。未引入其他阶段候选。
+
+### V5 1.5 S2 首批接入记录
+
+- web/src/api/chat.ts 直接调用 eventsource-parser 4.1.3 的 createParser（MIT，npm 原版）。分块回归与真实 Chrome 本地 HTTP SSE 续传、重复事件归并通过。
+- HolmesGPT 对照用于失败批次保序及成功后发布。AegisOps 使用现有聊天写者和提交 ID，重试测试覆盖同批成功与耗尽。两项均无上游源码移植。

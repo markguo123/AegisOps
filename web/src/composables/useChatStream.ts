@@ -9,7 +9,7 @@
 
 import { computed, onUnmounted, ref } from 'vue'
 
-import type { ChatFrame } from '@/api/chat'
+import type { ChatFrame, ChatRuntimeDelta } from '@/api/chat'
 import { ChatStreamError, fetchChatStream } from '@/api/chat'
 import {
   activeTurn,
@@ -50,7 +50,27 @@ export function useChatStream() {
       .map((id) => state.value.turns[id])
       .filter((turn): turn is NonNullable<typeof turn> => Boolean(turn)),
   )
-  const items = computed(() => state.value.items)
+  const previews = ref<ChatRuntimeDelta[]>([])
+  const items = computed(() => state.value.items.map((item) => {
+    if (item.type !== 'message' || item.message.status !== 'streaming') return item
+    const message = item.message
+    const turn = state.value.turns[message.turn_id]
+    if (!turn || (turn.status !== "running" && turn.status !== "waiting")) return item
+    const parts = message.parts.map((part) => {
+      let index = part.last_index
+      let text = part.text ?? ''
+      for (const frame of previews.value) {
+        const delta = frame.delta
+        if (frame.turn_id === message.turn_id && delta.message_id === message.message_id &&
+          delta.part_id === part.part_id && delta.index === index) {
+          text += delta.delta
+          index++
+        }
+      }
+      return index === part.last_index ? part : { ...part, text }
+    })
+    return { ...item, message: { ...message, parts } }
+  }))
   const active = computed(() => activeTurn(state.value))
   const pending = computed(() => pendingInteraction(state.value))
   const token = computed(() => totalTokenUsage(state.value))
@@ -65,6 +85,7 @@ export function useChatStream() {
   let resyncPending = false
 
   function reset(): void {
+    previews.value = []
     status.value = 'idle'
     error.value = ''
     reconnectAttempt.value = 0
@@ -100,17 +121,33 @@ export function useChatStream() {
     }
     lastFrameAt.value = new Date().toISOString()
     switch (frame.kind) {
+      case 'runtime_delta': {
+        const incoming = frame.data
+        const last = previews.value[previews.value.length - 1]
+        if (last && last.run_id === incoming.run_id) {
+          if (incoming.generation < last.generation ||
+            (incoming.generation === last.generation && incoming.seq <= last.seq)) return
+          if (incoming.generation !== last.generation) previews.value = []
+        } else {
+          previews.value = []
+        }
+        previews.value = [...previews.value.slice(-127), incoming]
+        return
+      }
       case 'snapshot':
+        previews.value = []
         questions.value = frame.snapshot.questions ?? []
         state.value = applySnapshot(frame.snapshot)
         snapshotReady.value = true
         return
       case 'reset_required':
+        previews.value = []
         snapshotReady.value = false
         // 续传范围失效：服务端随后会发规范快照；这里清空游标等待安装。
         state.value = { ...state.value, cursor: 0, needSync: false }
         return
       case 'fatal':
+        previews.value = []
         state.value = applyFatal(state.value, frame.code, frame.message)
         status.value = 'fatal'
         error.value = frame.message
@@ -143,6 +180,7 @@ export function useChatStream() {
       if (state.value.fatal) {
         return
       }
+      previews.value = []
       controller = new AbortController()
       const signal = controller.signal
       armIdleTimer(id, gen)
@@ -165,6 +203,7 @@ export function useChatStream() {
         // 服务端正常关闭连接（进程重启/网络）：带游标重连。
         attempt += 1
         reconnectAttempt.value = attempt
+        previews.value = []
         status.value = 'reconnecting'
         error.value = '连接中断，正在自动重连；已展示内容会保留'
         await delay(backoff(attempt))

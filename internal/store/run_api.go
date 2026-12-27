@@ -130,6 +130,9 @@ func (s *dbStore) CompleteRunRequest(ctx context.Context, key ExecutionRequestKe
 		if cursor != expected {
 			return nil, ErrRunClaimConflict
 		}
+		if err := s.completeRuntimeChatTurn(ctx, tx, fence.RunID, status, summary, now); err != nil {
+			return nil, err
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE task_runs SET status=?,summary=?,evidence_refs=?,next_check_at=NULL,deadline=NULL,revision=revision+1,updated_at=?,claimed_by=NULL,lease_until=NULL WHERE run_id=?", status, summary, string(refs), now, fence.RunID); err != nil {
 			return nil, err
 		}

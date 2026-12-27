@@ -320,3 +320,53 @@ describe('useChatStream（协议 v2 生命周期）', () => {
     unmount()
   })
 })
+
+it('renders transient text without advancing replay state and drops it on reconnect', async () => {
+  const initial = snapshot(3)
+  initial.items = [{
+    type: 'message',
+    item_order: 1,
+    message: {
+      message_id: 'm1', turn_id: 't1', invocation_id: 'i1', role: 'assistant',
+      purpose: 'pending', status: 'streaming', item_order: 1, revision: 3,
+      parts: [{ part_id: 'p1', type: 'text', last_index: 1, text: '已保存' }],
+    },
+  }]
+  let pull!: ReadableStreamDefaultController<Uint8Array>
+  const send = (controller: ReadableStreamDefaultController<Uint8Array>, frame: unknown) => {
+    controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n'))
+  }
+  const fetchMock = vi.fn(async (_url: string, init: RequestInit = {}) => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      pull = controller
+      init.signal?.addEventListener('abort', () => controller.close(), { once: true })
+      if (fetchMock.mock.calls.length === 1) send(controller, { event_type: 'stream.snapshot', data: initial })
+    },
+  })))
+  vi.stubGlobal('fetch', fetchMock)
+  const { stream, unmount } = mountStream()
+  const text = () => {
+    const item = stream.items.value[0]
+    return item?.type === 'message' ? item.message.parts[0].text : undefined
+  }
+  try {
+    void stream.connect('s1')
+    await vi.waitFor(() => expect(text()).toBe('已保存'))
+    const frame = { event_type: 'stream.delta', data: {
+      run_id: 'run', turn_id: 't1', generation: 1, seq: 1,
+      delta: { message_id: 'm1', part_id: 'p1', index: 1, delta: '预览' },
+    } }
+    send(pull, frame)
+    send(pull, frame)
+    await vi.waitFor(() => expect(text()).toBe('已保存预览'))
+    expect(stream.state.value.cursor).toBe(3)
+    void stream.reconnect()
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    expect(fetchMock.mock.calls[1][0]).toContain('after=3')
+    expect(text()).toBe('已保存')
+    send(pull, deltaEvent(4, '落库', 1))
+    await vi.waitFor(() => expect(text()).toBe('已保存落库'))
+  } finally {
+    unmount()
+  }
+})

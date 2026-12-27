@@ -17,7 +17,14 @@ import (
 var errUnsupportedClusterSpec = errors.New("unsupported cluster execution specification")
 
 type deploymentTarget struct {
-	ClusterID, Namespace, Kind, Group, Resource, Name, UID, ResourceVersion string
+	ClusterID       string `json:"clusterId"`
+	Namespace       string `json:"namespace"`
+	Kind            string `json:"kind"`
+	Group           string `json:"group"`
+	Resource        string `json:"resource"`
+	Name            string `json:"name"`
+	UID             string `json:"uid"`
+	ResourceVersion string `json:"resourceVersion"`
 }
 
 func decodeObject(raw string, dst any) bool {

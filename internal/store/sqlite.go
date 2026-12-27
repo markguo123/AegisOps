@@ -320,8 +320,13 @@ func insertSession(ctx context.Context, db interface {
 }
 
 func (st *sessionStore) Get(ctx context.Context, id string) (*session.Session, error) {
+	tx, err := st.s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	var data string
-	err := st.s.db.QueryRowContext(ctx, `SELECT data FROM sessions WHERE id = ?`, id).Scan(&data)
+	err = tx.QueryRowContext(ctx, `SELECT data FROM sessions WHERE id = ?`, id).Scan(&data)
 	if err != nil {
 		return nil, mapErr(err, "get session")
 	}
@@ -329,11 +334,14 @@ func (st *sessionStore) Get(ctx context.Context, id string) (*session.Session, e
 	if err := json.Unmarshal([]byte(data), &sess); err != nil {
 		return nil, fmt.Errorf("parse session: %w", err)
 	}
+	if err := loadChatModelHistory(ctx, tx, &sess); err != nil {
+		return nil, err
+	}
 	return &sess, nil
 }
 
 func (st *sessionStore) Update(ctx context.Context, sess *session.Session) error {
-	_, err := updateSession(ctx, st.s.db, sess, st.s.sessionMaxBytes)
+	_, err := st.UpdateSized(ctx, sess)
 	return err
 }
 
@@ -342,7 +350,13 @@ func (st *sessionStore) Update(ctx context.Context, sess *session.Session) error
 // 判定、预警日志与拒写都在 updateSession 这条唯一漏斗里，这里只把回报透出来；是否把
 // 预警变成用户可见事件由调用方决定（Chat 会额外发一条可读进度，重命名不必）。
 func (st *sessionStore) UpdateSized(ctx context.Context, sess *session.Session) (SessionSizeReport, error) {
-	return updateSession(ctx, st.s.db, sess, st.s.sessionMaxBytes)
+	var report SessionSizeReport
+	err := st.s.withChatTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		report, err = updateProjectedSession(ctx, tx, st.s.dialect, sess, st.s.sessionMaxBytes)
+		return err
+	})
+	return report, err
 }
 
 // updateSession 是会话 UPDATE 语句的唯一出处：非事务入口（Sessions().Update）与事务

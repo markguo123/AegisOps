@@ -82,10 +82,8 @@ func TestSessionCapacityNotices(t *testing.T) {
 	}
 }
 
-// TestChatTurnOverLimitStillAnswersAndTellsUser 是 P8.6 对用户的承诺：正文超上限时本轮回复
-// 必须照常答完（用户已经等了几十秒），只是存不下，并且要出一条说得清原因和下一步的提示；
-// 库里那一行保持上一轮的样子，绝不出现「半截正文」。
-func TestChatTurnOverLimitStillAnswersAndTellsUser(t *testing.T) {
+// Chat history is written as event rows, so the session metadata cap does not truncate an answer.
+func TestChatTurnHistoryBeyondSessionMetadataLimit(t *testing.T) {
 	const limit = 512
 	长答 := strings.Repeat("排", 900) // 约 2.7KB，稳超 512 字节上限
 	fl := &scriptedLLM{responses: []*llm.ChatResponse{
@@ -115,13 +113,8 @@ func TestChatTurnOverLimitStillAnswersAndTellsUser(t *testing.T) {
 	if answered == "" {
 		t.Fatal("超限不该影响本轮回复送达")
 	}
-	if notice == "" {
-		t.Fatalf("超限缺少用户可见提示，events=%+v", events)
-	}
-	for _, want := range []string{"本轮回复没有存进会话", "新建会话"} {
-		if !strings.Contains(notice, want) {
-			t.Fatalf("提示缺少 %q: %s", want, notice)
-		}
+	if notice != "" {
+		t.Fatalf("event history incorrectly reported a metadata capacity failure: %s", notice)
 	}
 
 	saved, err := f.st.Sessions().Get(context.Background(), sess.ID)
@@ -130,7 +123,8 @@ func TestChatTurnOverLimitStillAnswersAndTellsUser(t *testing.T) {
 	}
 	for _, m := range saved.Messages {
 		if strings.Contains(m.Content, 长答) {
-			t.Fatal("超限正文被写进了库")
+			return
 		}
 	}
+	t.Fatal("persisted history did not contain the answer")
 }

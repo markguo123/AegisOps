@@ -276,7 +276,8 @@ describe('ChatView 全链路冒烟（协议 v2）', () => {
 
   it('新会话展示服务端授权范围，明确 namespace 与集群级资源边界', async () => {
     const emptySession = { ...SESSION, id: 'empty', name: '新会话', messageCount: 0, token: null }
-    installFetch([], [], [emptySession], undefined, undefined, snapshot(0, { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }))
+    const emptySnapshot = { ...snapshot(0), session_id: emptySession.id, turns: [] }
+    installFetch([], [], [emptySession], undefined, undefined, emptySnapshot)
     const wrapper = mount(ChatView, { attachTo: document.body })
     await vi.waitFor(() => expect(wrapper.find('.session-item').exists()).toBe(true))
     await wrapper.find('.session-item').trigger('click')

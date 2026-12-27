@@ -24,6 +24,7 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/authz"
 	"github.com/k8s-ai/k8s-ai/internal/config"
 	"github.com/k8s-ai/k8s-ai/internal/decision"
+	"github.com/k8s-ai/k8s-ai/internal/executionworker"
 	"github.com/k8s-ai/k8s-ai/internal/permission"
 	"github.com/k8s-ai/k8s-ai/internal/security"
 	"github.com/k8s-ai/k8s-ai/internal/service"
@@ -140,10 +141,12 @@ func (b *Broadcaster) broadcast(frame []byte) {
 
 // Server 是 Web chat HTTP 服务。
 type confirmationTicket struct {
-	operation audit.Operation
-	id        string
-	expires   time.Time
-	reply     chan string
+	workerSpec *store.ExecutionSpec
+	command    string
+	operation  audit.Operation
+	id         string
+	expires    time.Time
+	reply      chan string
 }
 
 type Server struct {
@@ -813,6 +816,37 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
 }
 
+// PublishRuntimeDelta only reaches current browser subscriptions.
+func (s *Server) PublishRuntimeDelta(ctx context.Context, id string, data sse.RuntimeDelta) {
+	s.mu.Lock()
+	b := s.broadcasters[id]
+	s.mu.Unlock()
+	if b == nil {
+		return
+	}
+	display, ok := s.chat.(chatDisplay)
+	if !ok {
+		return
+	}
+	snapshot, err := display.Snapshot(ctx, id, 1, data.TurnID)
+	if err != nil {
+		return
+	}
+	for _, item := range snapshot.Items {
+		m := item.Message
+		if m == nil || m.MessageID != data.Delta.MessageID || m.TurnID != data.TurnID ||
+			m.Status != sse.MessageStreaming || m.Role != "assistant" {
+			continue
+		}
+		for _, part := range m.Parts {
+			if part.PartID == data.Delta.PartID && part.Type == sse.PartText && data.Delta.Index >= part.LastIndex {
+				b.broadcast(sse.ControlFrameBytes(sse.ControlFrame{EventType: sse.FrameRuntimeDelta, SessionID: id, Data: data}))
+				return
+			}
+		}
+	}
+}
+
 // handleStream 以协议 v2 推送会话事件：无游标先发规范快照，有游标先补齐日志再订阅。
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -953,6 +987,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if !catchUp() {
+				return
+			}
+			if bytes.HasPrefix(frame, []byte("event: stream.delta\n")) && !write(frame) {
 				return
 			}
 		case <-heartbeat.C:
@@ -1260,7 +1297,15 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 				return "", nil, nil, fmt.Errorf("audit unavailable")
 			}
 			operation := audit.OperationFrom(ctx)
-			key, ch, done := s.newConfirmation(id, data.InteractionID, operation)
+			workerSpec, err := executionworker.FreezeChatExecution(ctx, store.ExecutionSpec{
+				ExecutionID: "exec_" + rand.Text(), SessionID: id, ActorID: caller.User.ID,
+				ToolCallID: data.ToolCallID, ApprovalID: data.InteractionID,
+				CredentialVersion: bound.CredentialVersion, Target: sess.Cluster,
+			}, data.Command)
+			if err != nil {
+				return "", nil, nil, err
+			}
+			key, ch, done := s.installConfirmation(id, data.InteractionID, operation, workerSpec, data.Command)
 			raw, _ := json.Marshal(data)
 			payload, _ := json.Marshal(map[string]any{"planSHA256": fmt.Sprintf("%x", sha256.Sum256(raw)), "sessionVersion": caller.User.SessionVersion, "credentialVersion": bound.CredentialVersion, "expiresAt": time.Now().UTC().Add(5 * time.Minute), "target": data.Target})
 			event := store.AuditEvent{Action: "approval.request", EventType: store.AuditEventApproval, SessionID: id, TurnID: operation.TurnID, StepID: operation.StepID, UserID: caller.User.ID, ClusterID: sess.Cluster, ApprovalID: key, Payload: string(payload), Operation: data.Operation, Risk: data.Risk, Status: "pending"}
@@ -1525,12 +1570,16 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	respond, ok := s.pending[id]
 	var operation audit.Operation
+	var workerSpec *store.ExecutionSpec
+	var approvedCommand string
 	if s.platform != nil {
 		ticket, exists := s.tickets[id]
 		ok = ok && exists && body.ApprovalID == ticket.id && time.Now().Before(ticket.expires)
 		if ok {
 			respond = ticket.reply
 			operation = ticket.operation
+			workerSpec = ticket.workerSpec
+			approvedCommand = ticket.command
 		}
 	}
 	s.mu.Unlock()
@@ -1553,7 +1602,7 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
 	if committer, exists := s.chat.(interface {
 		CommitApproval(context.Context, string, string, string, uint64) error
 	}); exists {
-		if err := committer.CommitApproval(r.Context(), id, body.ApprovalID, body.Choice, body.ExpectedRevision); err != nil {
+		if err := committer.CommitApproval(service.WithChatWorkerSpec(r.Context(), workerSpec, approvedCommand), id, body.ApprovalID, body.Choice, body.ExpectedRevision); err != nil {
 			status := http.StatusServiceUnavailable
 			if errors.Is(err, store.ErrChatHeadConflict) {
 				status = http.StatusConflict
@@ -1587,14 +1636,19 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) newConfirmation(sessionID, interactionID string, operations ...audit.Operation) (string, <-chan string, func()) {
+	var operation audit.Operation
+	if len(operations) != 0 {
+		operation = operations[0]
+	}
+	return s.installConfirmation(sessionID, interactionID, operation, nil, "")
+}
+
+func (s *Server) installConfirmation(sessionID, interactionID string, operation audit.Operation, workerSpec *store.ExecutionSpec, command string) (string, <-chan string, func()) {
 	id := interactionID
 	if id == "" {
 		id = rand.Text()
 	}
-	ticket := confirmationTicket{id: id, expires: time.Now().Add(5 * time.Minute), reply: make(chan string, 1)}
-	if len(operations) != 0 {
-		ticket.operation = operations[0]
-	}
+	ticket := confirmationTicket{id: id, expires: time.Now().Add(5 * time.Minute), reply: make(chan string, 1), operation: operation, workerSpec: workerSpec, command: command}
 	s.mu.Lock()
 	s.tickets[sessionID] = ticket
 	s.mu.Unlock()

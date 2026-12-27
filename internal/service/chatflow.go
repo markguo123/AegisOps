@@ -13,10 +13,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/k8s-ai/k8s-ai/internal/decision"
 	"github.com/k8s-ai/k8s-ai/internal/session"
 	"github.com/k8s-ai/k8s-ai/internal/sse"
 	"github.com/k8s-ai/k8s-ai/internal/store"
+	"modernc.org/sqlite"
 )
 
 // Chat 单一输出管道（方案 25 §4/§5.2）：每个会话一个有界顺序写队列。
@@ -179,6 +181,20 @@ func (s *chatService) Head(ctx context.Context, sessionID string) (uint64, uint6
 	return s.flow.Head(ctx, sessionID)
 }
 
+type chatWorkerSpecKey struct{}
+type chatWorkerApproval struct {
+	spec    store.ExecutionSpec
+	command string
+}
+
+// WithChatWorkerSpec carries the server-owned approval ticket, never request JSON.
+func WithChatWorkerSpec(ctx context.Context, spec *store.ExecutionSpec, command string) context.Context {
+	if spec == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, chatWorkerSpecKey{}, chatWorkerApproval{spec: *spec, command: command})
+}
+
 // CommitApproval records the public decision before the HTTP layer wakes the
 // approval waiter. The original permission checks still govern execution.
 func (s *chatService) CommitApproval(ctx context.Context, sessionID, interactionID, choice string, revision uint64) error {
@@ -201,6 +217,18 @@ func (s *chatService) CommitApproval(ctx context.Context, sessionID, interaction
 			executions, err := s.approvedInlineExecutions(sessionID, in, snap)
 			if err != nil {
 				return err
+			}
+			if ticket, ok := ctx.Value(chatWorkerSpecKey{}).(chatWorkerApproval); ok {
+				spec := ticket.spec
+				if ticket.command == "" || ticket.command != in.Command ||
+					choice != "yes" || len(executions) != 1 || spec.SessionID != sessionID ||
+					spec.ActorID != executions[0].UserID || spec.ToolCallID != executions[0].ToolCallID ||
+					spec.ApprovalID != in.InteractionID || executions[0].ToolName != "kubectl" ||
+					(spec.ToolName != "kubectl" && spec.ToolName != "scale_deployment") {
+					return store.ErrChatHeadConflict
+				}
+				executions[0].WorkerSpec = &spec
+				executions[0].ID = spec.ExecutionID
 			}
 			commit.Executions = executions
 		}
@@ -318,6 +346,13 @@ type chatWriter struct {
 }
 
 // SetRunCancel 绑定本轮运行的取消函数；输出失败时立即停止生成。
+func (w *chatWriter) BeginToolDispatch(ctx context.Context, toolCallID string) error {
+	if w.failed.Load() {
+		return errChatOutputUnavailable
+	}
+	return w.flow.store.BeginChatInlineDispatch(ctx, w.sessionID, toolCallID)
+}
+
 func (w *chatWriter) SetRunCancel(cancel func()) {
 	if w == nil {
 		return
@@ -475,13 +510,17 @@ func (w *chatWriter) handle(cmd flowCommand) error {
 }
 
 func (w *chatWriter) handleFinish(f *flowFinish) error {
+	// Persist buffered output before the independent terminal-status commit.
+	if err := w.flush(); err != nil {
+		return err
+	}
 	if f.turn != nil {
 		w.events = append(w.events,
 			sse.NewEvent(w.sessionID, f.turn.ID, sse.EventUsageUpdated, sse.UsageUpdatedData{
 				TurnID: f.turn.ID,
 				Usage: sse.TokenUsage{
 					PromptTokens: f.turn.Token.PromptTokens, CompletionTokens: f.turn.Token.CompletionTokens,
-					TotalTokens: f.turn.Token.TotalTokens,
+					TotalTokens:  f.turn.Token.TotalTokens,
 					CachedTokens: f.turn.Token.CachedTokens, ReasoningTokens: f.turn.Token.ReasoningTokens,
 				},
 			}),
@@ -492,7 +531,7 @@ func (w *chatWriter) handleFinish(f *flowFinish) error {
 				FinishedAt: f.turn.FinishedAt, FinalMessageID: f.finalMessageID,
 				Usage: sse.TokenUsage{
 					PromptTokens: f.turn.Token.PromptTokens, CompletionTokens: f.turn.Token.CompletionTokens,
-					TotalTokens: f.turn.Token.TotalTokens,
+					TotalTokens:  f.turn.Token.TotalTokens,
 					CachedTokens: f.turn.Token.CachedTokens, ReasoningTokens: f.turn.Token.ReasoningTokens,
 				},
 			}),
@@ -749,22 +788,34 @@ func (w *chatWriter) flush() error {
 		result store.ChatCommitResult
 		err    error
 	)
-	for attempt := 0; attempt < flowMaxAttempts; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), flowCommitWait)
+	ctx, cancel := context.WithTimeout(context.Background(), flowCommitWait)
+	defer cancel()
+	for attempt := 1; attempt <= flowMaxAttempts; attempt++ {
 		result, err = w.flow.store.CommitChat(ctx, commit)
-		cancel()
 		if err == nil {
 			break
 		}
-		if !errors.Is(err, store.ErrChatHeadConflict) {
+		conflict := errors.Is(err, store.ErrChatHeadConflict)
+		if !conflict && !retryableChatWrite(err) {
 			return fmt.Errorf("commit chat output: %w", err)
 		}
-		head, _, headErr := w.flow.store.ChatHead(context.Background(), w.sessionID)
-		if headErr != nil {
-			return fmt.Errorf("resolve chat head conflict: %w", headErr)
+		if attempt == flowMaxAttempts {
+			break
 		}
-		commit.ExpectedHead = head
-		w.head = head
+		timer := time.NewTimer(time.Duration(attempt) * 50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("retry chat output: %w", ctx.Err())
+		case <-timer.C:
+		}
+		if conflict {
+			head, _, headErr := w.flow.store.ChatHead(ctx, w.sessionID)
+			if headErr != nil {
+				return fmt.Errorf("resolve chat head conflict: %w", headErr)
+			}
+			commit.ExpectedHead = head
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("commit chat output after retries: %w", err)
@@ -779,6 +830,16 @@ func (w *chatWriter) flush() error {
 	// 只在 finish 提交成功后清理本轮 Turn 引用（普通提交保留以便后续事件）。
 	w.turn, w.modelSession = nil, nil
 	return nil
+}
+
+// Retry only database contention where the same ordered batch can be submitted again.
+func retryableChatWrite(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) {
+		return mysqlErr.Number == 1205 || mysqlErr.Number == 1213
+	}
+	var sqliteErr *sqlite.Error
+	return errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == 5 // SQLITE_BUSY
 }
 
 // ---- 事件载荷访问（值/指针兼容） ----

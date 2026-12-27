@@ -80,6 +80,7 @@ platform:
     trust_domain: aegisops.internal  # SPIFFE 信任域；改动会让已签发证书全部失效
     instance: ""              # 本 API 副本标识，留空取主机名
     names: []                 # 组件拨号用的额外主机名/IP（如 Service 名），进监听证书 SAN
+    api_stream_peers: []      # 其他 API 副本的 HTTPS 源地址，逐副本转发瞬态增量
 
   gateway:                    # V5 exec Gateway 独立进程（V5 S1）
     enabled: false            # 与 API 分进程部署才开启；Gateway 是唯一持有目标集群凭据的组件

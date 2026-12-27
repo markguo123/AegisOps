@@ -67,6 +67,13 @@ func (s *dbStore) submitExecutionResultTx(ctx context.Context, tx *sql.Tx, fence
 	if !until.Valid || !until.Time.After(now) || (status != "running" && status != "canceling") {
 		return nil, ErrExecutionClaimConflict
 	}
+	if input.OutputRef != "" {
+		artifact, err := s.lockArtifact(ctx, tx, input.OutputRef)
+		if err != nil || artifact.ExecutionID != fence.ExecutionID || artifact.Status != "complete" ||
+			!artifact.RetentionUntil.After(now) {
+			return nil, ErrExecutionResultConflict
+		}
+	}
 	var finishedAt any = now
 	switch input.Status {
 	case "succeeded", "failed", "canceled":
@@ -91,7 +98,7 @@ func (s *dbStore) submitExecutionResultTx(ctx context.Context, tx *sql.Tx, fence
 
 // AppendExecutionEvent accepts normalized, redacted event data. The first index is zero.
 func (s *dbStore) AppendExecutionEvent(ctx context.Context, fence ExecutionFence, input ExecutionEvent) (*ExecutionEvent, error) {
-	if input.EventID == "" || input.Type == "" || input.Index < 0 {
+	if input.EventID == "" || input.Type == "" || input.Type == "chat.inline.dispatch" || input.Index < 0 {
 		return nil, ErrExecutionEventOrderConflict
 	}
 	input.ExecutionID = fence.ExecutionID

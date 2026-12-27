@@ -38,15 +38,16 @@ func DefaultExecPodOptions() ExecPodOptions {
 type podExecKey struct{}
 
 type podExecPermit struct {
-	runner        *Runner
-	request       cmdplan.PodExecRequest
-	digest        [32]byte
-	requestDigest [32]byte
-	snapshot      string
-	approved      atomic.Bool
-	used          atomic.Bool
-	user, session string
-	rbacStatus    string
+	runner              *Runner
+	request             cmdplan.PodExecRequest
+	digest              [32]byte
+	requestDigest       [32]byte
+	snapshot            string
+	podUID, containerID string
+	approved            atomic.Bool
+	used                atomic.Bool
+	user, session       string
+	rbacStatus          string
 	// notes 是审批卡片必须披露的目标隔离信息。
 	notes []string
 }
@@ -111,6 +112,13 @@ func (r *Runner) PreparePodExec(ctx context.Context, req cmdplan.PodExecRequest,
 	requestDigest := execDigest(req)
 	planDigest := sha256.Sum256([]byte(fmt.Sprintf("%x\n%s\n%s\n%s\n%s\n%s", requestDigest, snapshot, user, session, r.kubeconfig, r.restConfig.Host)))
 	permit := &podExecPermit{runner: r, request: req, digest: planDigest, requestDigest: requestDigest, snapshot: snapshot, user: user, session: session, notes: disclosures}
+	permit.podUID = string(p.UID)
+	for _, status := range p.Status.ContainerStatuses {
+		if status.Name == req.Container && status.State.Running != nil {
+			permit.containerID = status.ContainerID
+			break
+		}
+	}
 	permit.rbacStatus = "unknown"
 	if e == nil && allowed {
 		permit.rbacStatus = "passed"
@@ -126,6 +134,18 @@ func (r *Runner) ApprovePodExec(ctx context.Context) (context.Context, error) {
 		return ctx, fmt.Errorf("POLICY_DENIED: invalid exec confirmation")
 	}
 	return ctx, nil
+}
+
+// PreparedPodExecBinding exposes only target identity from the trusted
+// approval context. It does not approve or consume the executor's permit.
+func PreparedPodExecBinding(ctx context.Context, actor, session string) (cmdplan.PodExecRequest, string, string, bool) {
+	p, ok := ctx.Value(podExecKey{}).(*podExecPermit)
+	if !ok || p.podUID == "" || p.containerID == "" || p.user != actor || p.session != session {
+		return cmdplan.PodExecRequest{}, "", "", false
+	}
+	request := p.request
+	request.Argv = append([]string(nil), request.Argv...)
+	return request, p.podUID, p.containerID, true
 }
 
 // PreparedPodExec returns a copy for an accurate, non-authoritative approval preview.

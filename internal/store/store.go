@@ -86,6 +86,11 @@ func IsReady(ctx context.Context, st Store) error {
 	if applied < expected {
 		return fmt.Errorf("%w: schema version %d < expected %d (run aopsctl db migrate)", ErrNotReady, applied, expected)
 	}
+	if db, ok := st.(*dbStore); ok && db.dialect.name() == "mysql" {
+		if err := db.checkChatColumnCapacity(ctx); err != nil {
+			return fmt.Errorf("%w: chat schema: %v", ErrNotReady, err)
+		}
+	}
 	return nil
 }
 

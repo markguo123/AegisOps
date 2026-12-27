@@ -66,14 +66,15 @@ type Options struct {
 
 // Plane is a started internal API listener plus its certificate maintenance.
 type Plane struct {
-	handler   *controlapi.Handler
-	tls       *controlapi.WorkloadTLS
-	authority controlapi.AuthorityProvider
-	registry  store.WorkloadIdentityStore
-	instance  string
-	spec      servingSpec
-	broadcast *notifications.Broadcaster
-	logger    *slog.Logger
+	outputExpiry func(context.Context, time.Time) error
+	handler      *controlapi.Handler
+	tls          *controlapi.WorkloadTLS
+	authority    controlapi.AuthorityProvider
+	registry     store.WorkloadIdentityStore
+	instance     string
+	spec         servingSpec
+	broadcast    *notifications.Broadcaster
+	logger       *slog.Logger
 
 	listener net.Listener
 	server   *http.Server
@@ -172,7 +173,12 @@ func New(ctx context.Context, opts Options) (*Plane, error) {
 	if err != nil {
 		return nil, err
 	}
+	relay, err := runtimeRelays(opts.Config.APIStreamPeers, workloadClient(spec.dir, workloadTLS.CurrentClientCAs))
+	if err != nil {
+		return nil, err
+	}
 	handler, err := controlapi.New(ledger, controlapi.Config{
+		RuntimeRelay:      relay,
 		Runtime:           &executioncontrol.RuntimeService{Store: runtimeStore, Authorizer: opts.Authorizer},
 		Authority:         &authority,
 		Instance:          instance,
@@ -186,7 +192,13 @@ func New(ctx context.Context, opts Options) (*Plane, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Plane{handler: handler, tls: workloadTLS, authority: authority, registry: registry, instance: instance, spec: spec, broadcast: broadcast, logger: logger}, nil
+	var outputExpiry func(context.Context, time.Time) error
+	if outputs, ok := opts.Store.(interface {
+		ExpireExecutionOutputs(context.Context, time.Time) error
+	}); ok {
+		outputExpiry = outputs.ExpireExecutionOutputs
+	}
+	return &Plane{outputExpiry: outputExpiry, handler: handler, tls: workloadTLS, authority: authority, registry: registry, instance: instance, spec: spec, broadcast: broadcast, logger: logger}, nil
 }
 
 // gatewayPeers turns the configured replica list into delivery targets. The
@@ -288,7 +300,12 @@ func (p *Plane) maintain(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
+			if p.outputExpiry != nil {
+				if err := p.outputExpiry(ctx, now); err != nil {
+					p.logger.Warn("execution output expiry failed", "error", err)
+				}
+			}
 			if err := refresh(ctx, p.authority, p.registry, p.instance, p.spec); err != nil {
 				p.logger.Warn("internal certificate maintenance failed", "error", err)
 			}

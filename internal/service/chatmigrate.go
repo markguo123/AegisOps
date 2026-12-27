@@ -28,6 +28,13 @@ func (s *chatService) EnsureChatDisplay(ctx context.Context, sessionID string) e
 	if !ok {
 		return nil
 	}
+	if err := s.ensureLegacyChatDisplay(ctx, cs, sessionID); err != nil {
+		return err
+	}
+	return cs.BackfillChatModelHistory(ctx, sessionID)
+}
+
+func (s *chatService) ensureLegacyChatDisplay(ctx context.Context, cs store.ChatStore, sessionID string) error {
 	migrated, err := cs.LegacyMigrated(ctx, sessionID)
 	if err != nil {
 		return err

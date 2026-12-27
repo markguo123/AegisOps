@@ -183,6 +183,9 @@ func (r *Runner) RunKubectl(ctx context.Context, command string) (Result, error)
 		return Result{Command: command, ExitCode: exitShellDisabled, Stderr: shellDisabledHint}, nil
 	}
 	argv := pc.Argv
+	if scale, ok := PreparedDeploymentScale(ctx, r.targetID); ok {
+		argv = append(argv, "--namespace="+scale.Namespace, "--resource-version="+scale.ResourceVersion)
+	}
 	if r.bin == "kubectl" {
 		if _, err := exec.LookPath("kubectl"); err != nil {
 			// 保留 "kubectl not found" 关键字：tools 层据此识别"环境缺二进制"并回

@@ -32,9 +32,10 @@ type ApprovedExecution struct {
 	UserID, ClusterID, ToolName string
 	Arguments                   json.RawMessage
 	Inline                      bool
+	WorkerSpec                  *ExecutionSpec
 }
 
-func insertApprovedExecution(ctx context.Context, tx *sql.Tx, c ChatCommit, e *ApprovedExecution, now time.Time) error {
+func (s *dbStore) insertApprovedExecution(ctx context.Context, tx *sql.Tx, c ChatCommit, e *ApprovedExecution, now time.Time) error {
 	if e == nil || e.ID == "" || e.ApprovalID == "" || e.ToolCallID == "" || e.UserID == "" ||
 		e.ClusterID == "" || e.ToolName == "" || !json.Valid(e.Arguments) {
 		return fmt.Errorf("commit execution: incomplete approved action")
@@ -49,6 +50,20 @@ func insertApprovedExecution(ctx context.Context, tx *sql.Tx, c ChatCommit, e *A
 	}
 	if !bound {
 		return fmt.Errorf("commit execution: missing matching approved interaction")
+	}
+	if e.WorkerSpec != nil {
+		spec := *e.WorkerSpec
+		var target struct {
+			ClusterID string `json:"clusterId"`
+		}
+		if json.Unmarshal([]byte(spec.Target), &target) != nil || target.ClusterID != e.ClusterID || !e.Inline || spec.SessionID != c.SessionID || spec.ActorID != e.UserID ||
+			spec.ExecutionID != e.ID || spec.ToolCallID != e.ToolCallID || spec.ApprovalID != e.ApprovalID ||
+			e.ToolName != "kubectl" || (spec.ToolName != "kubectl" && spec.ToolName != "scale_deployment") || spec.CredentialVersion == "" || spec.SpecDigest == "" {
+			return ErrApprovalConflict
+		}
+		// S3 owns the routing change. This frozen spec is never claimable
+		// while the current chat still has its inline dispatch permit.
+		return s.createCanonicalExecutionTx(ctx, tx, spec, "inline_approved")
 	}
 	status := "approved"
 	if e.Inline {
@@ -87,6 +102,9 @@ func updateInlineExecutions(ctx context.Context, tx *sql.Tx, c ChatCommit, now t
 			status = "needs_review"
 		default:
 			continue
+		}
+		if err := updateFrozenChatExecution(ctx, tx, c.SessionID, tool, status); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE tool_executions SET status=?
 			WHERE session_id=? AND tool_call_id=? AND status='inline_approved' AND claim_generation=0`,

@@ -63,6 +63,9 @@ func optionalExecutionText(value string) any {
 // Auto read-only executions must use CreateAutoReadExecution with a verifiable
 // server-side policy decision instead of a fabricated human approval.
 func (s *dbStore) CreateCanonicalExecution(ctx context.Context, spec ExecutionSpec, status string) error {
+	if status != "pending_approval" && status != "approved" {
+		return fmt.Errorf("invalid canonical execution status")
+	}
 	if spec.ApprovalKind == "auto_read" {
 		return fmt.Errorf("auto read-only execution requires a policy decision")
 	}

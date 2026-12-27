@@ -108,3 +108,20 @@ func TestOpenSQLiteUnusableDataPath(t *testing.T) {
 		})
 	}
 }
+
+func TestMySQLChatReadinessRejectsNarrowPayload(t *testing.T) {
+	ctx := context.Background()
+	s := openMySQLIsolated(t).(*dbStore)
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := IsReady(ctx, s); err != nil {
+		t.Fatalf("fresh migrated schema: %v", err)
+	}
+	if _, err := s.db.ExecContext(ctx, "ALTER TABLE chat_events MODIFY payload TEXT NOT NULL"); err != nil {
+		t.Fatal(err)
+	}
+	if err := IsReady(ctx, s); !errors.Is(err, ErrNotReady) || !strings.Contains(err.Error(), "chat_events.payload") {
+		t.Fatalf("narrow chat payload must fail readiness, got %v", err)
+	}
+}

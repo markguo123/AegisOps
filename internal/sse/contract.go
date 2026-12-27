@@ -42,12 +42,13 @@ const (
 	FrameSnapshot      EventType = "stream.snapshot"
 	FrameResetRequired EventType = "stream.reset_required"
 	FrameFatal         EventType = "stream.fatal"
+	FrameRuntimeDelta  EventType = "stream.delta"
 )
 
 // IsControlFrame 判断事件类型是否为连接控制帧。
 func IsControlFrame(t EventType) bool {
 	switch t {
-	case FrameSnapshot, FrameResetRequired, FrameFatal:
+	case FrameSnapshot, FrameResetRequired, FrameFatal, FrameRuntimeDelta:
 		return true
 	}
 	return false
@@ -328,24 +329,24 @@ type ToolCall struct {
 	ApprovalID      string     `json:"approval_id,omitempty"`
 	Status          ToolStatus `json:"status"`
 	// ResultClass 是四态展示语义（done/boundary/transient/error），由后端按真实结果计算。
-	ResultClass     string     `json:"result_class,omitempty"`
-	Ok              *bool      `json:"ok,omitempty"`
-	Result          string     `json:"result,omitempty"`
-	Summary         string     `json:"summary,omitempty"`
-	DisplayType     string     `json:"display_type,omitempty"`
-	DurationMs      int64      `json:"duration_ms,omitempty"`
-	Risk            string     `json:"risk,omitempty"`
-	Command         string     `json:"command,omitempty"`
-	Stdout          string     `json:"stdout,omitempty"`
-	Stderr          string     `json:"stderr,omitempty"`
-	ExitCode        int        `json:"exit_code,omitempty"`
-	ErrorCode       string     `json:"error_code,omitempty"`
-	Error           string     `json:"error,omitempty"`
-	Data            any        `json:"data,omitempty"`
-	ItemOrder       int64      `json:"item_order"`
-	Revision        uint64     `json:"revision"`
-	StartedAt       *time.Time `json:"started_at,omitempty"`
-	FinishedAt      *time.Time `json:"finished_at,omitempty"`
+	ResultClass string     `json:"result_class,omitempty"`
+	Ok          *bool      `json:"ok,omitempty"`
+	Result      string     `json:"result,omitempty"`
+	Summary     string     `json:"summary,omitempty"`
+	DisplayType string     `json:"display_type,omitempty"`
+	DurationMs  int64      `json:"duration_ms,omitempty"`
+	Risk        string     `json:"risk,omitempty"`
+	Command     string     `json:"command,omitempty"`
+	Stdout      string     `json:"stdout,omitempty"`
+	Stderr      string     `json:"stderr,omitempty"`
+	ExitCode    int        `json:"exit_code,omitempty"`
+	ErrorCode   string     `json:"error_code,omitempty"`
+	Error       string     `json:"error,omitempty"`
+	Data        any        `json:"data,omitempty"`
+	ItemOrder   int64      `json:"item_order"`
+	Revision    uint64     `json:"revision"`
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
 }
 
 // Interaction 是问题、审批、敏感读取的统一展示外壳。
@@ -417,9 +418,9 @@ type TurnView struct {
 	Error         string         `json:"error,omitempty"`
 	Usage         TokenUsage     `json:"usage"`
 	// 回合交付契约（D1/D8）：终态原因码、最后一次模型结束原因与工具调用数。
-	FinishReason   string     `json:"finish_reason,omitempty"`
-	TerminalReason string     `json:"terminal_reason,omitempty"`
-	ToolCalls      int        `json:"tool_calls,omitempty"`
+	FinishReason   string `json:"finish_reason,omitempty"`
+	TerminalReason string `json:"terminal_reason,omitempty"`
+	ToolCalls      int    `json:"tool_calls,omitempty"`
 	// 生产指标与导出（V4 P3 D8）：失败分类、审批等待与配置快照。
 	FailureCounts  map[string]int `json:"failure_counts,omitempty"`
 	Approvals      int            `json:"approvals,omitempty"`
@@ -427,9 +428,9 @@ type TurnView struct {
 	ConfigSnapshot string         `json:"config_snapshot,omitempty"`
 	TruncatedTools int            `json:"truncated_tools,omitempty"`
 	SynonymRetries int            `json:"synonym_retries,omitempty"`
-	StartedAt      *time.Time `json:"started_at,omitempty"`
-	FinishedAt     *time.Time `json:"finished_at,omitempty"`
-	Revision       uint64     `json:"revision"`
+	StartedAt      *time.Time     `json:"started_at,omitempty"`
+	FinishedAt     *time.Time     `json:"finished_at,omitempty"`
+	Revision       uint64         `json:"revision"`
 }
 
 // Item 是快照中的规范条目（带 type 判别）。
@@ -568,6 +569,15 @@ type FatalData struct {
 	Code      string `json:"code"`
 	Message   string `json:"message"`
 	Retryable bool   `json:"retryable"`
+}
+
+// RuntimeDelta is a delivery hint, outside the durable session sequence.
+type RuntimeDelta struct {
+	RunID      string           `json:"run_id"`
+	TurnID     string           `json:"turn_id"`
+	Generation int64            `json:"generation"`
+	Seq        uint64           `json:"seq"`
+	Delta      MessageDeltaData `json:"delta"`
 }
 
 // ControlFrame 是连接控制帧（不占用持久业务 seq）。

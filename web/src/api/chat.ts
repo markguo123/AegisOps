@@ -6,6 +6,8 @@
  * 完成（历史快照与实时事件共用同一份状态）。
  */
 
+import { createParser } from 'eventsource-parser'
+
 export const CHAT_PROTOCOL_VERSION = 2
 
 export interface ChatTokenUsage {
@@ -255,7 +257,16 @@ export interface ChatDeltaData {
   delta: string
 }
 
+export interface ChatRuntimeDelta {
+  run_id: string
+  turn_id: string
+  generation: number
+  seq: number
+  delta: ChatDeltaData
+}
+
 export type ChatFrame =
+  | { kind: 'runtime_delta'; data: ChatRuntimeDelta }
   | { kind: 'snapshot'; snapshot: ChatSnapshot }
   | { kind: 'event'; event: ChatEvent }
   | { kind: 'reset_required'; reason: string }
@@ -269,6 +280,11 @@ export function normalizeChatFrame(payload: unknown): ChatFrame | null {
   }
   const record = payload as Record<string, unknown>
   const type = record.event_type
+  if (type === 'stream.delta') {
+    const data = record.data as ChatRuntimeDelta | undefined
+    if (!data || !data.delta || !Number.isSafeInteger(data.seq) || !Number.isSafeInteger(data.generation)) return null
+    return { kind: 'runtime_delta', data }
+  }
   if (type === 'stream.snapshot') {
     return { kind: 'snapshot', snapshot: record.data as ChatSnapshot }
   }
@@ -301,54 +317,6 @@ export interface ChatStreamOptions {
   onFrame: (frame: ChatFrame) => void
 }
 
-function parseSseChunk(chunk: string): { data: string | null; id: string | null } {
-  const data: string[] = []
-  let id: string | null = null
-  for (const line of chunk.split(/\r?\n/)) {
-    if (line.startsWith('data:')) {
-      data.push(line.replace(/^data:\s?/, ''))
-    } else if (line.startsWith('id:')) {
-      id = line.replace(/^id:\s?/, '').trim()
-    }
-  }
-  return { data: data.length ? data.join('\n') : null, id }
-}
-
-async function* readSseFrames(response: Response, onActivity?: () => void): AsyncGenerator<{ data: string; id: string | null }> {
-  const reader = response.body?.getReader()
-  if (!reader) {
-    return
-  }
-  const decoder = new TextDecoder()
-  let buffer = ''
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) {
-      break
-    }
-    onActivity?.()
-    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
-    let boundary = buffer.indexOf('\n\n')
-    while (boundary >= 0) {
-      const raw = buffer.slice(0, boundary)
-      buffer = buffer.slice(boundary + 2)
-      const parsed = parseSseChunk(raw)
-      // 注释心跳（`: keep-alive`）没有 data，不推进游标。
-      if (parsed.data !== null) {
-        yield { data: parsed.data, id: parsed.id }
-      }
-      boundary = buffer.indexOf('\n\n')
-    }
-  }
-  const tail = decoder.decode().replace(/\r\n/g, '\n')
-  if (tail) {
-    const parsed = parseSseChunk(tail)
-    if (parsed.data !== null) {
-      yield { data: parsed.data, id: parsed.id }
-    }
-  }
-}
-
 export class ChatStreamError extends Error {
   constructor(
     message: string,
@@ -376,20 +344,35 @@ export async function fetchChatStream(
     throw new ChatStreamError(`stream request failed with status ${response.status}`, response.status)
   }
   options.onOpen?.()
-  for await (const frame of readSseFrames(response, options.onActivity)) {
-    if (options.signal.aborted) {
-      return
+  const reader = response.body?.getReader()
+  if (!reader) return
+  const decoder = new TextDecoder()
+  const parser = createParser({
+    onEvent({ data }) {
+      if (options.signal.aborted) return
+      let payload: unknown
+      try {
+        payload = JSON.parse(data) as unknown
+      } catch {
+        return
+      }
+      const frame = normalizeChatFrame(payload)
+      if (frame) options.onFrame(frame)
+    },
+  })
+  try {
+    while (!options.signal.aborted) {
+      const { done, value } = await reader.read()
+      if (done) {
+        parser.feed(decoder.decode())
+        return
+      }
+      options.onActivity?.()
+      parser.feed(decoder.decode(value, { stream: true }))
     }
-    let payload: unknown
-    try {
-      payload = JSON.parse(frame.data) as unknown
-    } catch {
-      continue
-    }
-    const normalized = normalizeChatFrame(payload)
-    if (normalized) {
-      options.onFrame(normalized)
-    }
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
 }
 

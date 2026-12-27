@@ -27,7 +27,7 @@ func (h *Handler) runtimeRequest(w http.ResponseWriter, r *http.Request, identit
 		h.claimRun(w, r, identity)
 		return
 	}
-	if r.Method == http.MethodGet && len(parts) == 3 && parts[1] == "executions" && token(parts[0]) && token(parts[2]) {
+	if r.Method == http.MethodGet && (len(parts) == 3 || len(parts) == 4 && parts[3] == "output") && parts[1] == "executions" && token(parts[0]) && token(parts[2]) {
 		values, err := url.ParseQuery(r.URL.RawQuery)
 		generation, parseErr := strconv.ParseInt(values.Get("claimGeneration"), 10, 64)
 		if err != nil || parseErr != nil || generation <= 0 || len(values) != 1 || len(values["claimGeneration"]) != 1 {
@@ -46,6 +46,10 @@ func (h *Handler) runtimeRequest(w http.ResponseWriter, r *http.Request, identit
 			runtimeFailure(w, r, err)
 			return
 		}
+		if len(parts) == 4 {
+			h.readExecutionOutput(w, r, ctx, parts[2], view)
+			return
+		}
 		reply(w, r, 200, view, nil)
 		return
 	}
@@ -54,6 +58,10 @@ func (h *Handler) runtimeRequest(w http.ResponseWriter, r *http.Request, identit
 		return
 	}
 	runID, action := parts[0], parts[1]
+	if r.Method == http.MethodPost && action == "stream" {
+		h.runtimeStream(w, r, identity, runID)
+		return
+	}
 	if r.Method == "GET" && action == "checkpoint" {
 		values, parseErr := url.ParseQuery(r.URL.RawQuery)
 		query, err := strconv.ParseInt(values.Get("claimGeneration"), 10, 64)
@@ -81,28 +89,37 @@ func (h *Handler) runtimeRequest(w http.ResponseWriter, r *http.Request, identit
 		return
 	}
 	var input struct {
-		Generation       int64           `json:"claimGeneration"`
-		CommandID        string          `json:"commandId,omitempty"`
-		LeaseSeconds     int             `json:"leaseSeconds,omitempty"`
-		ExpectedCursor   int64           `json:"expectedCursor,omitempty"`
-		ExpectedRevision *int64          `json:"expectedRevision,omitempty"`
-		Checkpoint       json.RawMessage `json:"checkpoint,omitempty"`
-		WaitReason       string          `json:"waitReason,omitempty"`
-		GoalVersion      *int64          `json:"goalVersion,omitempty"`
-		StepChanges      json.RawMessage `json:"stepChanges,omitempty"`
-		Verification     json.RawMessage `json:"verification,omitempty"`
-		NextCheckAt      *time.Time      `json:"nextCheckAt,omitempty"`
-		Deadline         *time.Time      `json:"deadline,omitempty"`
-		BudgetUsed       *int            `json:"budgetUsed,omitempty"`
-		Status           string          `json:"status,omitempty"`
-		Summary          string          `json:"summary,omitempty"`
-		EvidenceRefs     []string        `json:"evidenceRefs,omitempty"`
+		Generation       int64                  `json:"claimGeneration"`
+		ChatText         *store.RuntimeChatText `json:"chatText,omitempty"`
+		CommandID        string                 `json:"commandId,omitempty"`
+		LeaseSeconds     int                    `json:"leaseSeconds,omitempty"`
+		ExpectedCursor   int64                  `json:"expectedCursor,omitempty"`
+		ExpectedRevision *int64                 `json:"expectedRevision,omitempty"`
+		Checkpoint       json.RawMessage        `json:"checkpoint,omitempty"`
+		WaitReason       string                 `json:"waitReason,omitempty"`
+		GoalVersion      *int64                 `json:"goalVersion,omitempty"`
+		StepChanges      json.RawMessage        `json:"stepChanges,omitempty"`
+		Verification     json.RawMessage        `json:"verification,omitempty"`
+		NextCheckAt      *time.Time             `json:"nextCheckAt,omitempty"`
+		Deadline         *time.Time             `json:"deadline,omitempty"`
+		BudgetUsed       *int                   `json:"budgetUsed,omitempty"`
+		Status           string                 `json:"status,omitempty"`
+		Summary          string                 `json:"summary,omitempty"`
+		EvidenceRefs     []string               `json:"evidenceRefs,omitempty"`
 	}
-	if !decode(w, r, &input) {
+	limit := int64(32 << 10)
+	if action == "checkpoint" && r.Method == http.MethodPut {
+		limit = 2 << 20
+	}
+	if !decodeLimit(w, r, &input, limit) {
 		return
 	}
 	if input.CommandID != "" && (action != "checkpoint" || input.CommandID != r.Header.Get("Idempotency-Key")) {
 		fail(w, r, 400, "INVALID_ARGUMENT", "检查点 commandId 必须与 Idempotency-Key 一致")
+		return
+	}
+	if input.ChatText != nil && (action != "checkpoint" || !token(input.ChatText.MessageID) || !token(input.ChatText.PartID)) {
+		fail(w, r, 400, "INVALID_ARGUMENT", "正文检查点标识无效")
 		return
 	}
 	if input.Generation <= 0 || input.ExpectedCursor < 0 || input.ExpectedRevision != nil && (*input.ExpectedRevision <= 0 || action != "checkpoint") ||
@@ -182,7 +199,7 @@ func (h *Handler) runtimeRequest(w http.ResponseWriter, r *http.Request, identit
 			}
 		}
 		options := store.RunCheckpointInput{
-			ExpectedCursor: input.ExpectedCursor, Checkpoint: string(input.Checkpoint),
+			ExpectedCursor: input.ExpectedCursor, Checkpoint: store.RedactJSONPayload(string(input.Checkpoint)), ChatText: input.ChatText,
 			StepChanges: input.StepChanges, EvidenceRefs: input.EvidenceRefs, Verification: input.Verification,
 			WaitReason: input.WaitReason, NextCheckAt: input.NextCheckAt, Deadline: input.Deadline, BudgetUsed: input.BudgetUsed,
 		}

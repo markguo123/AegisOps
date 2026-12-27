@@ -31,19 +31,44 @@ func startMessage(id, partID string, order int64) *sse.Message {
 }
 
 func TestRecoverInterruptedChat(t *testing.T) {
-	cs := chatStoreOf(t)
+	testRecoverInterruptedChat(t, newTestStore(t).(*dbStore))
+}
+
+func TestRecoverInterruptedChatMySQL(t *testing.T) {
+	cs := openMySQLIsolated(t).(*dbStore)
+	if err := cs.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	testRecoverInterruptedChat(t, cs)
+}
+
+func testRecoverInterruptedChat(t *testing.T, cs *dbStore) {
+	t.Helper()
 	ctx := context.Background()
+	message := startMessage("partial", "p1", 2)
+	message.TurnID = "turn"
+	approval := &sse.Interaction{InteractionID: "approval", TurnID: "turn", ToolCallID: "call", Kind: sse.InteractionApproval, Status: sse.InteractionApproved}
 	_, err := cs.CommitChat(ctx, ChatCommit{
 		SessionID: "restart", CommandID: "waiting",
+		Messages:     []*sse.Message{message},
+		Deltas:       []ChatDelta{{MessageID: "partial", PartID: "p1", Text: "partial answer"}},
 		Turn:         &session.Turn{ID: "turn", SessionID: "restart", Status: session.TurnWaiting},
-		Interactions: []*sse.Interaction{{InteractionID: "question", TurnID: "turn", Kind: sse.InteractionQuestion, Status: sse.InteractionPending}},
+		Interactions: []*sse.Interaction{{InteractionID: "question", TurnID: "turn", Kind: sse.InteractionQuestion, Status: sse.InteractionPending}, approval},
+		Tools:        []*sse.ToolCall{{ToolCallID: "call", TurnID: "turn", Name: "kubectl", Status: sse.ToolRunning}},
+		Executions:   []*ApprovedExecution{{ID: "execution", ApprovalID: "approval", ToolCallID: "call", UserID: "owner", ClusterID: "cluster", ToolName: "kubectl", Arguments: []byte("{}"), Inline: true}},
 		Events:       []sse.Event{sse.NewEvent("restart", "turn", sse.EventTurnStatus, sse.TurnStatusData{TurnID: "turn", Status: sse.TurnWaiting})},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	recovery := cs.(interface{ RecoverChatRuns(context.Context) error })
-	if err := recovery.RecoverChatRuns(ctx); err != nil {
+	trigger := "CREATE TRIGGER fail_chat_commit BEFORE INSERT ON chat_commits BEGIN SELECT RAISE(ABORT, 'injected normal write failure'); END"
+	if cs.dialect.name() == "mysql" {
+		trigger = "CREATE TRIGGER fail_chat_commit BEFORE INSERT ON chat_commits FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected normal write failure'"
+	}
+	if _, err := cs.db.ExecContext(ctx, trigger); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.RecoverChatRuns(ctx); err != nil {
 		t.Fatal(err)
 	}
 	snap, err := cs.ChatSnapshot(ctx, "restart", 30)
@@ -53,11 +78,29 @@ func TestRecoverInterruptedChat(t *testing.T) {
 	if len(snap.Turns) != 1 || snap.Turns[0].Status != sse.TurnFailed {
 		t.Fatalf("stale run: %+v", snap)
 	}
-	if len(snap.Items) != 1 || snap.Items[0].Interaction.Status != sse.InteractionInvalidated {
-		t.Fatalf("stale question: %+v", snap.Items)
+	var interrupted, invalidated bool
+	for _, item := range snap.Items {
+		if in := item.Interaction; in != nil && in.InteractionID == "question" {
+			invalidated = in.Status == sse.InteractionInvalidated
+		}
+		if msg := item.Message; msg != nil && len(msg.Parts) == 1 {
+			interrupted = msg.Status == sse.MessageInterrupted && msg.Parts[0].Text == "partial answer"
+		}
 	}
-	if err := recovery.RecoverChatRuns(ctx); err != nil {
+	if !interrupted || !invalidated {
+		t.Fatalf("recovery lost output or left pending interaction: %+v", snap.Items)
+	}
+	if err := cs.RecoverChatRuns(ctx); err != nil {
 		t.Fatal(err)
+	}
+	var status string
+	var delivered *time.Time
+	if err := cs.db.QueryRowContext(ctx, `SELECT e.status, o.delivered_at FROM tool_executions e
+		JOIN tool_execution_outbox o ON e.execution_id = o.execution_id WHERE e.execution_id = ?`, "execution").Scan(&status, &delivered); err != nil {
+		t.Fatal(err)
+	}
+	if status != "needs_review" || delivered == nil {
+		t.Fatalf("interrupted execution was not closed for reconciliation: status=%s delivered=%v", status, delivered)
 	}
 	head, _, _ := cs.ChatHead(ctx, "restart")
 	if head != snap.Cursor {

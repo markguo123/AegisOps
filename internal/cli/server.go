@@ -161,6 +161,11 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("assemble internal control plane: %w", err)
 				}
+				if cfg.Platform.Blobs.Enabled() {
+					if outputs, ok := st.(store.ExecutionOutputStore); ok {
+						internalPlane.Handler().SetExecutionOutputStorage(outputs, blobGW)
+					}
+				}
 				failures := make(chan error, 1)
 				go func() { failures <- internalPlane.Run(runCtx) }()
 				internalPlaneErr = failures
@@ -250,6 +255,9 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 					}
 					return names, nil
 				})
+			if internalPlane != nil {
+				internalPlane.Handler().SetRuntimeDeltaPublisher(chatAPI.PublishRuntimeDelta)
+			}
 			sessionHandler := server.CORS(server.DefaultCORS())(
 				server.RequestID(chatAPI.AuthenticatedHandler(authSvc.RecheckToken)),
 			)
@@ -339,7 +347,7 @@ func prepareServerStore(ctx context.Context, st store.Store, skipMigrations bool
 	if err := st.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate store: %w", err)
 	}
-	return nil
+	return store.IsReady(ctx, st)
 }
 
 // newRootHandler 组装顶层路由（P6.11 / D-26）：

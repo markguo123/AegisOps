@@ -347,10 +347,11 @@ type PlatformGatewayConfig struct {
 // 能签发，因此本进程在 state_dir 里维护 ca.crt/server.crt/server.key 并在
 // 半寿命时自签续期；state_dir 必须落在持久卷上，否则重启会带出新的服务证书。
 type PlatformInternalConfig struct {
-	Enabled     bool   `mapstructure:"enabled"`
-	Addr        string `mapstructure:"addr"`
-	StateDir    string `mapstructure:"state_dir"`
-	TrustDomain string `mapstructure:"trust_domain"`
+	APIStreamPeers []string `mapstructure:"api_stream_peers"`
+	Enabled        bool     `mapstructure:"enabled"`
+	Addr           string   `mapstructure:"addr"`
+	StateDir       string   `mapstructure:"state_dir"`
+	TrustDomain    string   `mapstructure:"trust_domain"`
 	// Instance 标识本 API 副本；空值取主机名。工作负载主体形如
 	// spiffe://{trust_domain}/api/api/{instance}。
 	Instance string `mapstructure:"instance"`

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -100,6 +101,12 @@ func (s *dbStore) ExpireArtifact(ctx context.Context, artifactID string) error {
 		case "expired":
 			return nil
 		case "pending", "complete":
+			if a.Status == "complete" && a.Path == executionOutputPath && strings.HasPrefix(a.ArtifactID, "output-") {
+				t := &Tx{tx: tx, dialect: s.dialect}
+				if err := t.Release(ctx, a.ObjectRef); err != nil {
+					return err
+				}
+			}
 			return executionAffected(ErrArtifactConflict, tx.ExecContext, ctx,
 				"UPDATE artifacts SET status='expired' WHERE artifact_id=? AND status IN ('pending','complete')", artifactID)
 		default:

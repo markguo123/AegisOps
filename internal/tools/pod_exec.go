@@ -43,7 +43,17 @@ func (t *kubectlTool) PreparedApproval(ctx context.Context, input json.RawMessag
 			return preparedPodExecApproval(ctx, t.runner, req)
 		}
 	}
-	return t.PreviewApproval(input)
+	plan := t.PreviewApproval(input)
+	if runner, ok := t.runner.(interface {
+		PreparedScale(context.Context) (executor.DeploymentScaleBinding, bool)
+	}); ok {
+		if scale, ok := runner.PreparedScale(ctx); ok {
+			plan.Title, plan.Operation = "调整 Deployment 副本数", "scale"
+			plan.Target = ApprovalTarget{Namespace: scale.Namespace, Group: "apps", Version: "v1", Kind: "Deployment", Name: scale.Name}
+			plan.Summary = fmt.Sprintf("调整到 %d 个副本。目标发生变化后，本次批准将失效。", scale.Replicas)
+		}
+	}
+	return plan
 }
 
 type PodExecRunner interface {

@@ -75,6 +75,7 @@ func (s *dbStore) ReviseGoalVersion(ctx context.Context, goalID string, expected
 // RunCheckpointInput carries the optional advancement fields accepted by the
 // Runtime checkpoint API. Zero values keep legacy checkpoint behavior.
 type RunCheckpointInput struct {
+	ChatText       *RuntimeChatText
 	ExpectedCursor int64
 	Checkpoint     string
 	GoalVersion    int64
@@ -142,6 +143,11 @@ func (s *dbStore) WriteRunCheckpointOptions(ctx context.Context, key ExecutionRe
 			}
 			if head.GoalVersion != runGoalVersion || (head.ActiveRunID != "" && head.ActiveRunID != fence.RunID) {
 				return nil, ErrGoalVersionConflict
+			}
+		}
+		if input.ChatText != nil {
+			if err := s.checkpointChatText(ctx, tx, fence.RunID, sessionID, *input.ChatText, now); err != nil {
+				return nil, err
 			}
 		}
 		cursor++

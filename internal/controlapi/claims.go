@@ -15,10 +15,12 @@ import (
 	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/executioncontrol"
+	"github.com/k8s-ai/k8s-ai/internal/sse"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
 
 type Config struct {
+	RuntimeRelay      func(context.Context, RuntimeRelay)
 	Runtime           *executioncontrol.RuntimeService
 	Authority         *AuthorityProvider
 	Instance          string
@@ -34,18 +36,22 @@ type Config struct {
 }
 
 type Handler struct {
-	runtime    *executioncontrol.RuntimeService
-	authority  *AuthorityProvider
-	instance   string
-	ledger     store.ExecutionClaimAPIStore
-	ca         *x509.CertPool
-	domain     string
-	active     CertificateActive
-	currentCAs func(context.Context) (*x509.CertPool, error)
-	control    *executioncontrol.Service
-	serving    map[string]bool
-	mu         sync.Mutex
-	wake       map[string]chan struct{}
+	runtimeRelay func(context.Context, RuntimeRelay)
+	outputStore  store.ExecutionOutputStore
+	outputBlobs  executionBlobs
+	runtimeDelta func(context.Context, string, sse.RuntimeDelta)
+	runtime      *executioncontrol.RuntimeService
+	authority    *AuthorityProvider
+	instance     string
+	ledger       store.ExecutionClaimAPIStore
+	ca           *x509.CertPool
+	domain       string
+	active       CertificateActive
+	currentCAs   func(context.Context) (*x509.CertPool, error)
+	control      *executioncontrol.Service
+	serving      map[string]bool
+	mu           sync.Mutex
+	wake         map[string]chan struct{}
 }
 
 // New fails closed until internal CA trust and authoritative enrollment checks
@@ -57,7 +63,7 @@ func New(ledger store.ExecutionClaimAPIStore, cfg Config) (*Handler, error) {
 	if cfg.Authority != nil && cfg.CurrentClientCAs == nil {
 		cfg.CurrentClientCAs = cfg.Authority.CurrentClientCAs
 	}
-	return &Handler{ledger: ledger, runtime: cfg.Runtime, authority: cfg.Authority, instance: cfg.Instance, ca: cfg.ClientCAs.Clone(), domain: cfg.TrustDomain, active: cfg.CertificateActive, currentCAs: cfg.CurrentClientCAs, control: cfg.ExecutionControl,
+	return &Handler{ledger: ledger, runtimeRelay: cfg.RuntimeRelay, runtime: cfg.Runtime, authority: cfg.Authority, instance: cfg.Instance, ca: cfg.ClientCAs.Clone(), domain: cfg.TrustDomain, active: cfg.CertificateActive, currentCAs: cfg.CurrentClientCAs, control: cfg.ExecutionControl,
 		serving: servingSet(cfg.ServingNames),
 		wake:    map[string]chan struct{}{"cluster_tool": make(chan struct{}), "sandbox": make(chan struct{}), "host": make(chan struct{}), "runtime": make(chan struct{})}}, nil
 }
@@ -154,6 +160,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if id.Role == "api" && r.Method == http.MethodPost && r.URL.Path == "/internal/v1/runtime-stream/relay" {
+		h.receiveRuntimeRelay(w, r)
+		return
+	}
 	gatewayConsume := id.Role == "gateway" && strings.HasPrefix(r.URL.Path, "/internal/v1/start-permits/") && strings.HasSuffix(r.URL.Path, "/consume")
 	gatewayAuthorize := id.Role == "gateway" && strings.HasPrefix(r.URL.Path, "/internal/v1/access-leases/") && strings.HasSuffix(r.URL.Path, "/authorize")
 	gatewayDispatch := id.Role == "gateway" && strings.HasPrefix(r.URL.Path, "/internal/v1/access-leases/") && strings.HasSuffix(r.URL.Path, "/dispatch")
@@ -171,6 +181,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet && executorFor(id.Role) != "" && strings.HasPrefix(r.URL.Path, "/internal/v1/executions/") {
 		h.executionView(w, r, id)
+		return
+	}
+	if r.Method == http.MethodPost && executorFor(id.Role) != "" && strings.HasPrefix(r.URL.Path, "/internal/v1/executions/") && strings.HasSuffix(r.URL.Path, "/output") {
+		pathID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/internal/v1/executions/"), "/output")
+		if !token(pathID) || !token(r.Header.Get("X-Request-ID")) || r.URL.EscapedPath() != r.URL.Path {
+			fail(w, r, 400, "INVALID_ARGUMENT", "结果上传标识无效")
+			return
+		}
+		h.uploadExecutionOutput(w, r, id, pathID)
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -269,7 +288,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, dst any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+	return decodeLimit(w, r, dst, 32<<10)
+}
+
+func decodeLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	err := d.Decode(dst)

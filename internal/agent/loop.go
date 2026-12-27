@@ -1563,6 +1563,17 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 		}
 	}
 	a.flowTurnStatus(ctx, sse.TurnRunning, "", sse.ActivityExecuting, "")
+	_, _, _, preparedPod := executor.PreparedPodExecBinding(execCtx, a.Session.UserID, a.Session.ID)
+	_, preparedScale := executor.PreparedDeploymentScale(execCtx, a.Session.Cluster)
+	if preparedPod || preparedScale {
+		if flow, ok := a.Flow.(interface {
+			BeginToolDispatch(context.Context, string) error
+		}); ok {
+			if err := flow.BeginToolDispatch(execCtx, call.ID); err != nil {
+				return tools.ResultErrorWithCode(tools.ErrorPolicyDenied, "执行记录无法确认，命令未派发")
+			}
+		}
+	}
 	executionStarted = true
 	tr, err := t.Execute(execCtx, call.Arguments)
 	if err != nil {
