@@ -54,9 +54,19 @@ func (s *SkillPlatform) SeedBuiltins(ctx context.Context) error {
 // Reload 从 SkillStore 重建内存 registry：仅 enabled 的 Skill 进入命中表；
 // disabled 记录仍保留在 Store 供管理读取。
 func (s *SkillPlatform) Reload(ctx context.Context) error {
-	recs, err := s.store.List(ctx)
+	reg, err := ReadEnabledSkillRegistry(ctx, s.store)
 	if err != nil {
-		return fmt.Errorf("skills: list store: %w", err)
+		return err
+	}
+	s.reg = reg
+	return nil
+}
+
+// ReadEnabledSkillRegistry reads the authoritative enabled set across API replicas.
+func ReadEnabledSkillRegistry(ctx context.Context, source store.SkillStore) (skills.Registry, error) {
+	recs, err := source.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("skills: list store: %w", err)
 	}
 	reg := skills.New()
 	for _, rec := range recs {
@@ -64,11 +74,10 @@ func (s *SkillPlatform) Reload(ctx context.Context) error {
 			continue
 		}
 		if err := reg.Register(rec.Spec); err != nil {
-			return fmt.Errorf("skills: load %s: %w", rec.Name, err)
+			return nil, fmt.Errorf("skills: load %s: %w", rec.Name, err)
 		}
 	}
-	s.reg = reg
-	return nil
+	return reg, nil
 }
 
 // Registry 返回当前只读 Skill registry（供 create_resource / 工具路径消费）。

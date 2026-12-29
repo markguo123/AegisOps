@@ -41,7 +41,7 @@ func New(api *controlclient.Client, instance string, engine Engine) (*Runner, er
 	if chat, ok := engine.(*GeneralEngine); ok {
 		capability = "agent.general.v1"
 		if chat.API != nil {
-			capability = "agent.chat.v1"
+			capability = "agent.chat.skills.v1"
 		}
 	}
 	return &Runner{api: api, instance: instance, engine: engine, capability: capability}, nil

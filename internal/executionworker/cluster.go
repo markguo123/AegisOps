@@ -6,25 +6,32 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/authz"
 	"github.com/k8s-ai/k8s-ai/internal/executor"
+	"github.com/k8s-ai/k8s-ai/internal/model"
 	"github.com/k8s-ai/k8s-ai/internal/store"
+	"github.com/k8s-ai/k8s-ai/internal/workloadidentity"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 )
 
 var errUnsupportedClusterSpec = errors.New("unsupported cluster execution specification")
 
-type deploymentTarget struct {
-	ClusterID       string `json:"clusterId"`
-	Namespace       string `json:"namespace"`
-	Kind            string `json:"kind"`
-	Group           string `json:"group"`
-	Resource        string `json:"resource"`
-	Name            string `json:"name"`
-	UID             string `json:"uid"`
-	ResourceVersion string `json:"resourceVersion"`
+type clusterObjectTarget struct {
+	EventQuery      model.KubernetesEventQuery `json:"-"`
+	ClusterID       string                     `json:"clusterId"`
+	Namespace       string                     `json:"namespace"`
+	Kind            string                     `json:"kind"`
+	Group           string                     `json:"group"`
+	Resource        string                     `json:"resource"`
+	Name            string                     `json:"name"`
+	InvolvedUID     string                     `json:"involvedUid,omitempty"`
+	InvolvedName    string                     `json:"involvedName,omitempty"`
+	Prefix          string                     `json:"prefix,omitempty"`
+	UID             string                     `json:"uid"`
+	ResourceVersion string                     `json:"resourceVersion"`
 }
 
 func decodeObject(raw string, dst any) bool {
@@ -36,26 +43,67 @@ func decodeObject(raw string, dst any) bool {
 	return decoder.Decode(dst) == nil && decoder.Decode(new(any)) == io.EOF
 }
 
-func deploymentSpec(spec store.ExecutionSpec) (deploymentTarget, *int32, error) {
-	var target deploymentTarget
-	var args struct{ Replicas *int32 }
-	if spec.ExecutorType == "cluster_tool" && spec.ToolVersion == "1" && decodeObject(spec.Target, &target) && decodeObject(spec.Arguments, &args) &&
-		target.ClusterID != "" && target.Namespace != "" && target.Name != "" && target.Kind == "Deployment" && target.Group == "apps" && target.Resource == "deployments" {
-		switch spec.ToolName {
-		case "get_deployment":
-			if args.Replicas == nil {
-				return target, nil, nil
-			}
-		case "scale_deployment":
-			if args.Replicas != nil && *args.Replicas >= 0 && target.UID != "" && target.ResourceVersion != "" {
-				return target, args.Replicas, nil
-			}
+func clusterObjectSpec(spec store.ExecutionSpec) (clusterObjectTarget, *int32, error) {
+	var target clusterObjectTarget
+	var args struct {
+		Replicas   *int32
+		EventQuery *model.KubernetesEventQuery
+	}
+	if spec.ExecutorType != "cluster_tool" || spec.ToolVersion != "1" ||
+		!decodeObject(spec.Target, &target) || !decodeObject(spec.Arguments, &args) ||
+		target.ClusterID == "" || target.Namespace == "" || (target.Name == "" && spec.ToolName != "get_pods" && spec.ToolName != "get_events") {
+		return target, nil, errUnsupportedClusterSpec
+	}
+	if spec.ToolName != "get_pods" && target.Prefix != "" {
+		return target, nil, errUnsupportedClusterSpec
+	}
+	if spec.ToolName != "get_events" && (target.InvolvedUID != "" || target.InvolvedName != "") {
+		return target, nil, errUnsupportedClusterSpec
+	}
+	if args.EventQuery != nil {
+		if spec.ToolName != "get_events" || target.InvolvedUID != "" || target.InvolvedName != "" {
+			return target, nil, errUnsupportedClusterSpec
+		}
+		if _, _, err := args.EventQuery.Filter(time.Time{}); err != nil || (args.EventQuery.UID != "" && !workloadidentity.Identifier(args.EventQuery.UID)) {
+			return target, nil, errUnsupportedClusterSpec
+		}
+		target.EventQuery = *args.EventQuery
+	}
+	switch spec.ToolName {
+	case "get_events":
+		if args.Replicas == nil && target.Name == "" && target.Kind == "Event" && target.Group == "" &&
+			target.Resource == "events" && (target.InvolvedUID == "") == (target.InvolvedName == "") {
+			return target, nil, nil
+		}
+	case "get_pods":
+		if args.Replicas == nil && target.Name == "" && target.Prefix != "" &&
+			target.Kind == "Pod" && target.Group == "" && target.Resource == "pods" {
+			return target, nil, nil
+		}
+	case "get_pod":
+		if args.Replicas == nil && target.Kind == "Pod" && target.Group == "" && target.Resource == "pods" {
+			return target, nil, nil
+		}
+	case "get_deployment", "scale_deployment":
+		if target.Kind != "Deployment" || target.Group != "apps" || target.Resource != "deployments" {
+			break
+		}
+		if spec.ToolName == "get_deployment" && args.Replicas == nil {
+			return target, nil, nil
+		}
+		if spec.ToolName == "scale_deployment" && args.Replicas != nil && *args.Replicas >= 0 &&
+			target.UID != "" && target.ResourceVersion != "" {
+			return target, args.Replicas, nil
 		}
 	}
 	return target, nil, errUnsupportedClusterSpec
 }
 
 type ClusterRunner interface {
+	ReadNamespaceEvents(context.Context, string, model.KubernetesEventQuery) (executor.PodEventSample, error)
+	ReadPodEvents(context.Context, string, string, string) (executor.PodEventSample, error)
+	FindPodCandidates(context.Context, string, string) (executor.PodCandidates, error)
+	GetPodStatus(context.Context, string, string) (executor.ObjectStatus, error)
 	GetObjectStatus(context.Context, executor.ObjectRef) (executor.ObjectStatus, error)
 	ScaleBoundDeployment(context.Context, string, string, int32, string, string) (executor.Result, error)
 }
@@ -77,7 +125,10 @@ func (dispatcher ClusterDispatcher) Dispatch(ctx context.Context, request Dispat
 	if spec.ToolName == KubectlToolName {
 		return dispatcher.dispatchKubectlExec(ctx, request)
 	}
-	target, replicas, err := deploymentSpec(spec)
+	if spec.ToolName == PodExecObserveTool {
+		return dispatcher.dispatchPodObserve(ctx, request)
+	}
+	target, replicas, err := clusterObjectSpec(spec)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -85,14 +136,42 @@ func (dispatcher ClusterDispatcher) Dispatch(ctx context.Context, request Dispat
 	if dispatcher.Resolve != nil {
 		runner, err = dispatcher.Resolve(ctx, request)
 	} else {
-		runner, err = dispatcher.resolveDeploymentGateway(ctx, request, target.ClusterID)
+		runner, err = dispatcher.resolveClusterGateway(ctx, request, target.ClusterID)
 	}
 	if err != nil || runner == nil {
 		return Outcome{}, errors.New("cluster executor unavailable")
 	}
 	outcome := Outcome{Confirmed: true, Goal: NotVerified}
+	if spec.ToolName == "get_events" {
+		var events executor.PodEventSample
+		if target.InvolvedUID == "" {
+			events, err = runner.ReadNamespaceEvents(ctx, target.Namespace, target.EventQuery)
+		} else {
+			events, err = runner.ReadPodEvents(ctx, target.Namespace, target.InvolvedName, target.InvolvedUID)
+		}
+		if err != nil {
+			return Outcome{}, errors.New("Pod events not confirmed")
+		}
+		outcome.PodEvents = &events
+		outcome.Goal = GoalMet
+		return outcome, nil
+	}
+	if spec.ToolName == "get_pods" {
+		candidates, err := runner.FindPodCandidates(ctx, target.Namespace, target.Prefix)
+		if err != nil {
+			return Outcome{}, errors.New("Pod candidate lookup not confirmed")
+		}
+		outcome.PodCandidates = &candidates
+		outcome.Goal = GoalMet
+		return outcome, nil
+	}
 	if replicas == nil {
-		result, err := runner.GetObjectStatus(ctx, executor.ObjectRef{APIVersion: "apps/v1", Kind: target.Kind, Namespace: target.Namespace, Name: target.Name})
+		var result executor.ObjectStatus
+		if spec.ToolName == "get_pod" {
+			result, err = runner.GetPodStatus(ctx, target.Namespace, target.Name)
+		} else {
+			result, err = runner.GetObjectStatus(ctx, executor.ObjectRef{APIVersion: "apps/v1", Kind: target.Kind, Namespace: target.Namespace, Name: target.Name})
+		}
 		if err != nil {
 			return Outcome{}, errors.New("cluster read not confirmed")
 		}
@@ -146,11 +225,12 @@ func (checker ClusterAuthorizationChecker) CheckAccess(ctx context.Context, clai
 }
 func (checker ClusterAuthorizationChecker) check(ctx context.Context, claim store.CanonicalExecutionClaim, access bool) (Authorization, error) {
 	podExec := claim.ExecutionSpec.ToolName == KubectlToolName
-	var target deploymentTarget
+	podObserve := claim.ToolName == PodExecObserveTool
+	var target clusterObjectTarget
 	var replicas *int32
 	var err error
-	if !podExec {
-		target, replicas, err = deploymentSpec(claim.ExecutionSpec)
+	if !podExec && !podObserve {
+		target, replicas, err = clusterObjectSpec(claim.ExecutionSpec)
 	}
 	if err != nil || claim.Recovery || claim.ExecutionID == "" || claim.Fence.ExecutionID != claim.ExecutionID || claim.Fence.Generation <= 0 || claim.ActorID == "" || claim.ApprovalID == "" {
 		return Authorization{}, nil
@@ -186,11 +266,21 @@ func (checker ClusterAuthorizationChecker) check(ctx context.Context, claim stor
 		}
 		return Authorization{Allowed: true, TargetLeaseRef: review.TargetLeaseRef}, nil
 	}
+	if podObserve {
+		t, err := PodExecObserveSpec(claim.ExecutionSpec)
+		if err != nil {
+			return Authorization{}, err
+		}
+		if err := authorizePodObserve(ctx, checker.Authorizer, claim.ActorID, t); err != nil {
+			return Authorization{}, err
+		}
+		return Authorization{Allowed: true, TargetLeaseRef: review.TargetLeaseRef}, nil
+	}
 	actions := []string{authz.ActionRead}
 	if replicas != nil {
 		actions = append(actions, authz.ActionOperate)
 	}
-	if err := checker.Authorizer.Authorize(ctx, claim.ActorID, authz.Target{ClusterID: target.ClusterID, Namespace: target.Namespace, Resource: "apps/deployments", Name: target.Name, Actions: actions}); err != nil {
+	if err := checker.Authorizer.Authorize(ctx, claim.ActorID, authz.Target{ClusterID: target.ClusterID, Namespace: target.Namespace, Resource: target.Group + "/" + target.Resource, Name: target.Name, Actions: actions}); err != nil {
 		return Authorization{}, err
 	}
 	return Authorization{Allowed: true, TargetLeaseRef: review.TargetLeaseRef}, nil

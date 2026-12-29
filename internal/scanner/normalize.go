@@ -630,21 +630,7 @@ func normalizeEvent(e corev1.Event) model.EventInfo {
 	}
 }
 
-func EventLastObserved(e corev1.Event) time.Time {
-	if e.Series != nil && !e.Series.LastObservedTime.IsZero() {
-		return e.Series.LastObservedTime.Time
-	}
-	if !e.LastTimestamp.IsZero() {
-		return e.LastTimestamp.Time
-	}
-	if !e.EventTime.IsZero() {
-		return e.EventTime.Time
-	}
-	if !e.FirstTimestamp.IsZero() {
-		return e.FirstTimestamp.Time
-	}
-	return e.CreationTimestamp.Time
-}
+func EventLastObserved(e corev1.Event) time.Time { return model.EventLastObserved(e) }
 
 func eventTimestamp(t time.Time) string {
 	if t.IsZero() {

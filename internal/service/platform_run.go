@@ -29,6 +29,29 @@ type PlatformAccess struct {
 	// Required whenever a scan lease carries a session hash.
 	VerifySession func(ctx context.Context, sessionHash, actorID string) error
 }
+
+// CheckCoverage authorizes Runtime admission without resolving target bytes.
+// Runtime tools obtain their own versioned access leases through control API.
+func (p PlatformAccess) CheckCoverage(ctx context.Context, uid string, c authz.Coverage, active func(context.Context) error) error {
+	if p.Grants == nil || uid == "" || c.ClusterID == "" {
+		return errors.New("SCOPE_DENIED: incomplete Runtime scope")
+	}
+	if active == nil {
+		return errors.New("SCOPE_DENIED: missing actor verification")
+	}
+	if err := active(ctx); err != nil {
+		return err
+	}
+	access, err := p.Grants.EffectiveAccess(ctx, uid, c.ClusterID)
+	if err != nil {
+		return err
+	}
+	if !c.CoveredBy(access) {
+		return errors.New("SCOPE_DENIED: access to this data has changed")
+	}
+	return nil
+}
+
 type BoundRun struct {
 	WrapScanTransport func(http.RoundTripper) http.RoundTripper
 	GatewayAuthorizer k8sgateway.RequestAuthorizer

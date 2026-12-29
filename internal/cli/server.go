@@ -152,12 +152,13 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 					return fmt.Errorf("platform.internal.enabled requires AEGISOPS_ENC_KEY: the internal CA and component identities are stored encrypted")
 				}
 				internalPlane, err = controlplane.New(runCtx, controlplane.Options{
-					Config:     cfg.Platform.Internal,
-					Store:      st,
-					Cipher:     platformCipher,
-					Authorizer: authzSvc,
-					Versions:   clusterSvc,
-					Logger:     logger,
+					Config:         cfg.Platform.Internal,
+					Store:          st,
+					Cipher:         platformCipher,
+					Authorizer:     authzSvc,
+					Versions:       clusterSvc,
+					PodExecDenyOps: cfg.Agent.DenyOps,
+					Logger:         logger,
 				})
 				if err != nil {
 					return fmt.Errorf("assemble internal control plane: %w", err)

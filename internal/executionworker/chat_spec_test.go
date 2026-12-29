@@ -85,7 +85,7 @@ func TestFreezeChatDeploymentScale(t *testing.T) {
 	if err != nil || spec == nil {
 		t.Fatalf("scale spec: %+v %v", spec, err)
 	}
-	target, replicas, err := deploymentSpec(*spec)
+	target, replicas, err := clusterObjectSpec(*spec)
 	if err != nil || replicas == nil || *replicas != 3 || target.UID != "deployment-uid" ||
 		target.Namespace != "team" || target.Name != "api" || target.ResourceVersion != "301" ||
 		target.ClusterID != "cluster" || spec.ToolName != "scale_deployment" || spec.SpecDigest == "" {

@@ -146,6 +146,9 @@ func (a ExecAuthorizer) AuthorizeExec(request *http.Request) (k8sgateway.ExecPro
 	if !execDecisionMatches(decision, input, version, holderFor(identity)) {
 		return k8sgateway.ExecProxyAccess{}, ErrDenied
 	}
+	if decision.Constraints.IsolationSnapshot != "" && decision.Constraints.IsolationSnapshot != instance.IsolationSnapshot {
+		return k8sgateway.ExecProxyAccess{}, ErrDenied
+	}
 	allowed, err := a.Pods.CanExec(request.Context(), config, verb, namespace, pod)
 	if err != nil {
 		return k8sgateway.ExecProxyAccess{}, ErrUnavailable

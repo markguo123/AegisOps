@@ -21,6 +21,7 @@ type ClusterLeaseConstraints struct {
 	CredentialVersion string   `json:"credentialVersion"`
 	Group             string   `json:"group"`
 	Resource          string   `json:"resource"`
+	InvolvedUID       string   `json:"involvedUid,omitempty"`
 	Subresource       string   `json:"subresource,omitempty"`
 	Verbs             []string `json:"verbs"`
 	Namespace         string   `json:"namespace"`
@@ -30,10 +31,13 @@ type ClusterLeaseConstraints struct {
 	Replicas          *int32   `json:"replicas,omitempty"`
 	// pods/exec binding: the target Pod UID, resolved container and full argv
 	// digest are frozen here. The live container instance is verified by Gateway.
-	PodUID      string `json:"podUid,omitempty"`
-	Container   string `json:"container,omitempty"`
-	ContainerID string `json:"containerId,omitempty"`
-	ArgvDigest  string `json:"argvDigest,omitempty"`
+	PodUID            string `json:"podUid,omitempty"`
+	Container         string `json:"container,omitempty"`
+	ContainerID       string `json:"containerId,omitempty"`
+	ArgvDigest        string `json:"argvDigest,omitempty"`
+	ObserveExec       bool   `json:"observeExec,omitempty"`
+	ExecVerb          string `json:"execVerb,omitempty"`
+	IsolationSnapshot string `json:"isolationSnapshot,omitempty"`
 }
 
 var ErrCredentialVersionChanged = errors.New("cluster credential version changed")
@@ -59,7 +63,10 @@ func (r ClusterLeaseResolver) Resolve(ctx context.Context, claim store.Canonical
 	if claim.ExecutionSpec.ToolName == KubectlToolName {
 		return r.resolvePodExec(ctx, claim)
 	}
-	target, replicas, err := deploymentSpec(claim.ExecutionSpec)
+	if claim.ToolName == PodExecObserveTool {
+		return r.resolvePodObserve(ctx, claim)
+	}
+	target, replicas, err := clusterObjectSpec(claim.ExecutionSpec)
 	if err != nil {
 		return "", errUnsupportedClusterSpec
 	}
@@ -74,11 +81,17 @@ func (r ClusterLeaseResolver) Resolve(ctx context.Context, claim store.Canonical
 	if replicas != nil {
 		actions = append(actions, authz.ActionOperate)
 	}
-	if err := r.Authorizer.Authorize(ctx, claim.ActorID, authz.Target{ClusterID: target.ClusterID, Namespace: target.Namespace, Resource: "apps/deployments", Name: target.Name, Actions: actions}); err != nil {
+	if err := r.Authorizer.Authorize(ctx, claim.ActorID, authz.Target{ClusterID: target.ClusterID, Namespace: target.Namespace, Resource: target.Group + "/" + target.Resource, Name: target.Name, Actions: actions}); err != nil {
 		return "", err
 	}
-	constraints := ClusterLeaseConstraints{ActorID: claim.ActorID, WorkerID: claim.Fence.WorkerID, ClaimGeneration: claim.Fence.Generation, SpecDigest: claim.SpecDigest, CredentialVersion: claim.CredentialVersion, Group: target.Group, Resource: target.Resource, Namespace: target.Namespace, Name: target.Name, UID: target.UID, ResourceVersion: target.ResourceVersion, Replicas: replicas}
+	if target.InvolvedUID == "" {
+		target.InvolvedUID = target.EventQuery.UID
+	}
+	constraints := ClusterLeaseConstraints{ActorID: claim.ActorID, WorkerID: claim.Fence.WorkerID, ClaimGeneration: claim.Fence.Generation, SpecDigest: claim.SpecDigest, CredentialVersion: claim.CredentialVersion, Group: target.Group, Resource: target.Resource, Namespace: target.Namespace, Name: target.Name, InvolvedUID: target.InvolvedUID, UID: target.UID, ResourceVersion: target.ResourceVersion, Replicas: replicas}
 	constraints.Verbs = []string{"get"}
+	if claim.ToolName == "get_pods" || claim.ToolName == "get_events" {
+		constraints.Verbs = []string{"list"}
+	}
 	if replicas != nil {
 		constraints.Verbs = append(constraints.Verbs, "update")
 	}
@@ -104,6 +117,10 @@ func (r ClusterLeaseResolver) resolvePodExec(ctx context.Context, claim store.Ca
 		return "", err
 	}
 	constraints := ClusterLeaseConstraints{ActorID: claim.ActorID, WorkerID: claim.Fence.WorkerID, ClaimGeneration: claim.Fence.Generation, SpecDigest: claim.SpecDigest, CredentialVersion: claim.CredentialVersion, Group: target.Group, Resource: target.Resource, Subresource: "exec", Verbs: []string{"create", "get"}, Namespace: target.Namespace, Name: target.Name, UID: target.UID, PodUID: target.PodUID, Container: target.Container, ContainerID: target.ContainerID, ArgvDigest: target.ArgvDigest}
+	if claim.ToolVersion == "2" {
+		constraints.Verbs = []string{target.ExecVerb}
+		constraints.IsolationSnapshot = target.IsolationSnapshot
+	}
 	return r.createLease(ctx, claim, target.ClusterID, constraints)
 }
 

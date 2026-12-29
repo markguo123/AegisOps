@@ -1189,7 +1189,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		Query: body.Query, ModelID: body.ModelID, Skills: body.Skills,
 		IdempotencyKey: idemKey,
 	}
-	if s.runtimeCancel != nil && len(body.Skills) == 0 {
+	if s.runtimeCancel != nil {
 		req.QueueRuntime = true
 		if idemKey == "" {
 			idemKey = "runtime-" + rand.Text()
@@ -1247,13 +1247,18 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 403, session.ErrForbidden)
 			return
 		}
-		bound, err = s.platform.Bind(r.Context(), caller.User.ID, c, func(ctx context.Context) error {
+		verifyActor := func(ctx context.Context) error {
 			u, role, e := caller.recheck(ctx)
 			if e != nil || u == nil || role == nil || u.ID != caller.User.ID {
 				return session.ErrForbidden
 			}
 			return nil
-		})
+		}
+		if req.QueueRuntime {
+			err = s.platform.CheckCoverage(r.Context(), caller.User.ID, c, verifyActor)
+		} else {
+			bound, err = s.platform.Bind(r.Context(), caller.User.ID, c, verifyActor)
+		}
 		if err != nil {
 			writeError(w, 403, session.ErrForbidden)
 			return

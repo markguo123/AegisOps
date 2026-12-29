@@ -42,7 +42,7 @@ func TestBuildSkillContextExplicitOnly(t *testing.T) {
 	scope := &runScope{sessID: sess.ID}
 	reg := s.liveSkillRegistry()
 
-	ctx, hits, err := s.buildSkillContext(context.Background(), sess, scope, reg, "你看下 default 的 workload 有没有问题", []string{"  k8s-mysql-troubleshoot  "})
+	ctx, hits, err := s.buildSkillContext(context.Background(), sess, scope, reg, "你看下 default 的 workload 有没有问题", []string{"  k8s-mysql-troubleshoot  ", "K8S-MYSQL-TROUBLESHOOT"})
 	if err != nil {
 		t.Fatalf("explicit: %v", err)
 	}

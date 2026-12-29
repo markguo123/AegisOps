@@ -91,27 +91,6 @@ func (h ExecProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	stop := context.AfterFunc(ctx, connections.close)
 	defer stop()
-	monitorDone := make(chan struct{})
-	go func() {
-		defer close(monitorDone)
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				checkCtx, release := context.WithTimeout(ctx, time.Second)
-				err := access.Validate(checkCtx)
-				release()
-				if err != nil {
-					connections.close()
-					return
-				}
-			}
-		}
-	}()
-	defer func() { cancel(); <-monitorDone }()
 	cfg := rest.CopyConfig(access.Config)
 	dial := cfg.Dial
 	if dial == nil {
@@ -163,6 +142,28 @@ func (h ExecProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		proxyError(w, status, "DISPATCH_CONFLICT: inspect original exec; do not resend")
 		return
 	}
+	// Monitor the admitted stream. Initial dispatch has its own live authorization check.
+	monitorDone := make(chan struct{})
+	go func() {
+		defer close(monitorDone)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				checkCtx, release := context.WithTimeout(ctx, time.Second)
+				err := access.Validate(checkCtx)
+				release()
+				if err != nil {
+					connections.close()
+					return
+				}
+			}
+		}
+	}()
+	defer func() { cancel(); <-monitorDone }()
 	handler.ServeHTTP(&registeredHijacker{ResponseWriter: w, connections: connections}, request)
 }
 

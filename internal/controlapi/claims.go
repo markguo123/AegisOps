@@ -167,6 +167,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	gatewayConsume := id.Role == "gateway" && strings.HasPrefix(r.URL.Path, "/internal/v1/start-permits/") && strings.HasSuffix(r.URL.Path, "/consume")
 	gatewayAuthorize := id.Role == "gateway" && strings.HasPrefix(r.URL.Path, "/internal/v1/access-leases/") && strings.HasSuffix(r.URL.Path, "/authorize")
 	gatewayDispatch := id.Role == "gateway" && strings.HasPrefix(r.URL.Path, "/internal/v1/access-leases/") && strings.HasSuffix(r.URL.Path, "/dispatch")
+	gatewayObservation := id.Role == "gateway" && r.URL.Path == "/internal/v1/gateway/requests"
 	apiNotification := id.Role == "api" && r.URL.Path == "/internal/v1/notifications"
 	certificateRenewal := validServiceRole(id.Role) && strings.HasPrefix(r.URL.Path, "/internal/v1/workloads/") && strings.HasSuffix(r.URL.Path, "/certificates/renew")
 	runtimeRequest := id.Role == "runtime" && strings.HasPrefix(r.URL.Path, "/internal/v1/runs/")
@@ -175,7 +176,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.runtimeRequest(w, r, id)
 		return
 	}
-	if executorFor(id.Role) == "" && !gatewayConsume && !gatewayAuthorize && !gatewayDispatch && !apiNotification && !certificateRenewal && !peerServing {
+	if executorFor(id.Role) == "" && !gatewayConsume && !gatewayAuthorize && !gatewayDispatch && !gatewayObservation && !apiNotification && !certificateRenewal && !peerServing {
 		fail(w, r, 403, "PERMISSION_DENIED", "该组件角色不能领取或续租执行")
 		return
 	}
@@ -206,6 +207,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.URL.Path == "/internal/v1/gateway/requests":
+		if !gatewayObservation {
+			fail(w, r, 403, "PERMISSION_DENIED", "仅 Gateway 可提交受信观察")
+			return
+		}
+		h.recordPodObservation(w, r, id)
 	case strings.HasPrefix(r.URL.Path, "/internal/v1/executions/") && strings.HasSuffix(r.URL.Path, "/reconciliation"):
 		idPath := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/internal/v1/executions/"), "/reconciliation")
 		if !token(idPath) {

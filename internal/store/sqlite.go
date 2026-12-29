@@ -641,6 +641,12 @@ func (st *settingsStore) Delete(ctx context.Context, group, key string) error {
 
 type skillStore struct{ s *dbStore }
 
+// RecordEnabledHit updates counters without rewriting the Skill or its enabled state.
+func (st *skillStore) RecordEnabledHit(ctx context.Context, name string, now time.Time) error {
+	_, err := st.s.db.ExecContext(ctx, `UPDATE skills SET hit_count=hit_count+1, last_hit=?, updated_at=? WHERE name=? AND enabled=1`, now, now, name)
+	return err
+}
+
 func (st *skillStore) Upsert(ctx context.Context, sk *Skill) error {
 	now := time.Now()
 	if sk.CreatedAt.IsZero() {

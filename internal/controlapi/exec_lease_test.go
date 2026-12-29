@@ -44,6 +44,9 @@ func (f *fixture) register(t *testing.T, certs ...*x509.Certificate) store.Workl
 	registry := f.store.(store.WorkloadIdentityStore)
 	for _, cert := range certs {
 		id := fingerprint(cert.Raw)
+		if active, err := registry.WorkloadCertificateActive(context.Background(), id); err == nil && active {
+			continue
+		}
 		hash := sha256.Sum256([]byte(id))
 		bootstrap := hex.EncodeToString(hash[:])
 		if err := registry.CreateWorkloadEnrollment(context.Background(), store.WorkloadEnrollment{ID: id, Principal: cert.URIs[0].String(), BootstrapHash: bootstrap, BootstrapExpiresAt: time.Now().Add(time.Minute)}); err != nil {

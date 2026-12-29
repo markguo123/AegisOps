@@ -44,7 +44,7 @@ type Resolver struct {
 var requestInfo = krequest.RequestInfoFactory{APIPrefixes: sets.NewString("api", "apis"), GrouplessAPIPrefixes: sets.NewString("api")}
 
 func (r Resolver) authorize(ctx context.Context, b Binding, request *http.Request) (*executioncontrol.TargetDecision, error) {
-	if request == nil || request.URL == nil || request.Method != http.MethodGet && request.Method != http.MethodPut || request.URL.IsAbs() || request.URL.RawPath != "" || request.Header.Get("Upgrade") != "" || strings.Contains(request.URL.Path, "//") || strings.Contains(request.URL.Path, "..") || request.URL.RawQuery != "" || request.Method == "GET" && (request.ContentLength != 0 || len(request.TransferEncoding) != 0) {
+	if request == nil || request.URL == nil || request.Method != http.MethodGet && request.Method != http.MethodPut || request.URL.IsAbs() || request.URL.RawPath != "" || request.Header.Get("Upgrade") != "" || strings.Contains(request.URL.Path, "//") || strings.Contains(request.URL.Path, "..") || request.Method == "GET" && (request.ContentLength != 0 || len(request.TransferEncoding) != 0) {
 		return nil, ErrDenied
 	}
 	// HTTP/2 represents an empty GET with a non-nil request body. Require an
@@ -55,16 +55,62 @@ func (r Resolver) authorize(ctx context.Context, b Binding, request *http.Reques
 		request.Body = http.NoBody
 	}
 	info, err := requestInfo.NewRequestInfo(request)
-	if err != nil || !info.IsResourceRequest || info.Verb != "get" && info.Verb != "update" || info.Name == "" || info.Subresource != "" || info.APIVersion != "v1" {
+	if err != nil || !info.IsResourceRequest || info.Subresource != "" || info.APIVersion != "v1" {
 		return nil, ErrDenied
 	}
-	input := executioncontrol.TargetRequest{ExecutionID: b.ExecutionID, Generation: b.Generation, SpecDigest: b.SpecDigest, ClusterID: b.ClusterID, Group: info.APIGroup, Resource: info.Resource, Subresource: info.Subresource, Namespace: info.Namespace, Name: info.Name, Verb: info.Verb}
+	var involvedUID string
+	namespace := info.Namespace
+	switch info.Verb {
+	case "get", "update":
+		if info.Name == "" || request.URL.RawQuery != "" {
+			return nil, ErrDenied
+		}
+	case "list":
+		if request.Method != http.MethodGet || info.APIGroup != "" ||
+			info.Name != "" {
+			return nil, ErrDenied
+		}
+		switch info.Resource {
+		case "pods":
+			if info.Namespace == "" && request.URL.Path == "/api/v1/pods" {
+				namespace = "*"
+			} else if info.Namespace == "" || request.URL.Path != "/api/v1/namespaces/"+info.Namespace+"/pods" {
+				return nil, ErrDenied
+			}
+			if request.URL.RawQuery != "limit=100" {
+				return nil, ErrDenied
+			}
+		case "events":
+			if info.Namespace == "" || request.URL.Path != "/api/v1/namespaces/"+info.Namespace+"/events" {
+				return nil, ErrDenied
+			}
+			if request.URL.RawQuery == "limit=100" {
+				break
+			}
+			query, err := url.ParseQuery(request.URL.RawQuery)
+			const prefix = "involvedObject.uid="
+			uid, ok := strings.CutPrefix(query.Get("fieldSelector"), prefix)
+			want := url.Values{"fieldSelector": {prefix + uid}, "limit": {"100"}}
+			if err != nil || !ok || !workloadidentity.Identifier(uid) || request.URL.RawQuery != want.Encode() {
+				return nil, ErrDenied
+			}
+			involvedUID = uid
+		default:
+			return nil, ErrDenied
+		}
+	default:
+		return nil, ErrDenied
+	}
+	input := executioncontrol.TargetRequest{ExecutionID: b.ExecutionID, Generation: b.Generation, SpecDigest: b.SpecDigest, ClusterID: b.ClusterID, Group: info.APIGroup, Resource: info.Resource, Subresource: info.Subresource, Namespace: namespace, Name: info.Name, Verb: info.Verb, InvolvedUID: involvedUID}
 	decision, err := r.Authority.Authorize(ctx, b.LeaseID, input)
 	if err != nil {
 		return nil, err
 	}
 	c := decision.Constraints
-	if c.ClaimGeneration != b.Generation || c.SpecDigest != b.SpecDigest || c.CredentialVersion == "" || c.ActorID == "" || c.WorkerID == "" || c.Group != info.APIGroup || c.Resource != info.Resource || c.Namespace != info.Namespace || c.Name != info.Name || !slices.Contains(c.Verbs, info.Verb) {
+	if c.ObserveExec != (request.Header.Get("X-AegisOps-Observe-Exec") == "1") {
+		return nil, ErrDenied
+	}
+	if c.ClaimGeneration != b.Generation || c.SpecDigest != b.SpecDigest || c.CredentialVersion == "" || c.ActorID == "" || c.WorkerID == "" || c.Group != info.APIGroup || c.Resource != info.Resource || c.Namespace != namespace || c.Name != info.Name || c.InvolvedUID != involvedUID || !slices.Contains(c.Verbs, info.Verb) {
 		return nil, ErrDenied
 	}
 	return decision, nil

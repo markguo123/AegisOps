@@ -38,3 +38,4 @@ dist-install/
 # Local acceptance legacy artifacts
 .acceptance-*.log
 .gocache-tmp/
+/.screenshots/

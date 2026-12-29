@@ -9,11 +9,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k8s-ai/k8s-ai/internal/authz"
 	"github.com/k8s-ai/k8s-ai/internal/security"
 	"github.com/k8s-ai/k8s-ai/internal/session"
 	"github.com/k8s-ai/k8s-ai/internal/sse"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
+
+var ErrInvalidChatSkills = errors.New("指定的 Skill 无效")
 
 var errIdempotencyUnavailable = errors.New("session idempotency store unavailable")
 
@@ -255,8 +258,26 @@ func (s *chatService) ReserveTurn(ctx context.Context, req TurnReservationReques
 		}
 		var run *store.RunSpec
 		if req.QueueRuntime {
-			if (sess.Mode != session.ModeGeneral && sess.Mode != session.ModeCluster) || len(req.Skills) != 0 {
+			if sess.Mode != session.ModeCluster && (sess.Mode != session.ModeGeneral || len(req.Skills) != 0) {
 				return nil, session.ErrForbidden
+			}
+			names := make([]string, 0, len(req.Skills))
+			if len(req.Skills) != 0 {
+				reg, err := ReadEnabledSkillRegistry(ctx, s.store.Skills())
+				if err != nil {
+					return nil, err
+				}
+				selectedSkills, _, err := SelectChatSkills(reg, req.Query, req.Skills)
+				if err != nil {
+					return nil, fmt.Errorf("%w：%v", ErrInvalidChatSkills, err)
+				}
+				for _, skill := range selectedSkills {
+					names = append(names, skill.Name)
+				}
+			}
+			runSkills, err := json.Marshal(names)
+			if err != nil {
+				return nil, err
 			}
 			history := make([]session.Message, 0)
 			remaining := 256 << 10
@@ -273,17 +294,16 @@ func (s *chatService) ReserveTurn(ctx context.Context, req TurnReservationReques
 				history = append(history, session.Message{Role: message.Role, Type: "text", Content: content})
 			}
 			slices.Reverse(history)
-			input, err := json.Marshal(struct {
-				Mode          string            `json:"mode"`
-				Query         string            `json:"query"`
-				History       []session.Message `json:"history,omitempty"`
-				DisabledTools []string          `json:"disabledTools,omitempty"`
-			}{string(sess.Mode), redactor.Redact(req.Query), history, cfg.Agent.DisabledTools})
+			input, err := json.Marshal(session.RuntimeChatInput{
+				Mode: sess.Mode, Query: redactor.Redact(req.Query),
+				History: history, DisabledTools: cfg.Agent.DisabledTools, Namespace: sess.Namespace,
+				PodDiscoveryNamespaces: podDiscoveryNamespaces(sess),
+			})
 			if err != nil {
 				return nil, err
 			}
 			run = &store.RunSpec{RunID: "run-" + req.TurnID, SessionID: req.SessionID, TurnID: req.TurnID, Status: "pending",
-				Input: string(input), ModelID: selected, Skills: "[]"}
+				Input: string(input), ModelID: selected, Skills: string(runSkills)}
 		}
 		now := time.Now().UTC()
 		updated := *sess
@@ -344,4 +364,28 @@ func (s *chatService) InterruptRun(ctx context.Context, sessionID string) error 
 		return nil
 	}
 	return recovery.InterruptChatRun(ctx, sessionID)
+}
+
+// podDiscoveryNamespaces is a routing hint derived from the frozen coverage.
+// Every list proposal is independently authorized by the control API.
+func podDiscoveryNamespaces(sess *session.Session) []string {
+	if sess.Mode != session.ModeCluster || sess.Namespace != "" {
+		return nil
+	}
+	var coverage authz.Coverage
+	if json.Unmarshal(sess.Coverage, &coverage) != nil || coverage.Version != 1 || coverage.ClusterID != sess.Cluster {
+		return nil
+	}
+	var names []string
+	for _, target := range coverage.Targets {
+		if target.ClusterScoped || target.Namespace == "" || !slices.Contains(target.Actions, authz.ActionRead) {
+			continue
+		}
+		if target.Namespace == "*" {
+			return []string{"*"}
+		}
+		names = append(names, target.Namespace)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }

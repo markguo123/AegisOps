@@ -14,7 +14,7 @@ import (
 
 // schemaVersion 是统一的逻辑 schema 版本。SQLite/MySQL 共用该版本号，
 // migrations 按版本逐个应用（P0.3/P1.12/P1.3）。只允许追加，禁止回跳。
-const schemaVersion = 45
+const schemaVersion = 46
 
 // migration 是一条单向升级步骤，通过 dialect 适配两个驱动。
 type migration struct {
@@ -102,6 +102,7 @@ var migrations = []migration{
 	{version: 43, name: "persistent scan access leases", up: migrateScanAccessLeases},
 	{version: 44, name: "goal versions and auto read-only policy decisions", up: migrateGoalVersions},
 	{version: 45, name: "persistent web session index and scan session binding", up: migrateWebSessions},
+	{version: 46, name: "trusted Gateway Pod execution observations", up: migrateGatewayObservations},
 }
 
 // migrateSessionIdempotency adds the draft visibility index and the durable

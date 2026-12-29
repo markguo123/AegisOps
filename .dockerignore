@@ -17,3 +17,11 @@ web/.eslintcache
 # 代理/工具目录与本地调试配置不参与镜像构建（运行时配置由 ConfigMap/Secret 注入）。
 .agents/
 *.local.yaml
+local-test/
+.kube/
+.planning/
+.qoder/
+.screenshots/
+.dshcheck/
+_chat_out.json
+fix_context_window.sh

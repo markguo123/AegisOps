@@ -24,6 +24,7 @@ type TargetRequest struct {
 	Namespace   string `json:"namespace"`
 	Name        string `json:"name"`
 	Verb        string `json:"verb"`
+	InvolvedUID string `json:"involvedUid,omitempty"`
 	PodUID      string `json:"podUid,omitempty"`
 	Container   string `json:"container,omitempty"`
 	ContainerID string `json:"containerId,omitempty"`
@@ -76,7 +77,7 @@ func (s *Service) AuthorizeTarget(ctx context.Context, leaseID string, request T
 		return nil, store.ErrExecutionClaimConflict
 	}
 	var bound executionworker.ClusterLeaseConstraints
-	if json.Unmarshal([]byte(lease.Constraints), &bound) != nil || bound.ActorID != claim.ActorID || bound.WorkerID != claim.Fence.WorkerID || bound.ClaimGeneration != claim.Fence.Generation || bound.SpecDigest != claim.SpecDigest || bound.CredentialVersion != claim.CredentialVersion || bound.Group != request.Group || bound.Resource != request.Resource || bound.Subresource != request.Subresource || bound.Namespace != request.Namespace || bound.Name != request.Name || !slices.Contains(bound.Verbs, request.Verb) {
+	if json.Unmarshal([]byte(lease.Constraints), &bound) != nil || bound.ActorID != claim.ActorID || bound.WorkerID != claim.Fence.WorkerID || bound.ClaimGeneration != claim.Fence.Generation || bound.SpecDigest != claim.SpecDigest || bound.CredentialVersion != claim.CredentialVersion || bound.Group != request.Group || bound.Resource != request.Resource || bound.Subresource != request.Subresource || bound.Namespace != request.Namespace || bound.Name != request.Name || bound.InvolvedUID != request.InvolvedUID || !slices.Contains(bound.Verbs, request.Verb) {
 		return nil, ErrAccessDenied
 	}
 	if bound.Subresource == "exec" {

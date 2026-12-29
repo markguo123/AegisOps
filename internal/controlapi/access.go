@@ -24,6 +24,12 @@ func (h *Handler) authorizeTarget(w http.ResponseWriter, r *http.Request, leaseI
 		fail(w, r, 400, "INVALID_ARGUMENT", "目标访问参数无效")
 		return
 	}
+	if (input.InvolvedUID != "" || input.Resource == "events" && input.Verb == "list") &&
+		(input.Subresource != "" || input.Group != "" || input.Resource != "events" || input.Verb != "list" ||
+			!token(input.Namespace) || input.Name != "" || (input.InvolvedUID != "" && !token(input.InvolvedUID))) {
+		fail(w, r, 400, "INVALID_ARGUMENT", "事件查询的命名空间或对象绑定无效")
+		return
+	}
 	if input.Subresource != "" {
 		// A container instance ID may carry a runtime scheme prefix such as
 		// "containerd://", so only an empty or oversized value is rejected.

@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strconv"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -15,7 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 
-	"github.com/k8s-ai/k8s-ai/internal/scanner"
+	"github.com/k8s-ai/k8s-ai/internal/model"
 	"github.com/k8s-ai/k8s-ai/internal/tools"
 )
 
@@ -114,40 +112,9 @@ func eventSample(ctx context.Context, reader Reader, namespace string, filter ev
 }
 
 func recentEvents(events []corev1.Event, filter eventFilter, limit int) ([]map[string]any, bool) {
-	matching := make([]corev1.Event, 0)
-	for _, e := range events {
-		obj := e.InvolvedObject
-		if filter.kind != "" && !strings.EqualFold(obj.Kind, filter.kind) ||
-			filter.name != "" && obj.Name != filter.name ||
-			filter.uid != "" && string(obj.UID) != filter.uid ||
-			filter.eventType != "" && !strings.EqualFold(e.Type, filter.eventType) ||
-			scanner.EventLastObserved(e).Before(filter.since) {
-			continue
-		}
-		matching = append(matching, e)
-	}
-	sort.SliceStable(matching, func(i, j int) bool {
-		a, b := matching[i], matching[j]
-		if at, bt := scanner.EventLastObserved(a), scanner.EventLastObserved(b); !at.Equal(bt) {
-			return at.After(bt)
-		}
-		if a.Namespace != b.Namespace {
-			return a.Namespace < b.Namespace
-		}
-		if a.Name != b.Name {
-			return a.Name < b.Name
-		}
-		return a.UID < b.UID
-	})
-	limited := len(matching) > limit
-	if limited {
-		matching = matching[:limit]
-	}
-	items := make([]map[string]any, 0, len(matching))
-	for _, e := range matching {
-		items = append(items, summarizeEvent(e))
-	}
-	return items, limited
+	return model.RecentKubernetesEvents(events, model.KubernetesEventFilter{
+		Kind: filter.kind, Name: filter.name, UID: filter.uid, EventType: filter.eventType, Since: filter.since,
+	}, limit)
 }
 
 func readError(err error) tools.ToolResult {

@@ -44,6 +44,9 @@ func (s StoreStartReviewSource) review(ctx context.Context, claim store.Canonica
 	if err != nil {
 		return StartReview{}, err
 	}
+	if claim.RunID != "" && claim.TaskID == "" && claim.ToolName == KubectlToolName && claim.ToolVersion == "1" {
+		return StartReview{}, nil
+	}
 	approval, err := s.Store.GetApproval(ctx, claim.ApprovalID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return StartReview{}, err

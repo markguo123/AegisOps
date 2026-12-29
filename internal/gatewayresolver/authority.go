@@ -16,6 +16,7 @@ import (
 
 	"github.com/k8s-ai/k8s-ai/internal/executioncontrol"
 	"github.com/k8s-ai/k8s-ai/internal/k8sgateway"
+	"github.com/k8s-ai/k8s-ai/internal/model"
 	"github.com/k8s-ai/k8s-ai/internal/workloadidentity"
 )
 
@@ -37,6 +38,10 @@ func (a HTTPAuthority) Authorize(ctx context.Context, leaseID string, input exec
 func (a HTTPAuthority) Admit(ctx context.Context, leaseID string, input executioncontrol.DispatchAdmission) (*executioncontrol.TargetDecision, error) {
 	return a.call(ctx, leaseID, "dispatch", input)
 }
+func (a HTTPAuthority) RecordObservation(ctx context.Context, input model.PodExecObservation) error {
+	_, err := a.call(ctx, input.LeaseID, "observation", input)
+	return err
+}
 func (a HTTPAuthority) call(ctx context.Context, leaseID, action string, input any) (*executioncontrol.TargetDecision, error) {
 	endpoint, err := url.Parse(a.Endpoint)
 	principal, ok := pinnedPrincipal(a.Principal)
@@ -44,6 +49,9 @@ func (a HTTPAuthority) call(ctx context.Context, leaseID, action string, input a
 		return nil, ErrUnavailable
 	}
 	endpoint.Path = "/internal/v1/access-leases/" + leaseID + "/" + action
+	if action == "observation" {
+		endpoint.Path = "/internal/v1/gateway/requests"
+	}
 	body, err := json.Marshal(input)
 	if err != nil {
 		return nil, ErrUnavailable
@@ -55,6 +63,9 @@ func (a HTTPAuthority) call(ctx context.Context, leaseID, action string, input a
 		return nil, ErrUnavailable
 	}
 	requestID := rand.Text()
+	if fact, ok := input.(model.PodExecObservation); ok {
+		requestID = fact.RequestID
+	}
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Request-ID", requestID)
 	r.Header.Set("Idempotency-Key", requestID)

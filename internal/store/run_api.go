@@ -36,7 +36,7 @@ func (s *dbStore) CancelRuntimeChatRun(ctx context.Context, sessionID, ownerID s
 			return ErrRunClaimConflict
 		}
 		query := `SELECT r.run_id,r.revision FROM task_runs r WHERE r.session_id=? AND r.task_id IS NULL
-			AND r.turn_id IS NOT NULL AND r.goal_id IS NULL AND r.skills='[]'
+			AND r.turn_id IS NOT NULL AND r.goal_id IS NULL
 			AND r.status IN ('pending','claimed','running','waiting')
 			AND EXISTS (SELECT 1 FROM sessions WHERE id=r.session_id AND user_id=? AND mode IN ('general','cluster'))`
 		if s.dialect.name() == "mysql" {
@@ -103,7 +103,7 @@ var _ RuntimeAPIStore = (*dbStore)(nil)
 
 func (s *dbStore) ClaimRunRequest(ctx context.Context, key ExecutionRequestKey, worker string, lease time.Duration, finishEmpty bool, capability string) (*ControlAPIReceipt, error) {
 	if worker == "" || lease < 10*time.Second || lease > 120*time.Second ||
-		(capability != "agent.v1" && capability != "agent.general.v1" && capability != "agent.chat.v1") {
+		(capability != "agent.v1" && capability != "agent.general.v1" && capability != "agent.chat.v1" && capability != "agent.chat.skills.v1") {
 		return nil, ErrRunClaimConflict
 	}
 	if _, err := s.WakeDueRuns(ctx, executionNow(), 20); err != nil {

@@ -16,10 +16,13 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/k8s-ai/k8s-ai/internal/model"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -75,17 +78,47 @@ func IsUnmappedKind(err error) bool { return meta.IsNoMatchError(err) }
 
 // ObjectStatus 是存在性检查结果（R3.6 用它把"已存在"转成 patch/update 建议）。
 type ObjectStatus struct {
-	Found            bool   `json:"found"`
-	UID              string `json:"uid,omitempty"`
-	ResourceVersion  string `json:"resourceVersion,omitempty"`
-	NamespaceMissing bool   `json:"namespaceMissing,omitempty"` // 目标命名空间不存在（创建前可提示先建 ns）
+	PodDiagnostic          json.RawMessage `json:"podDiagnostic,omitempty"`
+	PodDiagnosticTruncated bool            `json:"podDiagnosticTruncated,omitempty"`
+	Phase                  string          `json:"phase,omitempty"`
+	Found                  bool            `json:"found"`
+	UID                    string          `json:"uid,omitempty"`
+	ResourceVersion        string          `json:"resourceVersion,omitempty"`
+	NamespaceMissing       bool            `json:"namespaceMissing,omitempty"` // 目标命名空间不存在（创建前可提示先建 ns）
 }
 
 // GetObjectStatus 查询对象是否存在（dynamic Get）。
 func (r *Runner) GetObjectStatus(ctx context.Context, ref ObjectRef) (ObjectStatus, error) {
+	return r.getObjectStatus(ctx, ref, false)
+}
+
+// GetPodStatus captures a diagnostic summary for a named Pod read.
+func (r *Runner) GetPodStatus(ctx context.Context, namespace, name string) (ObjectStatus, error) {
+	return r.getObjectStatus(ctx, ObjectRef{APIVersion: "v1", Kind: "Pod", Namespace: namespace, Name: name}, true)
+}
+
+func (r *Runner) getObjectStatus(ctx context.Context, ref ObjectRef, podDiagnostic bool) (ObjectStatus, error) {
 	obj, _, err := r.getObject(ctx, ref)
 	if err == nil {
-		return ObjectStatus{Found: true, UID: string(obj.GetUID()), ResourceVersion: obj.GetResourceVersion()}, nil
+		status := ObjectStatus{Found: true, UID: string(obj.GetUID()), ResourceVersion: obj.GetResourceVersion()}
+		if podDiagnostic {
+			var pod corev1.Pod
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &pod); err != nil {
+				return ObjectStatus{}, fmt.Errorf("decode Pod status: %w", err)
+			}
+			raw, err := json.Marshal(model.SummarizePod(&pod))
+			if err != nil {
+				return ObjectStatus{}, err
+			}
+			status.Phase = string(pod.Status.Phase)
+			// Leave headroom in the 32 KiB execution receipt for redaction and metadata.
+			if len(raw) <= 12<<10 {
+				status.PodDiagnostic = raw
+			} else {
+				status.PodDiagnosticTruncated = true
+			}
+		}
+		return status, nil
 	}
 	if apierrors.IsNotFound(err) {
 		// apiserver 对"命名空间不存在"和普通 NotFound 不区分 reason，这里显式复查一次。

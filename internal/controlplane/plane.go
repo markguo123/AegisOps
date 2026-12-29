@@ -56,12 +56,13 @@ const (
 // Options carries the composition-root dependencies. Every field is required:
 // the internal plane fails closed rather than serving an unauthenticated API.
 type Options struct {
-	Config     config.PlatformInternalConfig
-	Store      store.Store
-	Cipher     settings.SecretCipher
-	Authorizer *authz.Service
-	Versions   executionworker.CredentialVersionSource
-	Logger     *slog.Logger
+	Config         config.PlatformInternalConfig
+	Store          store.Store
+	Cipher         settings.SecretCipher
+	Authorizer     *authz.Service
+	Versions       executionworker.CredentialVersionSource
+	Logger         *slog.Logger
+	PodExecDenyOps []string
 }
 
 // Plane is a started internal API listener plus its certificate maintenance.
@@ -173,6 +174,7 @@ func New(ctx context.Context, opts Options) (*Plane, error) {
 	if err != nil {
 		return nil, err
 	}
+	controlService.PodExecDenyOps = opts.PodExecDenyOps
 	relay, err := runtimeRelays(opts.Config.APIStreamPeers, workloadClient(spec.dir, workloadTLS.CurrentClientCAs))
 	if err != nil {
 		return nil, err

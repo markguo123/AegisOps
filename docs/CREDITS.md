@@ -18,6 +18,12 @@
 
 从 `internal/controlapi/permits.go` 追到 `internal/executioncontrol/service.go`，核对许可、权威授权与派发身份。撤权从 `internal/store/outbox_v21.go` 追到 `internal/notifications`、`internal/k8sgateway/revocations.go` 和 `streams.go`。这些是查找入口，尚不能据此认定生产链路接通。沿用现有数据库、通知和执行账，不引入新消息系统、身份平台或工作流。S1 不验证后续候选。
 
+### S3-04 工具收敛
+
+按 [17 裁决](architecture/V5/17-S3-04工具边界与退役裁决.md) 复用本仓库 tools/k8s/resource_catalog.go、workload.go、storage.go、configmap.go、node_usage.go、tools/diagnosis.go、cmdplan、executor 和 Gateway 已有能力。沿用 go.mod 锁定的 Kubernetes 客户端和现有 kubectl 交付。未引入外部代码、依赖或新服务。
+
+04A Gateway 观察读取器 `internal/gatewayresolver/exec_observation.go` 继续复用本仓库 `podContainer`、`executor.CheckPodExecIsolation` 与 `executor.ReviewAccess`，使用现有 Kubernetes v0.36.3 原版公开接口。返回安全身份投影，不返回 Pod 正文或命令；未复制上游代码、修改上游或新增依赖。观察、受信回执、本人确认和派发复用既有 mTLS、自动只读决定、领取、租约、审批与许可；Schema 46 在现有业务数据库保存受信请求及一次绑定，不新增服务或数据库。API 移除目标 client-go 准备路径；未按旧资源名称新增模型工具，CLI 与既有读取的后续退役仍按 17 和 05。
+
 ### S2 至 1.7
 
 | 来源与方式 | 允许复用 | 边界 |

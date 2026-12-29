@@ -229,8 +229,14 @@ func (s *dbStore) ClaimRun(ctx context.Context, workerID string, lease time.Dura
 func (s *dbStore) claimRunTx(ctx context.Context, tx *sql.Tx, workerID string, lease time.Duration, capability string) (*RunClaim, error) {
 	now := executionNow()
 	query := "SELECT run_id,COALESCE(task_id,''),COALESCE(session_id,''),COALESCE(turn_id,''),input,model_id,skills,claim_generation,revision,status,COALESCE(goal_id,''),goal_version,COALESCE(step_id,''),budget_used FROM task_runs WHERE " + runClaimPredicate
-	if capability == "agent.chat.v1" {
-		query += " AND task_id IS NULL AND turn_id IS NOT NULL AND goal_id IS NULL AND skills='[]' AND EXISTS (SELECT 1 FROM sessions WHERE id=task_runs.session_id AND mode IN ('general','cluster'))"
+	if capability == "agent.chat.v1" || capability == "agent.chat.skills.v1" {
+		query += " AND task_id IS NULL AND turn_id IS NOT NULL AND goal_id IS NULL AND EXISTS (SELECT 1 FROM sessions WHERE id=task_runs.session_id AND mode IN ('general','cluster'))"
+		if capability == "agent.chat.v1" {
+			query += " AND skills='[]'"
+		}
+	}
+	if capability == "agent.v1" {
+		query += " AND (task_id IS NOT NULL OR turn_id IS NULL OR skills='[]')"
 	}
 	if capability == "agent.general.v1" {
 		query += " AND task_id IS NULL AND turn_id IS NOT NULL AND skills='[]' AND EXISTS (SELECT 1 FROM sessions WHERE id=task_runs.session_id AND mode='general')"

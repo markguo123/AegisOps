@@ -92,7 +92,12 @@ func newToolExecutorCmd() *cobra.Command {
 			}}
 			worker, err := executionworker.NewRemote(api, []controlclient.Capability{
 				{ToolName: executionworker.KubectlToolName, ToolVersion: "1"},
+				{ToolName: executionworker.KubectlToolName, ToolVersion: "2"},
+				{ToolName: executionworker.PodExecObserveTool, ToolVersion: "1"},
 				{ToolName: "get_deployment", ToolVersion: "1"},
+				{ToolName: "get_pod", ToolVersion: "1"},
+				{ToolName: "get_pods", ToolVersion: "1"},
+				{ToolName: "get_events", ToolVersion: "1"},
 				{ToolName: "scale_deployment", ToolVersion: "1"},
 			},
 				dispatcher, executionworker.Config{ExecutorType: "cluster_tool", WorkerID: instance, UploadOutput: executionworker.HTTPOutputUploader(httpClient, apiOrigin)})

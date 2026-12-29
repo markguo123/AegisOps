@@ -55,6 +55,7 @@ var serverTemplateKeys = []string{
 	"platform.gateway.trust_domain",
 	"platform.gateway.workload_id",
 	"platform.internal.addr",
+	"platform.internal.api_stream_peers",
 	"platform.internal.enabled",
 	"platform.internal.instance",
 	"platform.internal.names",

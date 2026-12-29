@@ -10,7 +10,10 @@ import (
 	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/authz"
+	"github.com/k8s-ai/k8s-ai/internal/cmdplan"
 	"github.com/k8s-ai/k8s-ai/internal/executioncontrol"
+	"github.com/k8s-ai/k8s-ai/internal/executionworker"
+	"github.com/k8s-ai/k8s-ai/internal/model"
 	"github.com/k8s-ai/k8s-ai/internal/session"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -32,10 +35,12 @@ func (h *Handler) proposeRunExecution(w http.ResponseWriter, r *http.Request, id
 			ToolName    string `json:"toolName"`
 			ToolVersion string `json:"toolVersion"`
 			Arguments   struct {
-				Namespace     string `json:"namespace"`
-				Name          string `json:"name"`
-				Replicas      *int32 `json:"replicas,omitempty"`
-				ObservationID string `json:"observationId,omitempty"`
+				Namespace     string                      `json:"namespace"`
+				Name          string                      `json:"name"`
+				Command       string                      `json:"command,omitempty"`
+				Replicas      *int32                      `json:"replicas,omitempty"`
+				ObservationID string                      `json:"observationId,omitempty"`
+				EventQuery    *model.KubernetesEventQuery `json:"eventQuery,omitempty"`
 			} `json:"arguments"`
 		} `json:"executionSpec"`
 	}
@@ -43,14 +48,34 @@ func (h *Handler) proposeRunExecution(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 	scope := input.Spec.Arguments
+	exec := input.Spec.ToolName == "kubectl"
+	command, matched, parseErr := cmdplan.ParseKubectlExec(scope.Command)
+	if exec {
+		scope.Namespace, scope.Name = command.Namespace, command.Pod
+	}
 	scale := input.Spec.ToolName == "scale_deployment"
-	valid := input.Spec.ToolName == "get_deployment" && scope.Replicas == nil && scope.ObservationID == ""
+	podEvents := input.Spec.ToolName == "get_events"
+	podList := input.Spec.ToolName == "get_pods"
+	pod := podList || input.Spec.ToolName == "get_pod"
+	valid := (pod || input.Spec.ToolName == "get_deployment") && scope.Replicas == nil && scope.ObservationID == ""
+	if podEvents {
+		valid = scope.Replicas == nil && ((scope.Name == "" && scope.ObservationID == "") || (scope.Name != "" && token(scope.ObservationID)))
+	}
 	if scale {
 		valid = scope.Replicas != nil && *scope.Replicas >= 0 && token(scope.ObservationID)
 	}
+	if exec {
+		valid = matched && parseErr == nil && scope.Replicas == nil && (scope.ObservationID == "" || token(scope.ObservationID)) && input.Spec.Arguments.Namespace == "" && input.Spec.Arguments.Name == ""
+	} else if scope.Command != "" {
+		valid = false
+	}
+	if scope.EventQuery != nil {
+		_, _, err := scope.EventQuery.Filter(time.Time{})
+		valid = valid && podEvents && scope.ObservationID == "" && err == nil && (scope.EventQuery.UID == "" || token(scope.EventQuery.UID))
+	}
 	if input.Generation <= 0 || !token(input.ToolCallID) ||
-		!valid || input.Spec.ToolVersion != "1" ||
-		len(validation.IsDNS1123Label(scope.Namespace)) != 0 || len(validation.IsDNS1123Subdomain(scope.Name)) != 0 {
+		!valid || (exec && input.Spec.ToolVersion != "2") || (!exec && input.Spec.ToolVersion != "1") ||
+		(len(validation.IsDNS1123Label(scope.Namespace)) != 0 && !(podList && scope.Namespace == "*")) || (len(validation.IsDNS1123Subdomain(scope.Name)) != 0 && !(podEvents && scope.Name == "")) {
 		fail(w, r, 400, "INVALID_ARGUMENT", "工具、版本或目标名称无效")
 		return
 	}
@@ -66,12 +91,10 @@ func (h *Handler) proposeRunExecution(w http.ResponseWriter, r *http.Request, id
 		runtimeFailure(w, r, executioncontrol.ErrAccessDenied)
 		return
 	}
-	var policy struct {
-		DisabledTools []string `json:"disabledTools"`
-	}
+	var policy session.RuntimeChatInput
 	if json.Unmarshal([]byte(run.Input), &policy) != nil || slices.ContainsFunc(policy.DisabledTools, func(tool string) bool {
 		tool = strings.TrimSpace(tool)
-		return tool == input.Spec.ToolName || (scale && tool == "get_deployment")
+		return tool == input.Spec.ToolName || (scale && tool == "get_deployment") || (podEvents && scope.ObservationID != "" && tool == "get_pod")
 	}) {
 		runtimeFailure(w, r, executioncontrol.ErrAccessDenied)
 		return
@@ -85,7 +108,18 @@ func (h *Handler) proposeRunExecution(w http.ResponseWriter, r *http.Request, id
 		runtimeFailure(w, r, executioncontrol.ErrAccessDenied)
 		return
 	}
-	target := authz.Target{ClusterID: sess.Cluster, Namespace: scope.Namespace, Resource: "apps/deployments", Name: scope.Name, Actions: []string{authz.ActionRead}}
+	group, resource, kind := "apps", "deployments", "Deployment"
+	if pod || exec {
+		group, resource, kind = "", "pods", "Pod"
+	}
+	name := scope.Name
+	if podEvents {
+		group, resource, kind = "", "events", "Event"
+	}
+	if podList || podEvents {
+		name = ""
+	}
+	target := authz.Target{ClusterID: sess.Cluster, Namespace: scope.Namespace, Resource: group + "/" + resource, Name: name, Actions: []string{authz.ActionRead}}
 	if scale {
 		target.Actions = append(target.Actions, authz.ActionOperate)
 	}
@@ -96,17 +130,44 @@ func (h *Handler) proposeRunExecution(w http.ResponseWriter, r *http.Request, id
 		runtimeFailure(w, r, executioncontrol.ErrAccessDenied)
 		return
 	}
+	if exec {
+		operate := target
+		operate.Subresource, operate.Actions = "exec", []string{authz.ActionOperate}
+		if access.Check(operate) != nil || coverage.Limit(access).Check(operate) != nil {
+			runtimeFailure(w, r, executioncontrol.ErrAccessDenied)
+			return
+		}
+		if !h.control.ValidPodExecCommand(command) {
+			fail(w, r, 403, "POLICY_DENIED", "命令命中禁止策略，或长度、敏感参数不符合安全存储要求，无法保存用于派发。命令未执行，也未提交审批；请缩小命令或去除敏感参数后重新发起。")
+			return
+		}
+	}
 	version, err := h.control.Versions.ExecutionVersion(ctx, sess.Cluster)
 	if err != nil {
 		runtimeFailure(w, r, err)
 		return
 	}
 	fields := map[string]string{
-		"clusterId": sess.Cluster, "namespace": scope.Namespace, "name": scope.Name,
-		"kind": "Deployment", "group": "apps", "resource": "deployments",
+		"clusterId": sess.Cluster, "namespace": scope.Namespace, "name": name,
+		"kind": kind, "group": group, "resource": resource,
+	}
+	if podList {
+		fields["prefix"] = scope.Name
+	}
+	if podEvents && scope.ObservationID != "" {
+		podFields := map[string]string{"clusterId": sess.Cluster, "namespace": scope.Namespace, "kind": "Pod", "group": "", "resource": "pods", "name": scope.Name}
+		if err := h.bindObjectObservation(ctx, fence, scope.ObservationID, version, "get_pod", podFields); err != nil {
+			runtimeFailure(w, r, err)
+			return
+		}
+		if !token(podFields["uid"]) {
+			runtimeFailure(w, r, store.ErrRunClaimConflict)
+			return
+		}
+		fields["involvedUid"], fields["involvedName"] = podFields["uid"], scope.Name
 	}
 	if scale {
-		if err := h.bindScaleObservation(ctx, fence, scope.ObservationID, version, fields); err != nil {
+		if err := h.bindObjectObservation(ctx, fence, scope.ObservationID, version, "get_deployment", fields); err != nil {
 			runtimeFailure(w, r, err)
 			return
 		}
@@ -121,10 +182,62 @@ func (h *Handler) proposeRunExecution(w http.ResponseWriter, r *http.Request, id
 		Arguments: "{}", Target: string(frozenTarget), IdentityRef: "{}", OutputPolicy: "{}", ContentRefs: "[]",
 		GoalID: run.GoalID, GoalVersion: run.GoalVersion, StepID: run.StepID,
 	}
+	if exec {
+		if scope.ObservationID == "" {
+			spec.ExecutionID, spec.ApprovalID = "observe-"+callDigest, "read-observe-"+callDigest
+			spec.ToolName, spec.ToolCallID = executionworker.PodExecObserveTool, input.ToolCallID+".observe"
+			spec.ToolVersion = "1"
+			target := model.PodExecObserveTarget{ClusterID: sess.Cluster, Namespace: command.Namespace, Name: command.Pod, Container: command.Container, ArgvDigest: cmdplan.ArgvDigest(command.Argv), Verb: "create", ToolCallID: input.ToolCallID}
+			rawTarget, _ := json.Marshal(target)
+			spec.Target = string(rawTarget)
+			raw, _ := json.Marshal(spec)
+			spec.SpecDigest = store.ExecutionFieldDigest(string(raw))
+			decision := store.AutoReadDecision{DecisionID: spec.ApprovalID, ExecutionID: spec.ExecutionID, ActorID: spec.ActorID, ToolName: spec.ToolName, ToolVersion: spec.ToolVersion, Policy: store.AutoReadPolicy, ArgumentsDigest: store.ExecutionFieldDigest(spec.Arguments), TargetDigest: store.ExecutionFieldDigest(spec.Target), ExpiresAt: time.Now().UTC().Add(2 * time.Minute)}
+			receipt, err := h.runtime.Store.ProposeRunAutoRead(ctx, requestKey(r, identity, input), fence, spec, decision)
+			if err != nil {
+				runtimeFailure(w, r, err)
+				return
+			}
+			h.Notify(spec.ExecutorType)
+			reply(w, r, 200, receipt.Proposal, nil)
+			return
+		}
+		spec.ExecutionID, spec.ApprovalID = "exec-"+callDigest, "approval-"+callDigest
+		spec.Target = sess.Cluster
+		if saved, err := h.control.Store.ReadExecutionRequest(ctx, requestKey(r, identity, input)); err != nil {
+			runtimeFailure(w, r, err)
+			return
+		} else if saved != nil {
+			reply(w, r, 200, saved.Proposal, nil)
+			return
+		}
+		frozen, preview, err := h.control.PrepareRunPodExec(ctx, spec, command, scope.ObservationID)
+		if err != nil {
+			runtimeFailure(w, r, err)
+			return
+		}
+		receipt, err := h.runtime.Store.ProposeRunHumanWrite(ctx, requestKey(r, identity, input), fence, *frozen, "在业务容器内执行命令。命令可能修改文件或访问容器可用的凭据和服务。\n"+preview, "[]")
+		if err != nil {
+			runtimeFailure(w, r, err)
+			return
+		}
+		reply(w, r, http.StatusOK, receipt.Proposal, nil)
+		return
+	}
 	if scale {
 		spec.ExecutionID = "scale-" + callDigest
 		spec.ApprovalID, spec.ApprovalKind = "approval-"+callDigest, "human"
 		spec.Arguments = fmt.Sprintf(`{"replicas":%d}`, *scope.Replicas)
+	}
+	if scope.EventQuery != nil {
+		args, err := json.Marshal(struct {
+			EventQuery *model.KubernetesEventQuery `json:"eventQuery"`
+		}{scope.EventQuery})
+		if err != nil {
+			runtimeFailure(w, r, err)
+			return
+		}
+		spec.Arguments = string(args)
 	}
 	raw, err := json.Marshal(spec)
 	if err != nil {
@@ -153,11 +266,12 @@ func (h *Handler) proposeRunExecution(w http.ResponseWriter, r *http.Request, id
 		runtimeFailure(w, r, err)
 		return
 	}
+	h.Notify(spec.ExecutorType)
 	reply(w, r, http.StatusOK, receipt.Proposal, nil)
 }
 
-// Bind writes only to an observation made by the Worker in this run.
-func (h *Handler) bindScaleObservation(ctx context.Context, fence store.RunFence, id, version string, fields map[string]string) error {
+// Bind dependent proposals only to an observation made by the Worker in this run.
+func (h *Handler) bindObjectObservation(ctx context.Context, fence store.RunFence, id, version, tool string, fields map[string]string) error {
 	view, err := h.runtime.Store.ReadRunExecution(ctx, fence, id)
 	if err != nil {
 		return err
@@ -174,7 +288,7 @@ func (h *Handler) bindScaleObservation(ctx context.Context, fence store.RunFence
 		}
 	}
 	var target map[string]string
-	if source.ToolName != "get_deployment" || source.ToolVersion != "1" || source.CredentialVersion != version ||
+	if source.ToolName != tool || source.ToolVersion != "1" || source.CredentialVersion != version ||
 		source.SpecDigest != view.SpecDigest || view.Status != "succeeded" || view.Result == nil ||
 		json.Unmarshal(view.Result.Summary, &observed) != nil || !observed.Confirmed || !observed.ObjectStatus.Found ||
 		observed.ObjectStatus.UID == "" || observed.ObjectStatus.ResourceVersion == "" || json.Unmarshal([]byte(source.Target), &target) != nil {

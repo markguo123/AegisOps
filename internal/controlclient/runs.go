@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/k8s-ai/k8s-ai/internal/model"
 	"github.com/k8s-ai/k8s-ai/internal/workloadidentity"
 )
 
@@ -64,20 +65,81 @@ type RunExecutionView struct {
 }
 
 func (c *Client) ProposeDeploymentRead(ctx context.Context, key, runID string, generation int64, toolCallID, namespace, name string) (RunExecutionProposal, error) {
-	return c.proposeDeployment(ctx, key, runID, generation, toolCallID, "get_deployment", map[string]any{"namespace": namespace, "name": name})
+	return c.proposeClusterObject(ctx, key, runID, generation, toolCallID, "get_deployment", map[string]any{"namespace": namespace, "name": name})
+}
+
+func (c *Client) ProposePodRead(ctx context.Context, key, runID string, generation int64, toolCallID, namespace, name string) (RunExecutionProposal, error) {
+	return c.proposeClusterObject(ctx, key, runID, generation, toolCallID, "get_pod", map[string]any{"namespace": namespace, "name": name})
+}
+
+func (c *Client) ProposePodCandidates(ctx context.Context, key, runID string, generation int64, toolCallID, namespace, prefix string) (RunExecutionProposal, error) {
+	return c.proposeClusterObject(ctx, key, runID, generation, toolCallID, "get_pods", map[string]any{"namespace": namespace, "name": prefix})
+}
+
+func (c *Client) ProposeNamespaceEvents(ctx context.Context, key, runID string, generation int64, toolCallID, namespace string) (RunExecutionProposal, error) {
+	return c.proposeClusterObject(ctx, key, runID, generation, toolCallID, "get_events", map[string]any{"namespace": namespace})
+}
+
+func (c *Client) ProposeFilteredNamespaceEvents(ctx context.Context, key, runID string, generation int64, toolCallID, namespace string, query model.KubernetesEventQuery) (RunExecutionProposal, error) {
+	return c.proposeClusterObject(ctx, key, runID, generation, toolCallID, "get_events", map[string]any{"namespace": namespace, "eventQuery": query})
+}
+
+func (c *Client) ProposePodEvents(ctx context.Context, key, runID string, generation int64, toolCallID, namespace, name, observationID string) (RunExecutionProposal, error) {
+	if !workloadidentity.Identifier(observationID) {
+		return RunExecutionProposal{}, errors.New("invalid Pod observation ID")
+	}
+	return c.proposeClusterObject(ctx, key, runID, generation, toolCallID, "get_events", map[string]any{
+		"namespace": namespace, "name": name, "observationId": observationID,
+	})
+}
+
+func (c *Client) ProposePodExec(ctx context.Context, key, runID string, generation int64, toolCallID, command string) (RunExecutionProposal, error) {
+	observed, err := c.proposeClusterObject(ctx, key+"-observe", runID, generation, toolCallID, "kubectl", map[string]any{"command": command})
+	if err != nil {
+		return RunExecutionProposal{}, err
+	}
+	if observed.ApprovalID != "" {
+		return RunExecutionProposal{}, errors.New("observation unexpectedly returned execution authority")
+	}
+	for {
+		view, err := c.ReadRunExecution(ctx, "observe-result", runID, generation, observed)
+		if err != nil {
+			return RunExecutionProposal{}, err
+		}
+		if view.Status == "succeeded" && view.Result != nil {
+			var result struct {
+				Confirmed     bool   `json:"confirmed"`
+				ObservationID string `json:"observationId"`
+			}
+			if json.Unmarshal(view.Result.Summary, &result) != nil || !result.Confirmed || !workloadidentity.Identifier(result.ObservationID) {
+				return RunExecutionProposal{}, errors.New("invalid trusted Pod observation reference")
+			}
+			return c.proposeClusterObject(ctx, key, runID, generation, toolCallID, "kubectl", map[string]any{"command": command, "observationId": result.ObservationID})
+		}
+		if view.Status == "failed" || view.Status == "canceled" || view.Status == "needs_review" {
+			return RunExecutionProposal{}, errors.New("Pod observation was not confirmed")
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return RunExecutionProposal{}, ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 func (c *Client) ProposeDeploymentScale(ctx context.Context, key, runID string, generation int64, toolCallID, namespace, name, observationID string, replicas int32) (RunExecutionProposal, error) {
 	if !workloadidentity.Identifier(observationID) || replicas < 0 {
 		return RunExecutionProposal{}, errors.New("invalid scale observation or replica count")
 	}
-	return c.proposeDeployment(ctx, key, runID, generation, toolCallID, "scale_deployment", map[string]any{"namespace": namespace, "name": name, "observationId": observationID, "replicas": replicas})
+	return c.proposeClusterObject(ctx, key, runID, generation, toolCallID, "scale_deployment", map[string]any{"namespace": namespace, "name": name, "observationId": observationID, "replicas": replicas})
 }
 
-func (c *Client) proposeDeployment(ctx context.Context, key, runID string, generation int64, toolCallID, toolName string, arguments map[string]any) (RunExecutionProposal, error) {
+func (c *Client) proposeClusterObject(ctx context.Context, key, runID string, generation int64, toolCallID, toolName string, arguments map[string]any) (RunExecutionProposal, error) {
 	var receipt RunExecutionProposal
 	if !workloadidentity.Identifier(runID) || !workloadidentity.Identifier(toolCallID) || generation <= 0 || arguments["namespace"] == "" || arguments["name"] == "" {
-		return receipt, errors.New("invalid deployment proposal binding")
+		return receipt, errors.New("invalid cluster object proposal binding")
 	}
 	body := struct {
 		Generation int64  `json:"claimGeneration"`
@@ -89,13 +151,16 @@ func (c *Client) proposeDeployment(ctx context.Context, key, runID string, gener
 		} `json:"executionSpec"`
 	}{Generation: generation, ToolCallID: toolCallID}
 	body.Spec.Name, body.Spec.Version = toolName, "1"
+	if toolName == "kubectl" {
+		body.Spec.Version = "2"
+	}
 	body.Spec.Arguments = arguments
 	code, err := c.post(ctx, runPath(runID, "executions"), key, body, &receipt)
 	if err != nil {
 		return RunExecutionProposal{}, err
 	}
 	if code != http.StatusOK || !workloadidentity.Identifier(receipt.ExecutionID) || receipt.SpecDigest == "" || receipt.Status == "" {
-		return RunExecutionProposal{}, errors.New("invalid deployment proposal receipt")
+		return RunExecutionProposal{}, errors.New("invalid cluster object proposal receipt")
 	}
 	if toolName == "scale_deployment" && !workloadidentity.Identifier(receipt.ApprovalID) {
 		return RunExecutionProposal{}, errors.New("scale proposal missing approval binding")

@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	"github.com/k8s-ai/k8s-ai/internal/model"
 	"github.com/k8s-ai/k8s-ai/internal/tools"
 )
 
@@ -292,7 +293,7 @@ func resourceListSummary(object runtime.Object) map[string]any {
 	switch value := object.(type) {
 	case *corev1.Pod:
 		item := *value
-		return summarizePodListItem(item)
+		return model.SummarizePodListItem(item)
 	case *corev1.Node:
 		item := *value
 		return summarizeNodeListItem(item)
@@ -304,7 +305,7 @@ func resourceListSummary(object runtime.Object) map[string]any {
 		return map[string]any{"dataKeyCount": len(item.Data), "binaryKeyCount": len(item.BinaryData)}
 	case *corev1.Event:
 		item := *value
-		return summarizeEvent(item)
+		return model.SummarizeKubernetesEvent(item)
 	default:
 		return map[string]any{}
 	}

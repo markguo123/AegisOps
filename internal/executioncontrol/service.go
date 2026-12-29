@@ -29,9 +29,10 @@ type Store interface {
 	Users() store.UserStore
 }
 type Service struct {
-	Store    Store
-	Checker  executionworker.ClusterAuthorizationChecker
-	Versions executionworker.CredentialVersionSource
+	Store          Store
+	Checker        executionworker.ClusterAuthorizationChecker
+	Versions       executionworker.CredentialVersionSource
+	PodExecDenyOps []string
 }
 
 func NewClusterService(db Store, authorizer executionworker.ClusterAuthorizer, versions executionworker.CredentialVersionSource) (*Service, error) {

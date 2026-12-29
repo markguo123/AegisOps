@@ -24,24 +24,27 @@ import (
 const KubectlToolName = "kubectl"
 
 type podExecTarget struct {
-	ClusterID   string `json:"clusterId"`
-	Namespace   string `json:"namespace"`
-	Kind        string `json:"kind"`
-	Group       string `json:"group"`
-	Resource    string `json:"resource"`
-	Name        string `json:"name"`
-	UID         string `json:"uid"`
-	Container   string `json:"container"`
-	ContainerID string `json:"containerId"`
-	PodUID      string `json:"podUid"`
-	ArgvDigest  string `json:"argvDigest"`
+	ClusterID         string `json:"clusterId"`
+	Namespace         string `json:"namespace"`
+	Kind              string `json:"kind"`
+	Group             string `json:"group"`
+	Resource          string `json:"resource"`
+	Name              string `json:"name"`
+	UID               string `json:"uid"`
+	Container         string `json:"container"`
+	ContainerID       string `json:"containerId"`
+	PodUID            string `json:"podUid"`
+	ArgvDigest        string `json:"argvDigest"`
+	ObservationID     string `json:"observationId,omitempty"`
+	IsolationSnapshot string `json:"isolationSnapshot,omitempty"`
+	ExecVerb          string `json:"execVerb,omitempty"`
 }
 
 // podExecSpec reuses the existing tool decoder for the frozen arguments. The
 // digest is recomputed from the normalized argv instead of trusted as input.
 func podExecSpec(spec store.ExecutionSpec) (podExecTarget, error) {
 	var target podExecTarget
-	if spec.ExecutorType != "cluster_tool" || spec.ToolVersion != "1" || spec.ToolName != KubectlToolName {
+	if spec.ExecutorType != "cluster_tool" || (spec.ToolVersion != "1" && spec.ToolVersion != "2") || spec.ToolName != KubectlToolName {
 		return target, errUnsupportedClusterSpec
 	}
 	if !decodeObject(spec.Target, &target) {
@@ -64,6 +67,12 @@ func podExecSpec(spec store.ExecutionSpec) (podExecTarget, error) {
 		return target, errUnsupportedClusterSpec
 	}
 	if cmdplan.ArgvDigest(request.Argv) != target.ArgvDigest {
+		return target, errUnsupportedClusterSpec
+	}
+	if spec.ToolVersion == "2" && (target.ObservationID == "" || target.IsolationSnapshot == "" || target.ExecVerb != "create") {
+		return target, errUnsupportedClusterSpec
+	}
+	if spec.ToolVersion == "1" && (target.ObservationID != "" || target.IsolationSnapshot != "" || target.ExecVerb != "") {
 		return target, errUnsupportedClusterSpec
 	}
 	return target, nil

@@ -1,14 +1,11 @@
 package k8s
 
 import (
-	"fmt"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	"github.com/k8s-ai/k8s-ai/internal/scanner"
 )
 
 func derefI32(p *int32) int32 {
@@ -16,102 +13,6 @@ func derefI32(p *int32) int32 {
 		return 0
 	}
 	return *p
-}
-
-// summarizePod 提取 Pod 关键状态（容器状态/重启/条件），供 LLM 分析。
-func summarizePod(p *corev1.Pod) map[string]any {
-	var references []map[string]string
-	for _, container := range p.Spec.Containers {
-		for _, env := range container.Env {
-			if env.ValueFrom == nil {
-				continue
-			}
-			if ref := env.ValueFrom.SecretKeyRef; ref != nil {
-				references = append(references, map[string]string{"container": container.Name, "variable": env.Name, "kind": "Secret", "name": ref.Name, "key": ref.Key})
-			}
-			if ref := env.ValueFrom.ConfigMapKeyRef; ref != nil {
-				references = append(references, map[string]string{"container": container.Name, "variable": env.Name, "kind": "ConfigMap", "name": ref.Name, "key": ref.Key})
-			}
-		}
-	}
-	ready := false
-	for _, condition := range p.Status.Conditions {
-		if condition.Type == corev1.PodReady {
-			ready = condition.Status == corev1.ConditionTrue
-		}
-	}
-	var totalRestarts int32
-	containers := make([]map[string]any, 0, len(p.Status.ContainerStatuses))
-	for _, cs := range p.Status.ContainerStatuses {
-		totalRestarts += cs.RestartCount
-		lastExit := int32(0)
-		if lt := cs.LastTerminationState.Terminated; lt != nil {
-			lastExit = lt.ExitCode
-		}
-		containers = append(containers, map[string]any{
-			"name":         cs.Name,
-			"ready":        cs.Ready,
-			"restartCount": cs.RestartCount,
-			"image":        cs.Image,
-			"state":        containerState(cs.State),
-			"lastState":    containerState(cs.LastTerminationState),
-			"lastExitCode": lastExit,
-		})
-	}
-	return map[string]any{
-		"kind":            "Pod",
-		"envReferences":   references,
-		"uid":             string(p.UID),
-		"resourceVersion": p.ResourceVersion,
-		"ownerReferences": p.OwnerReferences,
-		"ready":           ready,
-		"namespace":       p.Namespace,
-		"name":            p.Name,
-		"phase":           p.Status.Phase,
-		"nodeName":        p.Spec.NodeName,
-		"podIP":           p.Status.PodIP,
-		"startTime":       p.Status.StartTime,
-		"restartCount":    totalRestarts,
-		"containers":      containers,
-		"conditions":      podConditions(p.Status.Conditions),
-		"qosClass":        p.Status.QOSClass,
-	}
-}
-
-func containerState(s corev1.ContainerState) string {
-	switch {
-	case s.Running != nil:
-		return "running"
-	case s.Waiting != nil:
-		return "waiting:" + s.Waiting.Reason
-	case s.Terminated != nil:
-		return fmt.Sprintf("terminated:%s(exit=%d)", s.Terminated.Reason, s.Terminated.ExitCode)
-	default:
-		return "unknown"
-	}
-}
-
-func podConditions(items []corev1.PodCondition) []map[string]any {
-	out := make([]map[string]any, 0, len(items))
-	for _, c := range items {
-		out = append(out, map[string]any{"type": c.Type, "status": c.Status, "reason": c.Reason, "message": c.Message})
-	}
-	return out
-}
-
-func summarizePodListItem(p corev1.Pod) map[string]any {
-	var restarts int32
-	ready := 0
-	for _, cs := range p.Status.ContainerStatuses {
-		restarts += cs.RestartCount
-		if cs.Ready {
-			ready++
-		}
-	}
-	return map[string]any{
-		"namespace": p.Namespace, "name": p.Name, "phase": p.Status.Phase, "nodeName": p.Spec.NodeName,
-		"restartCount": restarts, "readyContainers": ready, "totalContainers": len(p.Status.ContainerStatuses),
-	}
 }
 
 func summarizeNode(n *corev1.Node) map[string]any {
@@ -307,22 +208,6 @@ func summarizeNamespace(ns *corev1.Namespace) map[string]any {
 		"kind": "Namespace", "name": ns.Name,
 		"uid": ns.UID, "resourceVersion": ns.ResourceVersion, "phase": string(ns.Status.Phase),
 		"labels": ns.Labels, "annotations": ns.Annotations,
-	}
-}
-
-func summarizeEvent(e corev1.Event) map[string]any {
-	return map[string]any{
-		"namespace":     e.Namespace,
-		"kind":          e.InvolvedObject.Kind,
-		"name":          e.InvolvedObject.Name,
-		"type":          e.Type,
-		"reason":        e.Reason,
-		"message":       e.Message,
-		"count":         e.Count,
-		"lastTimestamp": scanner.EventLastObserved(e),
-		"objectUID":     e.InvolvedObject.UID,
-		"eventName":     e.Name,
-		"source":        e.Source.Component,
 	}
 }
 

@@ -85,3 +85,52 @@ func TestClusterLeaseResolver(t *testing.T) {
 		t.Fatal("recovery issued new lease")
 	}
 }
+
+func TestNamespaceEventLeaseBindsOptionalUID(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenSQLite(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ledger := db.(store.CanonicalExecutionStore)
+	leases := db.(store.TargetAccessLeaseStore)
+	spec := scaleClaim().ExecutionSpec
+	spec.SessionID = "session"
+	spec.ToolName = "get_events"
+	spec.Target = `{"clusterId":"cluster","namespace":"prod","kind":"Event","group":"","resource":"events"}`
+	spec.Arguments = `{"eventQuery":{"uid":"pod-uid","type":"Warning","limit":1}}`
+	if err := ledger.CreateCanonicalExecution(ctx, spec, "approved"); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := ledger.ClaimCanonicalExecution(ctx, "cluster_tool", "worker", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := ClusterLeaseResolver{Store: leases, Credentials: credentialVersionFunc(func(context.Context, string) (string, error) {
+		return "version", nil
+	}), Authorizer: authorizeFunc(func(_ context.Context, _ string, target authz.Target) error {
+		if target.Namespace != "prod" || target.Resource != "/events" || len(target.Actions) != 1 || target.Actions[0] != authz.ActionRead {
+			t.Fatalf("unexpected authorization target: %+v", target)
+		}
+		return nil
+	})}
+	id, err := resolver.Resolve(ctx, *claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := leases.GetTargetAccessLease(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var constraints ClusterLeaseConstraints
+	if err := json.Unmarshal([]byte(lease.Constraints), &constraints); err != nil {
+		t.Fatal(err)
+	}
+	if constraints.InvolvedUID != "pod-uid" || len(constraints.Verbs) != 1 || constraints.Verbs[0] != "list" {
+		t.Fatalf("wrong event lease: %+v", constraints)
+	}
+}

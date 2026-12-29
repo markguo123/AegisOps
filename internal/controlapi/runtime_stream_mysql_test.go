@@ -29,6 +29,7 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/executioncontrol"
 	"github.com/k8s-ai/k8s-ai/internal/executionworker"
 	"github.com/k8s-ai/k8s-ai/internal/gatewayresolver"
+	"github.com/k8s-ai/k8s-ai/internal/model"
 	"github.com/k8s-ai/k8s-ai/internal/objectstore"
 	"github.com/k8s-ai/k8s-ai/internal/service"
 	"github.com/k8s-ai/k8s-ai/internal/session"
@@ -189,8 +190,20 @@ func openControlMySQL(t *testing.T) store.Store {
 }
 
 func TestRuntimeReadProposalMySQL(t *testing.T) {
+	testRuntimeReadProposal(t, openControlMySQL(t), false)
+}
+
+func TestRuntimePodReadProposalMySQL(t *testing.T) {
+	testRuntimeReadProposal(t, openControlMySQL(t), true)
+}
+
+func TestRuntimePodReadProposalSQLite(t *testing.T) {
+	f := newFixture(t)
+	testRuntimeReadProposal(t, f.store.(store.Store), true)
+}
+
+func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool) {
 	ctx := t.Context()
-	db := openControlMySQL(t)
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -211,8 +224,37 @@ func TestRuntimeReadProposalMySQL(t *testing.T) {
 	authzSvc := authz.New(db)
 	f.h.runtime = &executioncontrol.RuntimeService{Store: db.(executioncontrol.RuntimeStore), Authorizer: authzSvc}
 	var upstreamCalls atomic.Int32
-	var writes atomic.Int32
+	var writes, podReads, podLists, eventLists, allPodLists atomic.Int32
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/prod/pods/api-pod" &&
+			r.Header.Get("Authorization") == "Bearer target-credential" {
+			podReads.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"api-pod","namespace":"prod","uid":"pod-uid","resourceVersion":"12"},"spec":{"containers":[{"name":"app","image":"stable","env":[{"name":"APP_SECRET","value":"fixture-raw-env-value"}]}]},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"False","reason":"ContainersNotReady"}],"containerStatuses":[{"name":"app","image":"stable","restartCount":4,"ready":false,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}`)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/prod/pods" &&
+			r.URL.RawQuery == "limit=100" && r.Header.Get("Authorization") == "Bearer target-credential" {
+			podLists.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"apiVersion":"v1","kind":"PodList","metadata":{"continue":"next"},"items":[{"metadata":{"namespace":"prod","name":"api-pod"}},{"metadata":{"namespace":"prod","name":"different-pod"}},{"metadata":{"namespace":"other","name":"api-other"}}]}`)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/prod/events" &&
+			(r.URL.RawQuery == "fieldSelector=involvedObject.uid%3Dpod-uid&limit=100" || r.URL.RawQuery == "limit=100" || r.URL.RawQuery == "fieldSelector=involvedObject.uid%3Dold-uid&limit=100") &&
+			r.Header.Get("Authorization") == "Bearer target-credential" {
+			eventLists.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"apiVersion":"v1","kind":"EventList","metadata":{"continue":"next"},"items":[{"metadata":{"namespace":"prod","name":"observed"},"involvedObject":{"kind":"Pod","namespace":"prod","name":"api-pod","uid":"pod-uid"},"reason":"BackOff"},{"metadata":{"namespace":"prod","name":"replaced"},"involvedObject":{"kind":"Pod","namespace":"prod","name":"api-pod","uid":"old-uid"},"reason":"OLD_POD_EVENT"}]}`)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/pods" &&
+			r.URL.RawQuery == "limit=100" && r.Header.Get("Authorization") == "Bearer target-credential" {
+			allPodLists.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"namespace":"prod","name":"api"}},{"metadata":{"namespace":"other","name":"api"}},{"metadata":{"namespace":"prod","name":"api-prefix"}}]}`)
+			return
+		}
 		upstreamCalls.Add(1)
 		if (r.Method != http.MethodGet && r.Method != http.MethodPut) || r.URL.Path != "/apis/apps/v1/namespaces/prod/deployments/api" ||
 			r.Header.Get("Authorization") != "Bearer target-credential" {
@@ -240,7 +282,7 @@ func TestRuntimeReadProposalMySQL(t *testing.T) {
 	must(err)
 	const principal = "spiffe://test.internal/api/runtime/runtime1"
 	leaf, key := f.issue(t, principal, time.Now().Add(time.Hour))
-	_, err = runs.ClaimRun(ctx, holderID(Identity{Principal: principal}), time.Minute)
+	_, err = runs.ClaimRun(ctx, holderID(Identity{Principal: principal}), 2*time.Minute)
 	must(err)
 	send := func(key, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/internal/v1/runs/run/executions", strings.NewReader(body))
@@ -329,10 +371,10 @@ func TestRuntimeReadProposalMySQL(t *testing.T) {
 			KeyData:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyBytes}),
 		}}, nil
 	}}
-	worker, err := executionworker.NewRemote(workerAPI, []controlclient.Capability{{ToolName: "get_deployment", ToolVersion: "1"}, {ToolName: "scale_deployment", ToolVersion: "1"}},
+	worker, err := executionworker.NewRemote(workerAPI, []controlclient.Capability{{ToolName: "get_deployment", ToolVersion: "1"}, {ToolName: "scale_deployment", ToolVersion: "1"}, {ToolName: "get_pod", ToolVersion: "1"}, {ToolName: "get_pods", ToolVersion: "1"}, {ToolName: "get_events", ToolVersion: "1"}},
 		dispatcher, executionworker.Config{ExecutorType: "cluster_tool", WorkerID: "worker"})
 	must(err)
-	workerCtx, stop := context.WithTimeout(ctx, 35*time.Second)
+	workerCtx, stop := context.WithTimeout(ctx, 2*time.Minute)
 	workerDone := make(chan error, 1)
 	go func() { workerDone <- worker.Run(workerCtx) }()
 	defer func() { stop(); must(<-workerDone) }()
@@ -352,6 +394,141 @@ func TestRuntimeReadProposalMySQL(t *testing.T) {
 	}
 	if _, err := api.ReadRunExecution(ctx, "stale-result", "run", 2, proposal); err == nil {
 		t.Fatal("stale generation read the execution")
+	}
+	if podOnly {
+		pod, err := api.ProposePodRead(ctx, "pod-read", "run", 1, "pod-observe", "prod", "api-pod")
+		must(err)
+		var podView controlclient.RunExecutionView
+		for podView.Result == nil && workerCtx.Err() == nil {
+			next, err := api.ReadRunExecution(workerCtx, rand.Text(), "run", 1, pod)
+			if workerCtx.Err() != nil {
+				break
+			}
+			must(err)
+			podView = next
+			if podView.Result == nil {
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+		if podView.Status != "succeeded" || podView.Result == nil ||
+			!bytes.Contains(podView.Result.Summary, []byte(`"phase":"Running"`)) ||
+			!bytes.Contains(podView.Result.Summary, []byte(`"restartCount":4`)) ||
+			!bytes.Contains(podView.Result.Summary, []byte(`"state":"waiting:CrashLoopBackOff"`)) ||
+			bytes.Contains(podView.Result.Summary, []byte("fixture-raw-env-value")) || podReads.Load() != 1 {
+			t.Fatalf("Pod observation did not reach the runtime: %+v, upstream reads=%d", podView, podReads.Load())
+		}
+		if _, err := api.ProposePodRead(ctx, "pod-out-of-scope", "run", 1, "pod-other", "other", "api-pod"); err == nil {
+			t.Fatal("Pod query escaped the session coverage")
+		}
+		candidate, err := api.ProposePodCandidates(ctx, "pod-candidates", "run", 1, "pod-candidates", "prod", "api")
+		must(err)
+		var candidateView controlclient.RunExecutionView
+		for candidateView.Result == nil && workerCtx.Err() == nil {
+			next, err := api.ReadRunExecution(workerCtx, rand.Text(), "run", 1, candidate)
+			if workerCtx.Err() != nil {
+				break
+			}
+			must(err)
+			candidateView = next
+			if candidateView.Result == nil {
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		if candidateView.Status != "succeeded" || candidateView.Result == nil || podLists.Load() != 1 {
+			t.Fatalf("candidate lookup returned %s, Kubernetes lists: %d", candidateView.Status, podLists.Load())
+		}
+		raw := string(candidateView.Result.Summary)
+		if !strings.Contains(raw, `"name":"api-pod"`) || !strings.Contains(raw, `"incomplete":true`) ||
+			strings.Contains(raw, "different-pod") || strings.Contains(raw, "api-other") {
+			t.Fatalf("unexpected filtered candidate receipt: %s", raw)
+		}
+		if _, err := api.ProposePodCandidates(ctx, "candidate-out-of-scope", "run", 1, "candidate-other", "other", "api"); err == nil {
+			t.Fatal("candidate list escaped the session coverage")
+		}
+		if _, err := api.ProposePodEvents(ctx, "event-other-pod", "run", 1, "events-other", "prod", "other-pod", pod.ExecutionID); err == nil {
+			t.Fatal("Pod observation was reused for events of a different name")
+		}
+		if _, err := api.ProposePodEvents(ctx, "event-wrong-observation", "run", 1, "events-wrong", "prod", "api-pod", candidate.ExecutionID); err == nil {
+			t.Fatal("Pod candidate list was accepted as an identity observation")
+		}
+		events, err := api.ProposePodEvents(ctx, "pod-events", "run", 1, "pod-events", "prod", "api-pod", pod.ExecutionID)
+		must(err)
+		var eventsView controlclient.RunExecutionView
+		for eventsView.Result == nil && workerCtx.Err() == nil {
+			next, err := api.ReadRunExecution(workerCtx, rand.Text(), "run", 1, events)
+			if workerCtx.Err() != nil {
+				break
+			}
+			must(err)
+			eventsView = next
+			if eventsView.Result == nil {
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		if eventsView.Status != "succeeded" || eventsView.Result == nil || eventLists.Load() != 1 {
+			t.Fatalf("event lookup returned %s, Kubernetes lists: %d", eventsView.Status, eventLists.Load())
+		}
+		eventSummary := string(eventsView.Result.Summary)
+		if !strings.Contains(eventSummary, `"reason":"BackOff"`) || !strings.Contains(eventSummary, `"incomplete":true`) ||
+			strings.Contains(eventSummary, "OLD_POD_EVENT") {
+			t.Fatalf("unexpected event receipt: %s", eventSummary)
+		}
+		namespaceEvents, err := api.ProposeFilteredNamespaceEvents(ctx, "namespace-events", "run", 1, "namespace-events", "prod", model.KubernetesEventQuery{UID: "old-uid", Kind: "Pod", Name: "api-pod"})
+		must(err)
+		var namespaceView controlclient.RunExecutionView
+		for namespaceView.Result == nil && workerCtx.Err() == nil {
+			next, err := api.ReadRunExecution(workerCtx, rand.Text(), "run", 1, namespaceEvents)
+			if workerCtx.Err() != nil {
+				break
+			}
+			must(err)
+			namespaceView = next
+			if namespaceView.Result == nil {
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		if namespaceView.Status != "succeeded" || namespaceView.Result == nil || eventLists.Load() != 2 ||
+			!strings.Contains(string(namespaceView.Result.Summary), "OLD_POD_EVENT") || strings.Contains(string(namespaceView.Result.Summary), "BackOff") {
+			t.Fatalf("namespace events not confirmed: %s, Kubernetes lists: %d", namespaceView.Status, eventLists.Load())
+		}
+		if _, err := api.ProposePodCandidates(ctx, "candidate-no-wildcard", "run", 1, "candidate-global-denied", "*", "api"); err == nil {
+			t.Fatal("finite namespace coverage allowed a cluster-wide list")
+		}
+		allSession, err := db.Sessions().Get(ctx, "session")
+		must(err)
+		allSession.ID = "all-session"
+		allSession.Coverage = json.RawMessage(`{"version":1,"clusterId":"cluster","targets":[{"ClusterID":"cluster","Namespace":"*","Actions":["read"]}]}`)
+		must(db.Sessions().Create(ctx, allSession))
+		must(runs.CreateRun(ctx, store.RunSpec{RunID: "all-run", SessionID: allSession.ID, TurnID: "all-turn",
+			Status: "pending", Input: "{}", Skills: "[]"}))
+		allClaim, err := api.ClaimRun(ctx, "claim-all", "runtime1", 0)
+		must(err)
+		if allClaim == nil || allClaim.RunID != "all-run" {
+			t.Fatalf("missing wildcard-covered run: %+v", allClaim)
+		}
+		allProposal, err := api.ProposePodCandidates(ctx, "candidate-global", allClaim.RunID, allClaim.ClaimGeneration, "candidate-global", "*", "api")
+		must(err)
+		var allView controlclient.RunExecutionView
+		for allView.Result == nil && workerCtx.Err() == nil {
+			next, err := api.ReadRunExecution(workerCtx, rand.Text(), allClaim.RunID, allClaim.ClaimGeneration, allProposal)
+			if workerCtx.Err() != nil {
+				break
+			}
+			must(err)
+			allView = next
+			if allView.Result == nil {
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		if allView.Status != "succeeded" || allView.Result == nil || allPodLists.Load() != 1 {
+			t.Fatalf("wildcard lookup returned %s, Kubernetes lists: %d", allView.Status, allPodLists.Load())
+		}
+		summary := string(allView.Result.Summary)
+		if strings.Count(summary, `"match":"exact"`) != 2 || !strings.Contains(summary, `"namespace":"prod"`) ||
+			!strings.Contains(summary, `"namespace":"other"`) || strings.Contains(summary, "api-prefix") {
+			t.Fatalf("unexpected wildcard candidate receipt: %s", summary)
+		}
+		return
 	}
 	scaleBody := fmt.Sprintf(`{"claimGeneration":1,"toolCallId":"scale","executionSpec":{"toolName":"scale_deployment","toolVersion":"1","arguments":{"namespace":"prod","name":"api","replicas":3,"observationId":%q}}}`, proposal.ExecutionID)
 	if wrong := send("wrong-target", strings.Replace(scaleBody, `"api"`, `"other"`, 1)); wrong.Code != 409 {

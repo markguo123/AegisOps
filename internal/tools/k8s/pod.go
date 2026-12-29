@@ -9,6 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
+	"github.com/k8s-ai/k8s-ai/internal/model"
 	"github.com/k8s-ai/k8s-ai/internal/tools"
 )
 
@@ -80,11 +81,11 @@ func prefixMatches(ctx context.Context, reader Reader, namespace, name string) (
 	prefix := make([]map[string]any, 0, 4)
 	for _, p := range pods {
 		if p.Name == name {
-			item := summarizePodListItem(p)
+			item := model.SummarizePodListItem(p)
 			item["match"] = "exact"
 			exact = append(exact, item)
 		} else if strings.HasPrefix(p.Name, name+"-") {
-			item := summarizePodListItem(p)
+			item := model.SummarizePodListItem(p)
 			item["match"] = "name_prefix"
 			prefix = append(prefix, item)
 		}
@@ -97,7 +98,7 @@ func prefixMatches(ctx context.Context, reader Reader, namespace, name string) (
 
 // podWithEvents 在 Pod 摘要中内联最近 Events（describe 效果，减少 LLM 往返）。
 func podWithEvents(ctx context.Context, reader Reader, pod *corev1.Pod) tools.ToolResult {
-	data := summarizePod(pod)
+	data := model.SummarizePod(pod)
 	result := tools.ToolResult{Data: data, Text: fmt.Sprintf("pod %s/%s phase=%s", pod.Namespace, pod.Name, pod.Status.Phase)}
 	if pod.UID == "" {
 		data["partial"] = true

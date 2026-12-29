@@ -16,6 +16,7 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/security"
 	"github.com/k8s-ai/k8s-ai/internal/service"
 	"github.com/k8s-ai/k8s-ai/internal/session"
+	"github.com/k8s-ai/k8s-ai/internal/skills"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 	"github.com/k8s-ai/k8s-ai/internal/tools"
 )
@@ -32,14 +33,10 @@ type GeneralEngine struct {
 }
 
 func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, checkpoint controlclient.RunCheckpoint) (Result, error) {
-	var input struct {
-		Mode          string            `json:"mode"`
-		Query         string            `json:"query"`
-		History       []session.Message `json:"history"`
-		DisabledTools []string          `json:"disabledTools"`
-	}
-	if run.OwnerType != "session" || run.OwnerID == "" || run.GoalID != "" || string(run.Skills) != "[]" ||
-		json.Unmarshal(run.Input, &input) != nil || (input.Mode != "general" && (input.Mode != "cluster" || e.API == nil)) || strings.TrimSpace(input.Query) == "" {
+	var input session.RuntimeChatInput
+	var selectedSkills []string
+	if run.OwnerType != "session" || run.OwnerID == "" || run.GoalID != "" || json.Unmarshal(run.Skills, &selectedSkills) != nil ||
+		json.Unmarshal(run.Input, &input) != nil || (input.Mode != session.ModeGeneral && (input.Mode != session.ModeCluster || e.API == nil)) || strings.TrimSpace(input.Query) == "" || (input.Mode == session.ModeGeneral && len(selectedSkills) != 0) {
 		return Result{}, errors.New("invalid General run input")
 	}
 	if e.Config == nil || e.Checkpoints == nil {
@@ -56,7 +53,7 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 	if result.Status == "succeeded" || result.Status == "failed" {
 		return result, nil
 	}
-	if (checkpoint.Cursor != 0 && input.Mode != "cluster") || result.Status != "" {
+	if (checkpoint.Cursor != 0 && input.Mode != session.ModeCluster) || result.Status != "" {
 		return Result{}, errors.New("invalid General run checkpoint")
 	}
 	cfg, selected, err := service.ResolveConfiguredModel(e.Config, run.ModelID)
@@ -68,16 +65,53 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 		Temperature: cfg.LLM.Temperature, MaxTokens: cfg.LLM.MaxTokens, Timeout: cfg.LLM.Timeout,
 		Thinking: cfg.LLM.Thinking, ReasoningFields: cfg.LLM.ReasoningFields, DisableStream: !cfg.LLM.Stream,
 	})
-	if input.Mode == "cluster" {
+	registry := tools.NewRegistry()
+	maxIterations := 1
+	var skillContext string
+	skillAvailable := true
+	if input.Mode == session.ModeCluster {
 		disabled := func(tool string) bool {
 			match := func(name string) bool { return strings.TrimSpace(name) == tool }
 			return slices.ContainsFunc(input.DisabledTools, match) || slices.ContainsFunc(cfg.Agent.DisabledTools, match)
 		}
-		observation := "当前配置禁用了 Deployment 查询，本轮未派发操作。"
-		progress := Result{Cursor: checkpoint.Cursor}
-		if checkpoint.Cursor != 0 || !disabled("get_deployment") {
-			observation, progress, err = e.deployment(ctx, client, run, checkpoint, input.Query, !disabled("scale_deployment"))
+		for _, tool := range tools.NewSkillsTools(skills.New()) {
+			if disabled(tool.Name()) {
+				continue
+			}
+			if err := registry.Register(remoteSkillTool{Tool: tool, api: e.API, run: run}); err != nil {
+				return Result{}, err
+			}
+			maxIterations = 3
 		}
+		if !disabled("get_pod") {
+			if err := registry.Register(podReadTool{engine: e, run: run, allowCandidates: !disabled("get_pods"), allowEvents: !disabled("get_events"), namespace: input.Namespace, discoveryNamespaces: input.PodDiscoveryNamespaces}); err != nil {
+				return Result{}, err
+			}
+			maxIterations = 3
+		}
+		if !disabled("get_events") {
+			if err := registry.Register(namespaceEventsTool{podReadTool{engine: e, run: run, namespace: input.Namespace}}); err != nil {
+				return Result{}, err
+			}
+			maxIterations = 3
+		}
+		if len(selectedSkills) != 0 {
+			preload, err := e.API.ReadRunSkill(ctx, rand.Text(), run, "preload_skills", "")
+			if err != nil {
+				return Result{}, err
+			}
+			if preload.ErrorCode != "" && checkpoint.Cursor == 0 {
+				return e.finishChat(ctx, run, checkpoint.Cursor, Result{Status: "failed", Summary: preload.Text}, preload.Text)
+			}
+			skillAvailable = preload.ErrorCode == ""
+			if skillAvailable {
+				skillContext = preload.Text
+			} else {
+				input.Query += "\n已选 Skill 当前不可用，请在答复中说明，并报告已有执行回执。"
+			}
+		}
+		observation, progress, err := e.deployment(ctx, client, run, checkpoint, input.Query, skillContext,
+			skillAvailable && !disabled("get_deployment"), skillAvailable && !disabled("scale_deployment"), skillAvailable && !disabled("kubectl"))
 		if err != nil || progress.Waiting {
 			return progress, err
 		}
@@ -87,9 +121,9 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 		}
 	}
 	ag := agent.New(agent.Options{
-		ModelID: selected, LLM: client, Tools: tools.NewRegistry(),
-		Session:       &session.Session{ID: run.OwnerID, Mode: session.Mode(input.Mode), Messages: input.History},
-		MaxIterations: 1, Timeout: cfg.Agent.Timeout, ClosingWindow: cfg.Agent.ClosingWindow,
+		ModelID: selected, LLM: client, Tools: registry, SkillContext: skillContext,
+		Session:       &session.Session{ID: run.OwnerID, Mode: input.Mode, Messages: input.History},
+		MaxIterations: maxIterations, Timeout: cfg.Agent.Timeout, ClosingWindow: cfg.Agent.ClosingWindow,
 		ContextWindow: cfg.Agent.ContextWindow, ModelMaxOutput: cfg.LLM.MaxTokens,
 		HistoryTurns: cfg.Agent.HistoryTurns,
 	})
@@ -105,6 +139,10 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 			answer = result.Summary
 		}
 	}
+	return e.finishChat(ctx, run, checkpoint.Cursor, result, answer)
+}
+
+func (e *GeneralEngine) finishChat(ctx context.Context, run controlclient.RunClaim, cursor int64, result Result, answer string) (Result, error) {
 	answer = security.NewRedactor().Redact(answer)
 	if len(answer) > 256<<10 {
 		const suffix = "\n\n（答复已截断）"
@@ -114,8 +152,7 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 		}
 		answer = answer[:end] + suffix
 	}
-	state.FinalStatus, state.Summary = result.Status, result.Summary
-	raw, err := json.Marshal(state)
+	raw, err := json.Marshal(map[string]string{"finalStatus": result.Status, "summary": result.Summary})
 	if err != nil {
 		return Result{}, err
 	}
@@ -123,6 +160,6 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 		MessageID: "answer-" + run.RunID, PartID: "text-" + run.RunID,
 		Text: answer, Complete: true,
 	}
-	result.Cursor, err = e.Checkpoints.WriteChatCheckpoint(ctx, run.RunID, rand.Text(), run.ClaimGeneration, checkpoint.Cursor, raw, text)
+	result.Cursor, err = e.Checkpoints.WriteChatCheckpoint(ctx, run.RunID, rand.Text(), run.ClaimGeneration, cursor, raw, text)
 	return result, err
 }

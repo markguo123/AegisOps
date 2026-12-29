@@ -59,6 +59,9 @@ const (
 )
 
 type Outcome struct {
+	ObservationID   string
+	PodEvents       *executor.PodEventSample
+	PodCandidates   *executor.PodCandidates
 	ObjectStatus    *executor.ObjectStatus
 	Confirmed       bool
 	ExitCode        *int
@@ -334,11 +337,15 @@ func makeResult(dispatchID string, outcome Outcome, dispatchErr error) store.Exe
 	goal := NotVerified
 	var exitCode *int
 	var observed *executor.ObjectStatus
+	var candidates *executor.PodCandidates
+	var podEvents *executor.PodEventSample
 	refs := []string{}
 	confirmed := dispatchErr == nil && outcome.Confirmed
 	if confirmed {
 		exitCode = outcome.ExitCode
 		observed = outcome.ObjectStatus
+		candidates = outcome.PodCandidates
+		podEvents = outcome.PodEvents
 		if outcome.Goal == GoalMet || outcome.Goal == GoalNotMet {
 			goal = outcome.Goal
 		}
@@ -351,16 +358,19 @@ func makeResult(dispatchID string, outcome Outcome, dispatchErr error) store.Exe
 		}
 	}
 	summary, _ := json.Marshal(struct {
-		DispatchID      string                 `json:"dispatchId"`
-		Confirmed       bool                   `json:"confirmed"`
-		ExitCode        *int                   `json:"exitCode"`
-		Goal            Verification           `json:"goalVerification"`
-		Stdout          string                 `json:"stdout,omitempty"`
-		Stderr          string                 `json:"stderr,omitempty"`
-		OutputTruncated bool                   `json:"outputTruncated,omitempty"`
-		OutputNote      string                 `json:"outputNote,omitempty"`
-		ObjectStatus    *executor.ObjectStatus `json:"objectStatus,omitempty"`
-	}{DispatchID: dispatchID, Confirmed: confirmed, ExitCode: exitCode, Goal: goal, Stdout: outcome.Stdout, Stderr: outcome.Stderr, OutputTruncated: outcome.OutputTruncated, OutputNote: outcome.OutputNote, ObjectStatus: observed})
+		DispatchID      string                   `json:"dispatchId"`
+		Confirmed       bool                     `json:"confirmed"`
+		ExitCode        *int                     `json:"exitCode"`
+		Goal            Verification             `json:"goalVerification"`
+		Stdout          string                   `json:"stdout,omitempty"`
+		Stderr          string                   `json:"stderr,omitempty"`
+		OutputTruncated bool                     `json:"outputTruncated,omitempty"`
+		OutputNote      string                   `json:"outputNote,omitempty"`
+		ObjectStatus    *executor.ObjectStatus   `json:"objectStatus,omitempty"`
+		PodCandidates   *executor.PodCandidates  `json:"podCandidates,omitempty"`
+		PodEvents       *executor.PodEventSample `json:"podEvents,omitempty"`
+		ObservationID   string                   `json:"observationId,omitempty"`
+	}{DispatchID: dispatchID, Confirmed: confirmed, ExitCode: exitCode, Goal: goal, Stdout: outcome.Stdout, Stderr: outcome.Stderr, OutputTruncated: outcome.OutputTruncated, OutputNote: outcome.OutputNote, ObjectStatus: observed, PodCandidates: candidates, PodEvents: podEvents, ObservationID: outcome.ObservationID})
 	evidence, _ := json.Marshal(refs)
 	return store.ExecutionResult{ResultID: "dispatch-" + dispatchID, Status: status, Summary: store.RedactJSONPayload(string(summary)), EvidenceRefs: string(evidence)}
 }

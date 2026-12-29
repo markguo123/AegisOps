@@ -15,7 +15,7 @@ import (
 func (r Resolver) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	const prefix = "/gateway/v1/clusters/"
 	if request.URL.IsAbs() || request.URL.EscapedPath() != request.URL.Path ||
-		request.URL.RawQuery != "" || request.URL.ForceQuery || request.Header.Get("Upgrade") != "" ||
+		request.URL.ForceQuery || request.Header.Get("Upgrade") != "" ||
 		!strings.HasPrefix(request.URL.Path, prefix) ||
 		request.Method != http.MethodGet && request.Method != http.MethodPut {
 		http.Error(w, "unsupported target request", http.StatusForbidden)
@@ -32,6 +32,14 @@ func (r Resolver) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		PermitID: request.Header.Get("X-AegisOps-Permit-ID"), DispatchID: request.Header.Get("X-AegisOps-Dispatch-ID")}
 	forward := request.Clone(request.Context())
 	forward.URL.Path = "/" + path
+	if request.Header.Get("X-AegisOps-Observe-Exec") != "" {
+		if request.Header.Get("X-AegisOps-Observe-Exec") != "1" {
+			http.Error(w, "invalid observation request", 403)
+			return
+		}
+		r.serveExecObservation(w, forward, binding)
+		return
+	}
 	if forward.Method == http.MethodPut && binding.PermitID == "" {
 		http.Error(w, "missing dispatch binding", http.StatusForbidden)
 		return
