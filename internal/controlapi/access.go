@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/executioncontrol"
+	"github.com/k8s-ai/k8s-ai/internal/requestset"
 )
 
 func (h *Handler) authorizeTarget(w http.ResponseWriter, r *http.Request, leaseID string) {
@@ -20,7 +21,34 @@ func (h *Handler) authorizeTarget(w http.ResponseWriter, r *http.Request, leaseI
 	if !decode(w, r, &input) {
 		return
 	}
-	if !token(input.ExecutionID) || input.Generation <= 0 || input.SpecDigest == "" || !token(input.ClusterID) || input.Resource == "" || input.Verb == "" {
+	if !token(input.ExecutionID) || input.Generation <= 0 || input.SpecDigest == "" || !token(input.ClusterID) {
+		fail(w, r, 400, "INVALID_ARGUMENT", "目标访问参数无效")
+		return
+	}
+	if input.RequestSetVersion != 0 {
+		// 受控只读请求集：发现请求只有 Path，业务请求必须有资源与动词。
+		if input.RequestSetVersion != requestset.Version || input.Method != "GET" ||
+			(input.Path == "" && (input.Resource == "" || input.Verb == "")) ||
+			input.PodUID != "" || input.Container != "" || input.ContainerID != "" || input.ArgvDigest != "" ||
+			input.InvolvedUID != "" {
+			fail(w, r, 400, "INVALID_ARGUMENT", "请求集事实无效")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		decision, err := h.control.AuthorizeTarget(ctx, leaseID, input)
+		if err != nil {
+			if errors.Is(err, executioncontrol.ErrAccessDenied) {
+				fail(w, r, 403, "PERMISSION_DENIED", "当前目标访问未通过授权复核")
+			} else {
+				storeFailure(w, r, err)
+			}
+			return
+		}
+		reply(w, r, 200, decision, nil)
+		return
+	}
+	if input.Resource == "" || input.Verb == "" {
 		fail(w, r, 400, "INVALID_ARGUMENT", "目标访问参数无效")
 		return
 	}

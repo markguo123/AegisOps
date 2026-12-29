@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/authz"
+	"github.com/k8s-ai/k8s-ai/internal/requestset"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
 
@@ -38,6 +39,9 @@ type ClusterLeaseConstraints struct {
 	ObserveExec       bool   `json:"observeExec,omitempty"`
 	ExecVerb          string `json:"execVerb,omitempty"`
 	IsolationSnapshot string `json:"isolationSnapshot,omitempty"`
+	// 受控只读 kubectl（v3）：有限请求集随同一租约冻结，Gateway 逐请求复核。
+	RequestSetVersion int               `json:"requestSetVersion,omitempty"`
+	Requests          []requestset.Rule `json:"requests,omitempty"`
 }
 
 var ErrCredentialVersionChanged = errors.New("cluster credential version changed")
@@ -61,6 +65,9 @@ func (r ClusterLeaseResolver) Resolve(ctx context.Context, claim store.Canonical
 		return "", errors.New("cluster lease authority unavailable")
 	}
 	if claim.ExecutionSpec.ToolName == KubectlToolName {
+		if claim.ExecutionSpec.ToolVersion == KubectlReadVersion {
+			return r.resolveKubectlRead(ctx, claim)
+		}
 		return r.resolvePodExec(ctx, claim)
 	}
 	if claim.ToolName == PodExecObserveTool {

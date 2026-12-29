@@ -763,13 +763,32 @@ type llmStep struct {
 	rawJSON string // shim 模式的原始 JSON（回传下一轮）
 }
 
+// ensureToolCallIDs 落实 07「缺少模型 ID 时由 Runtime 分配并先持久化」：
+// 模型未下发调用标识时，按当前 turn 与本轮调用序号分配稳定的 Runtime ID。
+// 同一 turn 内同一序号重复解析得到同一标识，因此恢复/重试不会产生第二笔
+// 执行；该标识随工具结果消息一同持久化，旧检查点仍只读原有关联。
+func (a *Agent) ensureToolCallIDs(calls []llm.ToolCall) []llm.ToolCall {
+	out := make([]llm.ToolCall, len(calls))
+	copy(out, calls)
+	turnID := ""
+	if a.turn != nil {
+		turnID = a.turn.ID
+	}
+	for i := range out {
+		if strings.TrimSpace(out[i].ID) == "" {
+			out[i].ID = fmt.Sprintf("runtime-%s-%d", turnID, i)
+		}
+	}
+	return out
+}
+
 // parseStep 解析一轮 LLM 输出：native 读 ToolCalls，shim 解析 JSON action/answer。
 func (a *Agent) parseStep(mode string, resp *llm.ChatResponse) (llmStep, error) {
 	if mode == "native" {
 		if len(resp.ToolCalls) == 0 {
 			return llmStep{answer: strings.TrimSpace(resp.Content)}, nil
 		}
-		return llmStep{calls: resp.ToolCalls}, nil
+		return llmStep{calls: a.ensureToolCallIDs(resp.ToolCalls)}, nil
 	}
 	out, err := parseShimOutput(resp.Content)
 	if err != nil {
@@ -1575,6 +1594,9 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 		}
 	}
 	executionStarted = true
+	// 工具调用的稳定身份来自 Loop：同一次调用（含网络重试/恢复）复用同一
+	// toolCallID，用户的主动复查是一次新的调用，必须得到新的观测身份。
+	execCtx = tools.WithToolCallID(execCtx, call.ID)
 	tr, err := t.Execute(execCtx, call.Arguments)
 	if err != nil {
 		tr = tools.ResultError(err.Error())

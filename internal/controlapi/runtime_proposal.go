@@ -28,23 +28,12 @@ func (h *Handler) proposeRunExecution(w http.ResponseWriter, r *http.Request, id
 		fail(w, r, 400, "INVALID_ARGUMENT", "执行提议请求无效")
 		return
 	}
-	var input struct {
-		Generation int64  `json:"claimGeneration"`
-		ToolCallID string `json:"toolCallId"`
-		Spec       struct {
-			ToolName    string `json:"toolName"`
-			ToolVersion string `json:"toolVersion"`
-			Arguments   struct {
-				Namespace     string                      `json:"namespace"`
-				Name          string                      `json:"name"`
-				Command       string                      `json:"command,omitempty"`
-				Replicas      *int32                      `json:"replicas,omitempty"`
-				ObservationID string                      `json:"observationId,omitempty"`
-				EventQuery    *model.KubernetesEventQuery `json:"eventQuery,omitempty"`
-			} `json:"arguments"`
-		} `json:"executionSpec"`
-	}
+	var input proposalInput
 	if !decode(w, r, &input) {
+		return
+	}
+	if input.Spec.ToolName == executionworker.KubectlToolName && input.Spec.ToolVersion == executionworker.KubectlReadVersion {
+		h.proposeControlledRead(w, r, identity, runID, input)
 		return
 	}
 	scope := input.Spec.Arguments
@@ -301,4 +290,22 @@ func (h *Handler) bindObjectObservation(ctx context.Context, fence store.RunFenc
 	}
 	fields["uid"], fields["resourceVersion"] = observed.ObjectStatus.UID, observed.ObjectStatus.ResourceVersion
 	return nil
+}
+
+// proposalInput 是运行时执行提议的稳定解码目标，v1/v2/v3 共用同一外层结构。
+type proposalInput struct {
+	Generation int64  `json:"claimGeneration"`
+	ToolCallID string `json:"toolCallId"`
+	Spec       struct {
+		ToolName    string `json:"toolName"`
+		ToolVersion string `json:"toolVersion"`
+		Arguments   struct {
+			Namespace     string                      `json:"namespace"`
+			Name          string                      `json:"name"`
+			Command       string                      `json:"command,omitempty"`
+			Replicas      *int32                      `json:"replicas,omitempty"`
+			ObservationID string                      `json:"observationId,omitempty"`
+			EventQuery    *model.KubernetesEventQuery `json:"eventQuery,omitempty"`
+		} `json:"arguments"`
+	} `json:"executionSpec"`
 }

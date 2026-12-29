@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/executionworker"
+	"github.com/k8s-ai/k8s-ai/internal/requestset"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
 
@@ -20,6 +21,7 @@ type TargetRequest struct {
 	ClusterID   string `json:"clusterId"`
 	Group       string `json:"group"`
 	Resource    string `json:"resource"`
+	Version     string `json:"version,omitempty"`
 	Subresource string `json:"subresource,omitempty"`
 	Namespace   string `json:"namespace"`
 	Name        string `json:"name"`
@@ -29,6 +31,16 @@ type TargetRequest struct {
 	Container   string `json:"container,omitempty"`
 	ContainerID string `json:"containerId,omitempty"`
 	ArgvDigest  string `json:"argvDigest,omitempty"`
+	// 受控只读请求集（v3）事实：Gateway 从实际 HTTP 请求解析，API 按冻结规则复核。
+	RequestSetVersion int                   `json:"requestSetVersion,omitempty"`
+	Method            string                `json:"method,omitempty"`
+	Path              string                `json:"path,omitempty"`
+	RuleID            string                `json:"ruleId,omitempty"`
+	LabelSelector     string                `json:"labelSelector,omitempty"`
+	FieldSelector     string                `json:"fieldSelector,omitempty"`
+	Limit             int                   `json:"limit,omitempty"`
+	Continue          string                `json:"continue,omitempty"`
+	ParentFacts       *requestset.ParentFacts `json:"parentFacts,omitempty"`
 }
 
 type TargetDecision struct {
@@ -59,6 +71,54 @@ func (s *Service) AdmitTargetDispatch(ctx context.Context, leaseID, gateway stri
 	return decision, nil
 }
 
+// authorizeRequestSet 按冻结的受控只读请求集复核一个实际请求。
+// 发现规则只授予元数据路径；所有业务读取都必须精确命中 primary 规则。
+func (s *Service) authorizeRequestSet(ctx context.Context, claim *store.CanonicalExecutionClaim, revision int64, leaseID string, bound executionworker.ClusterLeaseConstraints, request TargetRequest) error {
+	if bound.RequestSetVersion != requestset.Version || request.RequestSetVersion != bound.RequestSetVersion ||
+		request.Method != "GET" || bound.ActorID != claim.ActorID || bound.WorkerID != claim.Fence.WorkerID ||
+		bound.ClaimGeneration != claim.Fence.Generation || bound.SpecDigest != claim.SpecDigest ||
+		bound.CredentialVersion != claim.CredentialVersion || len(bound.Requests) == 0 {
+		return ErrAccessDenied
+	}
+	set := requestset.Set{RequestSetVersion: bound.RequestSetVersion, Requests: bound.Requests}
+	if err := set.Validate(); err != nil {
+		return ErrAccessDenied
+	}
+	facts := requestset.Request{Method: request.Method, Path: request.Path, Group: request.Group, Version: request.Version,
+		Resource: request.Resource, Subresource: request.Subresource, Namespace: request.Namespace, Name: request.Name,
+		Verb: request.Verb, LabelSelector: request.LabelSelector, FieldSelector: request.FieldSelector,
+		Limit: request.Limit, Continue: request.Continue, ParentFacts: request.ParentFacts}
+	rule := set.Find(facts)
+	if rule == nil || request.RuleID != "" && request.RuleID != rule.ID {
+		return ErrAccessDenied
+	}
+	if facts.Continue != "" && !s.reservePage(leaseID) {
+		return ErrAccessDenied
+	}
+	if err := s.checkAccess(ctx, claim); err != nil {
+		return err
+	}
+	current, err := s.Store.GetTargetAccessLease(ctx, leaseID)
+	if err != nil {
+		return err
+	}
+	if current.Revision != revision || current.RevokedAt.Valid || !current.ExpiresAt.After(time.Now()) || !claim.LeaseUntil.After(time.Now()) {
+		return ErrAccessDenied
+	}
+	return nil
+}
+
+// reservePage 以租约为单位限制分页预算，防止无限翻页绕过冻结范围。
+func (s *Service) reservePage(leaseID string) bool {
+	s.pageMu.Lock()
+	defer s.pageMu.Unlock()
+	if s.pageCount == nil {
+		s.pageCount = map[string]int{}
+	}
+	s.pageCount[leaseID]++
+	return s.pageCount[leaseID] <= requestset.MaxPageBudget
+}
+
 // AuthorizeTarget always reads current business state. A replay key cannot cache
 // an allow decision across revocation, credential rotation or a new claim.
 func (s *Service) AuthorizeTarget(ctx context.Context, leaseID string, request TargetRequest) (*TargetDecision, error) {
@@ -77,7 +137,20 @@ func (s *Service) AuthorizeTarget(ctx context.Context, leaseID string, request T
 		return nil, store.ErrExecutionClaimConflict
 	}
 	var bound executionworker.ClusterLeaseConstraints
-	if json.Unmarshal([]byte(lease.Constraints), &bound) != nil || bound.ActorID != claim.ActorID || bound.WorkerID != claim.Fence.WorkerID || bound.ClaimGeneration != claim.Fence.Generation || bound.SpecDigest != claim.SpecDigest || bound.CredentialVersion != claim.CredentialVersion || bound.Group != request.Group || bound.Resource != request.Resource || bound.Subresource != request.Subresource || bound.Namespace != request.Namespace || bound.Name != request.Name || bound.InvolvedUID != request.InvolvedUID || !slices.Contains(bound.Verbs, request.Verb) {
+	if json.Unmarshal([]byte(lease.Constraints), &bound) != nil {
+		return nil, ErrAccessDenied
+	}
+	if bound.RequestSetVersion != 0 {
+		if err := s.authorizeRequestSet(ctx, claim, lease.Revision, leaseID, bound, request); err != nil {
+			return nil, err
+		}
+		until := lease.ExpiresAt
+		if claim.LeaseUntil.Before(until) {
+			until = claim.LeaseUntil
+		}
+		return &TargetDecision{LeaseID: leaseID, ExpiresAt: until, Constraints: bound}, nil
+	}
+	if bound.ActorID != claim.ActorID || bound.WorkerID != claim.Fence.WorkerID || bound.ClaimGeneration != claim.Fence.Generation || bound.SpecDigest != claim.SpecDigest || bound.CredentialVersion != claim.CredentialVersion || bound.Group != request.Group || bound.Resource != request.Resource || bound.Subresource != request.Subresource || bound.Namespace != request.Namespace || bound.Name != request.Name || bound.InvolvedUID != request.InvolvedUID || !slices.Contains(bound.Verbs, request.Verb) {
 		return nil, ErrAccessDenied
 	}
 	if bound.Subresource == "exec" {

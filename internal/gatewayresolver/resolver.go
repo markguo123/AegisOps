@@ -15,6 +15,7 @@ import (
 
 	"github.com/k8s-ai/k8s-ai/internal/executioncontrol"
 	"github.com/k8s-ai/k8s-ai/internal/k8sgateway"
+	"github.com/k8s-ai/k8s-ai/internal/requestset"
 	"github.com/k8s-ai/k8s-ai/internal/workloadidentity"
 	"k8s.io/apimachinery/pkg/util/sets"
 	krequest "k8s.io/apiserver/pkg/endpoints/request"
@@ -33,6 +34,7 @@ type Binding struct {
 	LeaseID, ExecutionID, ClusterID, SpecDigest string
 	PermitID, DispatchID                        string
 	Generation                                  int64
+	RequestSetVersion                           int
 }
 
 type Resolver struct {
@@ -44,6 +46,9 @@ type Resolver struct {
 var requestInfo = krequest.RequestInfoFactory{APIPrefixes: sets.NewString("api", "apis"), GrouplessAPIPrefixes: sets.NewString("api")}
 
 func (r Resolver) authorize(ctx context.Context, b Binding, request *http.Request) (*executioncontrol.TargetDecision, error) {
+	if b.RequestSetVersion != 0 {
+		return r.authorizeRequestSet(ctx, b, request)
+	}
 	if request == nil || request.URL == nil || request.Method != http.MethodGet && request.Method != http.MethodPut || request.URL.IsAbs() || request.URL.RawPath != "" || request.Header.Get("Upgrade") != "" || strings.Contains(request.URL.Path, "//") || strings.Contains(request.URL.Path, "..") || request.Method == "GET" && (request.ContentLength != 0 || len(request.TransferEncoding) != 0) {
 		return nil, ErrDenied
 	}
@@ -111,6 +116,47 @@ func (r Resolver) authorize(ctx context.Context, b Binding, request *http.Reques
 		return nil, ErrDenied
 	}
 	if c.ClaimGeneration != b.Generation || c.SpecDigest != b.SpecDigest || c.CredentialVersion == "" || c.ActorID == "" || c.WorkerID == "" || c.Group != info.APIGroup || c.Resource != info.Resource || c.Namespace != namespace || c.Name != info.Name || c.InvolvedUID != involvedUID || !slices.Contains(c.Verbs, info.Verb) {
+		return nil, ErrDenied
+	}
+	return decision, nil
+}
+
+// authorizeRequestSet 处理受控只读请求集（v3）：Gateway 只解析实际 HTTP 请求
+// 事实，由 API 按冻结规则复核。任何解析失败或规则不命中都拒绝。
+func (r Resolver) authorizeRequestSet(ctx context.Context, b Binding, request *http.Request) (*executioncontrol.TargetDecision, error) {
+	if request == nil || request.URL == nil || request.Method != http.MethodGet || request.URL.IsAbs() ||
+		request.URL.RawPath != "" || request.Header.Get("Upgrade") != "" ||
+		request.ContentLength != 0 || len(request.TransferEncoding) != 0 {
+		return nil, ErrDenied
+	}
+	if request.Body != nil {
+		_ = request.Body.Close()
+		request.Body = http.NoBody
+	}
+	facts, err := requestset.Facts(request.Method, request.URL.RequestURI())
+	if err != nil {
+		return nil, ErrDenied
+	}
+	input := executioncontrol.TargetRequest{
+		ExecutionID: b.ExecutionID, Generation: b.Generation, SpecDigest: b.SpecDigest, ClusterID: b.ClusterID,
+		RequestSetVersion: b.RequestSetVersion, Method: "GET", Path: facts.Path,
+		Group: facts.Group, Version: facts.Version, Resource: facts.Resource, Subresource: facts.Subresource,
+		Namespace: facts.Namespace, Name: facts.Name, Verb: facts.Verb,
+		LabelSelector: facts.LabelSelector, FieldSelector: facts.FieldSelector, Limit: facts.Limit,
+		Continue: facts.Continue, ParentFacts: facts.ParentFacts,
+	}
+	decision, err := r.Authority.Authorize(ctx, b.LeaseID, input)
+	if err != nil {
+		return nil, err
+	}
+	c := decision.Constraints
+	if c.RequestSetVersion != requestset.Version || c.RequestSetVersion != b.RequestSetVersion ||
+		c.ClaimGeneration != b.Generation || c.SpecDigest != b.SpecDigest || c.CredentialVersion == "" ||
+		c.ActorID == "" || c.WorkerID == "" || len(c.Requests) == 0 {
+		return nil, ErrDenied
+	}
+	set := requestset.Set{RequestSetVersion: c.RequestSetVersion, Requests: c.Requests}
+	if err := set.Validate(); err != nil || set.Find(facts) == nil {
 		return nil, ErrDenied
 	}
 	return decision, nil

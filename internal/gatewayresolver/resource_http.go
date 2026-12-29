@@ -30,6 +30,14 @@ func (r Resolver) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	binding := Binding{ClusterID: cluster, Generation: generation, LeaseID: request.Header.Get("X-AegisOps-Lease-ID"),
 		ExecutionID: request.Header.Get("X-AegisOps-Execution-ID"), SpecDigest: request.Header.Get("X-AegisOps-Spec-Digest"),
 		PermitID: request.Header.Get("X-AegisOps-Permit-ID"), DispatchID: request.Header.Get("X-AegisOps-Dispatch-ID")}
+	if raw := request.Header.Get("X-AegisOps-Request-Set-Version"); raw != "" {
+		version, err := strconv.Atoi(raw)
+		if err != nil || version < 1 {
+			http.Error(w, "invalid request set binding", http.StatusForbidden)
+			return
+		}
+		binding.RequestSetVersion = version
+	}
 	forward := request.Clone(request.Context())
 	forward.URL.Path = "/" + path
 	if request.Header.Get("X-AegisOps-Observe-Exec") != "" {

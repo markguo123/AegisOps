@@ -2,6 +2,7 @@ package cmdplan
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -217,10 +218,24 @@ func applyFlag(argv []string, i int, call *Call, verb string) (int, error) {
 		}
 		call.AllNamespaces = true
 	case flagValue:
-		if name == "-o" || name == "--output" {
+		switch name {
+		case "-o", "--output":
 			if !validOutput(value) {
 				return i, unsupportedf("kubectl 输出格式 %q 不在只读自动执行集合内", value)
 			}
+			call.Output = value
+		case "-l", "--selector":
+			call.Selector = value
+		case "--field-selector":
+			call.FieldSelector = value
+		case "--subresource":
+			call.Subresource = value
+		case "--chunk-size":
+			size, err := strconv.Atoi(value)
+			if err != nil || size < 1 || size > 500 {
+				return i, unsupportedf("--chunk-size 只接受 1-500 的整数")
+			}
+			call.ChunkSize = size
 		}
 	}
 	return i + 1, nil

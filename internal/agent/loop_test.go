@@ -971,3 +971,26 @@ func TestPartialResultKeepsContractAndEvidence(t *testing.T) {
 		t.Fatal("model did not receive the partial evidence")
 	}
 }
+
+func TestEnsureToolCallIDsAllocatesStableRuntimeIDs(t *testing.T) {
+	ag := &Agent{turn: &session.Turn{ID: "turn-1"}}
+	calls := []llm.ToolCall{
+		{ID: "model-id", Name: "get_pod"},
+		{Name: "kubectl"},
+		{Name: "get_events"},
+	}
+	first := ag.ensureToolCallIDs(calls)
+	if first[0].ID != "model-id" {
+		t.Fatalf("model id overwritten: %q", first[0].ID)
+	}
+	if first[1].ID == "" || first[2].ID == "" || first[1].ID == first[2].ID {
+		t.Fatalf("missing runtime ids: %+v", first)
+	}
+	second := ag.ensureToolCallIDs(calls)
+	if second[1].ID != first[1].ID || second[2].ID != first[2].ID {
+		t.Fatalf("runtime ids are not stable: %+v vs %+v", first, second)
+	}
+	if calls[1].ID != "" {
+		t.Fatal("provider calls must not be mutated")
+	}
+}

@@ -23,7 +23,8 @@ import (
 )
 
 func newToolExecutorCmd() *cobra.Command {
-	var apiOrigin, gatewayOrigin, caFile, stateDir, instance, apiID, gatewayID, domain string
+	var apiOrigin, gatewayOrigin, caFile, stateDir, instance, apiID, gatewayID, domain, kubectlBin string
+	var maxBytes int
 	cmd := &cobra.Command{
 		Use:   "tool-executor",
 		Short: "Run the V5 Tool Executor for bound cluster operations",
@@ -33,6 +34,9 @@ func newToolExecutorCmd() *cobra.Command {
 			if !workloadidentity.Identifier(instance) || !workloadidentity.Identifier(domain) ||
 				!workloadidentity.Identifier(apiID) || !workloadidentity.Identifier(gatewayID) || apiID == gatewayID || stateDir == "" {
 				return errors.New("tool-executor requires distinct workload IDs, instance, trust domain and state directory")
+			}
+			if maxBytes < 0 {
+				return errors.New("max-output-bytes must not be negative")
 			}
 			for _, origin := range []string{apiOrigin, gatewayOrigin} {
 				u, err := url.Parse(origin)
@@ -69,7 +73,7 @@ func newToolExecutorCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			dispatcher := executionworker.ClusterDispatcher{Gateway: func(ctx context.Context) (*rest.Config, error) {
+			dispatcher := executionworker.ClusterDispatcher{KubectlBin: kubectlBin, MaxBytes: maxBytes, Gateway: func(ctx context.Context) (*rest.Config, error) {
 				_, bundle, err := executorTrust(caFile)
 				if err != nil {
 					return nil, err
@@ -93,6 +97,7 @@ func newToolExecutorCmd() *cobra.Command {
 			worker, err := executionworker.NewRemote(api, []controlclient.Capability{
 				{ToolName: executionworker.KubectlToolName, ToolVersion: "1"},
 				{ToolName: executionworker.KubectlToolName, ToolVersion: "2"},
+				{ToolName: executionworker.KubectlToolName, ToolVersion: executionworker.KubectlReadVersion},
 				{ToolName: executionworker.PodExecObserveTool, ToolVersion: "1"},
 				{ToolName: "get_deployment", ToolVersion: "1"},
 				{ToolName: "get_pod", ToolVersion: "1"},
@@ -115,6 +120,8 @@ func newToolExecutorCmd() *cobra.Command {
 	cmd.Flags().StringVar(&apiID, "api-workload-id", "", "Workload enrollment ID for API audience")
 	cmd.Flags().StringVar(&gatewayID, "gateway-workload-id", "", "Workload enrollment ID for Gateway audience")
 	cmd.Flags().StringVar(&domain, "trust-domain", "", "Workload trust domain")
+	cmd.Flags().StringVar(&kubectlBin, "kubectl", "", "kubectl binary path (default: PATH lookup)")
+	cmd.Flags().IntVar(&maxBytes, "max-output-bytes", 0, "per-command output limit in bytes (default 64KB)")
 	return cmd
 }
 

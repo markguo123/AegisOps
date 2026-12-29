@@ -10,6 +10,7 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/executionworker"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 	"strings"
+	"sync"
 )
 
 var ErrAccessDenied = errors.New("execution start authorization denied")
@@ -33,6 +34,8 @@ type Service struct {
 	Checker        executionworker.ClusterAuthorizationChecker
 	Versions       executionworker.CredentialVersionSource
 	PodExecDenyOps []string
+	pageMu         sync.Mutex
+	pageCount      map[string]int
 }
 
 func NewClusterService(db Store, authorizer executionworker.ClusterAuthorizer, versions executionworker.CredentialVersionSource) (*Service, error) {

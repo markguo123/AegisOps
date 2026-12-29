@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/k8s-ai/k8s-ai/internal/controlclient"
+	"github.com/k8s-ai/k8s-ai/internal/tools"
 )
 
 func TestRemotePodToolReportsConfirmedObservation(t *testing.T) {
@@ -78,7 +79,7 @@ func testRemotePodTool(t *testing.T, receipt string, found bool) {
 		t.Fatal(err)
 	}
 	tool := podReadTool{engine: &GeneralEngine{API: client}, allowCandidates: true, allowEvents: true, run: controlclient.RunClaim{RunID: "run", ClaimGeneration: 5}}
-	result, err := tool.Execute(t.Context(), json.RawMessage(`{"namespace":"prod","name":"api"}`))
+	result, err := tool.Execute(tools.WithToolCallID(t.Context(), "call-pod-read"), json.RawMessage(`{"namespace":"prod","name":"api"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

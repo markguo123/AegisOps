@@ -97,6 +97,15 @@ type Call struct {
 	Namespace string
 	// AllNamespaces 表示使用 -A/--all-namespaces。
 	AllNamespaces bool
+	// Selector 是 -l/--selector 的取值；FieldSelector 是 --field-selector 的取值。
+	// 两者只对 list 有效，用于生成冻结的请求规则。
+	Selector      string
+	FieldSelector string
+	// Output 是 -o/--output 的取值（受控展示选项，不是 HTTP 查询许可）。
+	Output string
+	// ChunkSize 是显式 --chunk-size 的取值（1-500）；Subresource 是 --subresource。
+	ChunkSize   int
+	Subresource string
 	// Action 是本调用需要的平台权限动作。
 	Action string
 	// CallLine 是该调用所在的完整 kubectl 命令文本（审批卡片定位用）。

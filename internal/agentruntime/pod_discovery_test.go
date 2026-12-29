@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/k8s-ai/k8s-ai/internal/controlclient"
+	"github.com/k8s-ai/k8s-ai/internal/tools"
 )
 
 func TestPodDiscoveryPreservesSameNameCandidates(t *testing.T) {
@@ -54,7 +55,7 @@ func TestPodDiscoveryPreservesSameNameCandidates(t *testing.T) {
 	}
 	tool := podReadTool{engine: &GeneralEngine{API: client}, run: controlclient.RunClaim{RunID: "run", ClaimGeneration: 1},
 		allowCandidates: true, discoveryNamespaces: []string{"prod", "staging"}}
-	result, err := tool.Execute(t.Context(), json.RawMessage(`{"name":"api"}`))
+	result, err := tool.Execute(tools.WithToolCallID(t.Context(), "call-pod-discovery"), json.RawMessage(`{"name":"api"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

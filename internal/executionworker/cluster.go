@@ -112,6 +112,10 @@ type ClusterDispatcher struct {
 	// Gateway supplies a worker mTLS configuration for the Gateway origin.
 	Gateway func(context.Context) (*rest.Config, error)
 	Resolve func(context.Context, DispatchRequest) (ClusterRunner, error)
+	// KubectlBin 是受控只读 kubectl 的二进制路径；空 = PATH 查找 kubectl。
+	KubectlBin string
+	// MaxBytes 是单次只读命令输出上限；0 = 执行器默认值。
+	MaxBytes int
 }
 
 var _ Dispatcher = ClusterDispatcher{}
@@ -123,6 +127,9 @@ func (dispatcher ClusterDispatcher) Dispatch(ctx context.Context, request Dispat
 		return Outcome{}, errors.New("invalid cluster dispatch authorization")
 	}
 	if spec.ToolName == KubectlToolName {
+		if spec.ToolVersion == KubectlReadVersion {
+			return dispatcher.dispatchKubectlRead(ctx, request)
+		}
 		return dispatcher.dispatchKubectlExec(ctx, request)
 	}
 	if spec.ToolName == PodExecObserveTool {
@@ -224,12 +231,13 @@ func (checker ClusterAuthorizationChecker) CheckAccess(ctx context.Context, clai
 	return checker.check(ctx, claim, true)
 }
 func (checker ClusterAuthorizationChecker) check(ctx context.Context, claim store.CanonicalExecutionClaim, access bool) (Authorization, error) {
-	podExec := claim.ExecutionSpec.ToolName == KubectlToolName
+	podExec := claim.ExecutionSpec.ToolName == KubectlToolName && claim.ExecutionSpec.ToolVersion != KubectlReadVersion
+	podRead := claim.ExecutionSpec.ToolName == KubectlToolName && claim.ExecutionSpec.ToolVersion == KubectlReadVersion
 	podObserve := claim.ToolName == PodExecObserveTool
 	var target clusterObjectTarget
 	var replicas *int32
 	var err error
-	if !podExec && !podObserve {
+	if !podExec && !podObserve && !podRead {
 		target, replicas, err = clusterObjectSpec(claim.ExecutionSpec)
 	}
 	if err != nil || claim.Recovery || claim.ExecutionID == "" || claim.Fence.ExecutionID != claim.ExecutionID || claim.Fence.Generation <= 0 || claim.ActorID == "" || claim.ApprovalID == "" {
@@ -262,6 +270,16 @@ func (checker ClusterAuthorizationChecker) check(ctx context.Context, claim stor
 			return Authorization{}, nil
 		}
 		if err := checker.Authorizer.Authorize(ctx, claim.ActorID, authz.Target{ClusterID: podTarget.ClusterID, Namespace: podTarget.Namespace, Resource: "/pods", Name: podTarget.Name, Subresource: "exec", Actions: []string{authz.ActionOperate}}); err != nil {
+			return Authorization{}, err
+		}
+		return Authorization{Allowed: true, TargetLeaseRef: review.TargetLeaseRef}, nil
+	}
+	if podRead {
+		read, err := decodeKubectlRead(claim.ExecutionSpec)
+		if err != nil {
+			return Authorization{}, nil
+		}
+		if err := authorizeKubectlRead(ctx, checker.Authorizer, claim.ActorID, read); err != nil {
 			return Authorization{}, err
 		}
 		return Authorization{Allowed: true, TargetLeaseRef: review.TargetLeaseRef}, nil

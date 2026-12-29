@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/model"
@@ -134,6 +135,38 @@ func (c *Client) ProposeDeploymentScale(ctx context.Context, key, runID string, 
 		return RunExecutionProposal{}, errors.New("invalid scale observation or replica count")
 	}
 	return c.proposeClusterObject(ctx, key, runID, generation, toolCallID, "scale_deployment", map[string]any{"namespace": namespace, "name": name, "observationId": observationID, "replicas": replicas})
+}
+
+// ProposeKubectlRead 提交 v3 受控只读 kubectl 命令。请求体只包含命令，
+// 目标集群、命名空间与有限请求集均由 API 依据会话和命令重新推导并冻结，
+// Runtime 不能自报规则、路径或只读结论。
+func (c *Client) ProposeKubectlRead(ctx context.Context, key, runID string, generation int64, toolCallID, command string) (RunExecutionProposal, error) {
+	var receipt RunExecutionProposal
+	if !workloadidentity.Identifier(runID) || !workloadidentity.Identifier(toolCallID) || generation <= 0 || strings.TrimSpace(command) == "" {
+		return receipt, errors.New("invalid kubectl read proposal binding")
+	}
+	body := struct {
+		Generation int64  `json:"claimGeneration"`
+		ToolCallID string `json:"toolCallId"`
+		Spec       struct {
+			Name      string         `json:"toolName"`
+			Version   string         `json:"toolVersion"`
+			Arguments map[string]any `json:"arguments"`
+		} `json:"executionSpec"`
+	}{Generation: generation, ToolCallID: toolCallID}
+	body.Spec.Name, body.Spec.Version = "kubectl", "3"
+	body.Spec.Arguments = map[string]any{"command": command}
+	code, err := c.post(ctx, runPath(runID, "executions"), key, body, &receipt)
+	if err != nil {
+		return RunExecutionProposal{}, err
+	}
+	if code != http.StatusOK || !workloadidentity.Identifier(receipt.ExecutionID) || receipt.SpecDigest == "" || receipt.Status == "" {
+		return RunExecutionProposal{}, errors.New("invalid kubectl read proposal receipt")
+	}
+	if receipt.ApprovalID != "" {
+		return RunExecutionProposal{}, errors.New("read-only proposal unexpectedly returned approval binding")
+	}
+	return receipt, nil
 }
 
 func (c *Client) proposeClusterObject(ctx context.Context, key, runID string, generation int64, toolCallID, toolName string, arguments map[string]any) (RunExecutionProposal, error) {

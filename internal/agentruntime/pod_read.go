@@ -11,7 +11,6 @@ import (
 
 	"github.com/k8s-ai/k8s-ai/internal/controlclient"
 	"github.com/k8s-ai/k8s-ai/internal/model"
-	"github.com/k8s-ai/k8s-ai/internal/store"
 	"github.com/k8s-ai/k8s-ai/internal/tools"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
@@ -59,7 +58,13 @@ func (t podReadTool) Execute(ctx context.Context, args json.RawMessage) (tools.T
 }
 
 func (t podReadTool) readNamedPod(ctx context.Context, target namedTarget) (tools.ToolResult, error) {
-	call := "pod-" + store.ExecutionFieldDigest(target.Namespace+"/"+target.Name)
+	call, err := t.engine.beginToolCall(ctx, "pod", 0, target.Namespace+"/"+target.Name)
+	if err != nil {
+		if rejection, ok := toolCallRejection(err); ok {
+			return rejection, nil
+		}
+		return tools.ToolResult{}, err
+	}
 	proposal, err := t.engine.API.ProposePodRead(ctx, rand.Text(), t.run.RunID, t.run.ClaimGeneration, call, target.Namespace, target.Name)
 	if err != nil {
 		return tools.ToolResult{}, err
@@ -89,7 +94,7 @@ func (t podReadTool) readNamedPod(ctx context.Context, target namedTarget) (tool
 		data["diagnosticTruncated"] = true
 	}
 	if !result.ObjectStatus.Found && t.allowCandidates {
-		candidates, err := t.findCandidates(ctx, target)
+		candidates, err := t.findCandidates(ctx, target, 0)
 		if err == nil {
 			data["candidates"] = candidates
 		} else {
@@ -114,8 +119,11 @@ func (t podReadTool) readNamedPod(ctx context.Context, target namedTarget) (tool
 	}, nil
 }
 
-func (t podReadTool) findCandidates(ctx context.Context, target namedTarget) (json.RawMessage, error) {
-	call := "pod-candidates-" + store.ExecutionFieldDigest(target.Namespace+"/"+target.Name)
+func (t podReadTool) findCandidates(ctx context.Context, target namedTarget, ordinal int) (json.RawMessage, error) {
+	call, err := t.engine.beginToolCall(ctx, "pod-candidates", ordinal, target.Namespace+"/"+target.Name)
+	if err != nil {
+		return nil, err
+	}
 	proposal, err := t.engine.API.ProposePodCandidates(ctx, rand.Text(), t.run.RunID, t.run.ClaimGeneration, call, target.Namespace, target.Name)
 	if err != nil {
 		return nil, err
@@ -144,7 +152,10 @@ func readLookupStatus(err error) string {
 }
 
 func (t podReadTool) readEvents(ctx context.Context, target namedTarget, observationID string) (json.RawMessage, error) {
-	call := "pod-events-" + store.ExecutionFieldDigest(observationID)
+	call, err := t.engine.beginToolCall(ctx, "pod-events", 0, observationID)
+	if err != nil {
+		return nil, err
+	}
 	proposal, err := t.engine.API.ProposePodEvents(ctx, rand.Text(), t.run.RunID, t.run.ClaimGeneration, call, target.Namespace, target.Name, observationID)
 	return t.waitEvents(ctx, proposal, err)
 }
@@ -189,7 +200,7 @@ func (t podReadTool) discoverAcrossNamespaces(ctx context.Context, name string) 
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			raw, err := t.findCandidates(ctx, namedTarget{Namespace: namespace, Name: name})
+			raw, err := t.findCandidates(ctx, namedTarget{Namespace: namespace, Name: name}, i)
 			if err != nil || json.Unmarshal(raw, &pages[i]) != nil {
 				pages[i].Incomplete = true
 			}
@@ -271,7 +282,13 @@ func (t namespaceEventsTool) Execute(ctx context.Context, args json.RawMessage) 
 	if err != nil {
 		return tools.ToolResult{}, err
 	}
-	call := "namespace-events-" + store.ExecutionFieldDigest(string(key))
+	call, err := t.engine.beginToolCall(ctx, "namespace-events", 0, string(key))
+	if err != nil {
+		if rejection, ok := toolCallRejection(err); ok {
+			return rejection, nil
+		}
+		return tools.ToolResult{}, err
+	}
 	proposal, err := t.engine.API.ProposeFilteredNamespaceEvents(ctx, rand.Text(), t.run.RunID, t.run.ClaimGeneration, call, input.Namespace, input.KubernetesEventQuery)
 	events, err := t.waitEvents(ctx, proposal, err)
 	if err != nil {

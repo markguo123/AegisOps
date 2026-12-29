@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/k8s-ai/k8s-ai/internal/agent"
@@ -30,6 +31,11 @@ type GeneralEngine struct {
 	API         *controlclient.Client
 	Config      *config.Config
 	Checkpoints ChatCheckpointer
+
+	// callMu/callParams 记录本次运行内每个逻辑调用已使用的参数摘要，
+	// 用于按 07 报「同一调用参数变化」冲突而不是另起执行。
+	callMu     sync.Mutex
+	callParams map[string]string
 }
 
 func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, checkpoint controlclient.RunCheckpoint) (Result, error) {
@@ -91,6 +97,12 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 		}
 		if !disabled("get_events") {
 			if err := registry.Register(namespaceEventsTool{podReadTool{engine: e, run: run, namespace: input.Namespace}}); err != nil {
+				return Result{}, err
+			}
+			maxIterations = 3
+		}
+		if !disabled("kubectl") {
+			if err := registry.Register(kubectlReadTool{engine: e, run: run}); err != nil {
 				return Result{}, err
 			}
 			maxIterations = 3
