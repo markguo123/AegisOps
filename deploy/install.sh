@@ -376,7 +376,7 @@ if [[ "${cfg[BUILD]:-false}" == true ]]; then
   built_images+=("${cfg[IMAGE]}:${cfg[TAG]}")
   if [[ "$PROFILE" == production ]]; then
     web="${cfg[IMAGE_WEB]:-${cfg[IMAGE]}-web}"
-    "$BUILD_TOOL" build -f "$SCRIPT_DIR/separated/web.Dockerfile" "${cache_args[@]+"${cache_args[@]}"}" --build-arg "VERSION=${cfg[TAG]}" --build-arg "COMMIT=$commit" -t "$web:${cfg[TAG]}" "$REPO_ROOT" || die "Web 镜像构建失败：$web:${cfg[TAG]}"
+    "$BUILD_TOOL" build -f "$SCRIPT_DIR/separated/web.Dockerfile" "${cache_args[@]+"${cache_args[@]}"}" --build-arg "VERSION=${cfg[TAG]}" --build-arg "COMMIT=$commit" --build-arg "NPM_REGISTRY=${cfg[NPM_REGISTRY]:-https://registry.npmjs.org}" -t "$web:${cfg[TAG]}" "$REPO_ROOT" || die "Web 镜像构建失败：$web:${cfg[TAG]}"
     built_images+=("$web:${cfg[TAG]}")
   fi
   for image in "${built_images[@]}"; do distribute_image "$image"; done

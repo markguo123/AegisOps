@@ -15,9 +15,10 @@
 # restricted。
 
 FROM node:22-alpine AS webdist
+ARG NPM_REGISTRY=https://registry.npmjs.org
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
-RUN npm ci
+RUN npm ci --registry="${NPM_REGISTRY}"
 COPY web/ ./
 RUN npm run build
 # 产物归一到阶段根目录的 /dist，与 --build-context 覆盖时的路径约定一致。
