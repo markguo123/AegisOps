@@ -15,9 +15,11 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/mitchellh/mapstructure"
 	"github.com/spf13/cobra"
 
 	"github.com/k8s-ai/k8s-ai/internal/cluster"
+	"github.com/k8s-ai/k8s-ai/internal/config"
 	"github.com/k8s-ai/k8s-ai/internal/controlapi"
 	"github.com/k8s-ai/k8s-ai/internal/settings"
 	"github.com/k8s-ai/k8s-ai/internal/store"
@@ -61,7 +63,16 @@ func newPrepareV5Cmd(deps Dependencies) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("load Runtime model catalog: %w", err)
 			}
-			model, err := json.Marshal(map[string]any{"llm": map[string]any{"model_profiles": runtime.LLM.ModelProfiles, "default_chat_model": runtime.LLM.DefaultChatModel}})
+			// Preserve the effective transport and Agent policy, not only profiles.
+			// Never export platform/cluster credentials into the Runtime Secret.
+			var runtimeValues map[string]any
+			if err := mapstructure.Decode(struct {
+				LLM   config.LLMConfig   `mapstructure:"llm"`
+				Agent config.AgentConfig `mapstructure:"agent"`
+			}{runtime.LLM, runtime.Agent}, &runtimeValues); err != nil {
+				return errors.New("encode effective Runtime configuration")
+			}
+			model, err := json.Marshal(runtimeValues)
 			if err != nil {
 				return err
 			}

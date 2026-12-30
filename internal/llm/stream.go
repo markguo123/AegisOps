@@ -33,9 +33,9 @@ type streamChunk struct {
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-		TotalTokens      int `json:"total_tokens"`
+		PromptTokens        int `json:"prompt_tokens"`
+		CompletionTokens    int `json:"completion_tokens"`
+		TotalTokens         int `json:"total_tokens"`
 		PromptTokensDetails struct {
 			CachedTokens int `json:"cached_tokens"`
 		} `json:"prompt_tokens_details"`
@@ -133,8 +133,20 @@ func normalizeToolArguments(raw json.RawMessage) json.RawMessage {
 // parseChatStream 解析 200 流式响应：逐行读 SSE data 行，累积 content/tool_calls/usage，
 // content 增量同步回调 onDelta。流中断（网络错误/非法 chunk）时返回已累积响应 + 错误。
 func parseChatStream(resp *http.Response, onEvent func(StreamEvent), reasoningFields []string) (*ChatResponse, error) {
+	contentType := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	if contentType == "application/json" {
+		result, err := parseChatResponse(resp)
+		if err == nil && result.Content != "" && onEvent != nil {
+			onEvent(StreamEvent{Type: StreamContentDelta, Text: result.Content})
+		}
+		return result, err
+	}
 	defer resp.Body.Close()
+	if contentType == "text/html" {
+		return nil, fmt.Errorf("model endpoint returned an HTML page; check the API endpoint and authentication")
+	}
 	acc := newStreamAccumulator()
+	seenData := false
 	sc := bufio.NewScanner(io.LimitReader(resp.Body, 8<<20))
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
@@ -153,6 +165,7 @@ func parseChatStream(resp *http.Response, onEvent func(StreamEvent), reasoningFi
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return acc.response(), fmt.Errorf("parse llm stream chunk: %w", err)
 		}
+		seenData = true
 		if chunk.Usage != nil {
 			acc.usage = TokenUsage{
 				PromptTokens:     chunk.Usage.PromptTokens,
@@ -185,6 +198,9 @@ func parseChatStream(resp *http.Response, onEvent func(StreamEvent), reasoningFi
 	}
 	if err := sc.Err(); err != nil {
 		return acc.response(), fmt.Errorf("read llm stream: %w", err)
+	}
+	if !seenData {
+		return nil, fmt.Errorf("model endpoint returned no chat stream events; check the API endpoint and authentication")
 	}
 	out := acc.response()
 	// 空内容与非流式一致：不是传输错误，finish_reason 交给回合交付契约处理。

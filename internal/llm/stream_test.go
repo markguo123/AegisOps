@@ -32,3 +32,37 @@ func TestParseChatStreamSeparatesReasoningAndContent(t *testing.T) {
 		t.Fatalf("content event = %+v", events[1])
 	}
 }
+
+func TestParseChatStreamRejectsPortalAndAcceptsJSONCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name, contentType, body, answer string
+		invalid                         bool
+	}{
+		{"portal", "text/html", "<html>portal-login-fixture</html>", "", true},
+		{"unframed", "text/plain", "upstream login page", "", true},
+		{"json", "application/json", `{"choices":[{"message":{"content":"model answer"},"finish_reason":"stop"}]}`, "model answer", false},
+		{"empty-model-answer", "text/event-stream", "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\ndata: [DONE]\n", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{Header: http.Header{"Content-Type": []string{tc.contentType}}, Body: io.NopCloser(strings.NewReader(tc.body))}
+			var streamed strings.Builder
+			result, err := parseChatStream(resp, func(event StreamEvent) {
+				if event.Type == StreamContentDelta {
+					streamed.WriteString(event.Text)
+				}
+			}, nil)
+			if tc.invalid {
+				if err == nil || streamed.Len() != 0 {
+					t.Fatal("non-model response accepted as an empty answer")
+				}
+				if strings.Contains(err.Error(), tc.body) {
+					t.Fatal("upstream page leaked into error")
+				}
+				return
+			}
+			if err != nil || result.Content != tc.answer || streamed.String() != tc.answer || result.FinishReason != "stop" {
+				t.Fatalf("completion lost: %+v %v", result, err)
+			}
+		})
+	}
+}

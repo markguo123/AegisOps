@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k8s-ai/k8s-ai/internal/config"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
 
@@ -18,6 +19,11 @@ func TestPrepareV5ReusesCAAndTokensWithoutPrintingSecrets(t *testing.T) {
 	cfg := defaultCfg(t)
 	cfg.Platform.Store.Driver = "sqlite"
 	cfg.Platform.Store.SQLitePath = filepath.Join(t.TempDir(), "platform.db")
+	cfg.LLM.Stream = false
+	cfg.LLM.Thinking = map[string]string{"type": "enabled"}
+	cfg.LLM.ReasoningFields = []string{"reasoning_content"}
+	cfg.Agent.MaxIterations = 7
+	cfg.Agent.Secret.Access = "read_on_demand"
 	dir := filepath.Join(t.TempDir(), "private")
 	run := func(args ...string) (string, error) {
 		root := NewRootCmd(testDeps(cfg, &fakeScan{}))
@@ -56,6 +62,13 @@ func TestPrepareV5ReusesCAAndTokensWithoutPrintingSecrets(t *testing.T) {
 	}
 	if json.Unmarshal(raw, &model) != nil || model["llm"] == nil {
 		t.Fatal("missing Runtime configuration")
+	}
+	exported, err := config.Load(config.LoadOptions{ConfigFile: filepath.Join(dir, "config.yaml"), NoEnv: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exported.LLM.Stream || exported.LLM.Thinking["type"] != "enabled" || len(exported.LLM.ReasoningFields) != 1 || exported.Agent.MaxIterations != 7 || exported.Agent.Secret.Access != "read_on_demand" {
+		t.Fatal("effective Runtime transport or policy configuration lost")
 	}
 	if _, err := run("db", "prepare-v5", "--output-dir", dir); err != nil {
 		t.Fatal(err)
