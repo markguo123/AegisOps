@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/authz"
@@ -53,6 +54,7 @@ func (p PlatformAccess) CheckCoverage(ctx context.Context, uid string, c authz.C
 }
 
 type BoundRun struct {
+	ScanRequestCount  func() uint64
 	WrapScanTransport func(http.RoundTripper) http.RoundTripper
 	GatewayAuthorizer k8sgateway.RequestAuthorizer
 	CoverageSnapshot  func() []byte
@@ -251,6 +253,8 @@ func (p PlatformAccess) bind(ctx context.Context, uid string, c authz.Coverage, 
 		return checkAccess(ctx)
 	}
 	accessContext.Current = run.Access
+	var requests atomic.Uint64
+	run.ScanRequestCount = requests.Load
 	target, err := clientcmd.RESTConfigFromKubeConfig(data)
 	if err != nil {
 		return nil, errors.New("scan target configuration unavailable")
@@ -264,7 +268,11 @@ func (p PlatformAccess) bind(ctx context.Context, uid string, c authz.Coverage, 
 			if err != nil || r.Method != http.MethodGet || r.URL.RawPath != "" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 || query.Has("watch") || slices.Contains(strings.Split(r.URL.Path, "/"), "secrets") {
 				return errors.New("POLICY_DENIED: unsupported scan request")
 			}
-			return run.CheckRequest(r)
+			if err := run.CheckRequest(r); err != nil {
+				return err
+			}
+			requests.Add(1)
+			return nil
 		}}, nil
 	})
 	channel, err := gateway.Open(context.WithoutCancel(ctx), k8sgateway.OpenRequest{TargetID: c.ClusterID, ExecutionID: scanRunID, ReadOnly: true})
@@ -297,6 +305,9 @@ func (p PlatformAccess) bind(ctx context.Context, uid string, c authz.Coverage, 
 			},
 		}
 		run.WrapScanTransport = failover.wrap
+		run.ScanRequestCount = func() uint64 {
+			return requests.Load() + failover.requestCount()
+		}
 		run.Close = sync.OnceFunc(func() { run.closeScanTransport(); revoke(); failover.close() })
 	}
 	bound = true

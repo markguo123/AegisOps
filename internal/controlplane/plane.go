@@ -63,19 +63,25 @@ type Options struct {
 	Versions       executionworker.CredentialVersionSource
 	Logger         *slog.Logger
 	PodExecDenyOps []string
+	CreateConfig   config.CreateConfig
+	SecretAccess   string
 }
 
 // Plane is a started internal API listener plus its certificate maintenance.
 type Plane struct {
-	outputExpiry func(context.Context, time.Time) error
-	handler      *controlapi.Handler
-	tls          *controlapi.WorkloadTLS
-	authority    controlapi.AuthorityProvider
-	registry     store.WorkloadIdentityStore
-	instance     string
-	spec         servingSpec
-	broadcast    *notifications.Broadcaster
-	logger       *slog.Logger
+	revealClient   *http.Client
+	revealPeers    []notifications.Peer
+	revealStore    store.Store
+	revealVersions executionworker.CredentialVersionSource
+	outputExpiry   func(context.Context, time.Time) error
+	handler        *controlapi.Handler
+	tls            *controlapi.WorkloadTLS
+	authority      controlapi.AuthorityProvider
+	registry       store.WorkloadIdentityStore
+	instance       string
+	spec           servingSpec
+	broadcast      *notifications.Broadcaster
+	logger         *slog.Logger
 
 	listener net.Listener
 	server   *http.Server
@@ -175,6 +181,8 @@ func New(ctx context.Context, opts Options) (*Plane, error) {
 		return nil, err
 	}
 	controlService.PodExecDenyOps = opts.PodExecDenyOps
+	controlService.CreateConfig = opts.CreateConfig
+	controlService.SecretAccess = opts.SecretAccess
 	relay, err := runtimeRelays(opts.Config.APIStreamPeers, workloadClient(spec.dir, workloadTLS.CurrentClientCAs))
 	if err != nil {
 		return nil, err
@@ -200,7 +208,7 @@ func New(ctx context.Context, opts Options) (*Plane, error) {
 	}); ok {
 		outputExpiry = outputs.ExpireExecutionOutputs
 	}
-	return &Plane{outputExpiry: outputExpiry, handler: handler, tls: workloadTLS, authority: authority, registry: registry, instance: instance, spec: spec, broadcast: broadcast, logger: logger}, nil
+	return &Plane{revealClient: workloadClient(spec.dir, workloadTLS.CurrentClientCAs), revealPeers: peers, revealStore: opts.Store, revealVersions: opts.Versions, outputExpiry: outputExpiry, handler: handler, tls: workloadTLS, authority: authority, registry: registry, instance: instance, spec: spec, broadcast: broadcast, logger: logger}, nil
 }
 
 // gatewayPeers turns the configured replica list into delivery targets. The

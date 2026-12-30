@@ -57,6 +57,11 @@ func NewClient(opts Options) (*Client, error) {
 		return nil, err
 	}
 	applyLimits(rc, opts)
+	return NewClientForConfig(rc)
+}
+
+// NewClientForConfig accepts a credential-free Gateway configuration as well as local configurations.
+func NewClientForConfig(rc *rest.Config) (*Client, error) {
 	cs, err := kubernetes.NewForConfig(rc)
 	if err != nil {
 		return nil, fmt.Errorf("create clientset: %w", err)
@@ -574,4 +579,12 @@ func (c *Client) ListNodeMetrics(ctx context.Context) ([]metricsv1beta1.NodeMetr
 		return nil, fmt.Errorf("list node metrics: %w", err)
 	}
 	return list.Items, nil
+}
+
+// GetNodeMetrics reads one node without enumerating metrics for other nodes.
+func (c *Client) GetNodeMetrics(ctx context.Context, name string) (*metricsv1beta1.NodeMetrics, error) {
+	if c.metrics == nil {
+		return nil, fmt.Errorf("metrics client not available")
+	}
+	return c.metrics.MetricsV1beta1().NodeMetricses().Get(ctx, name, metav1.GetOptions{})
 }

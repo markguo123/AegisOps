@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -97,22 +96,12 @@ type ChatEvent struct {
 }
 
 // ChatRequest 是一次对话请求。
-// Confirmation 是会话 API 的审批票据入口：展示统一 Interaction 外壳并等待答复。
-type Confirmation func(context.Context, sse.Interaction) (string, <-chan string, func(), error)
-
 type ChatRequest struct {
-	ModelID          string
-	Ask              decision.Asker
-	ApprovalContext  string
-	CoverageSnapshot func() []byte
-	Confirmation     Confirmation
-	KubeconfigPath   string
-	RequestCheck     func(*http.Request) error
-	// TargetCheck 在每次 kubectl 子进程执行前重验授权/集群/凭据版本（P12.2）。
-	// 为空表示不做运行期重验（CLI 直用/测试）。
-	TargetCheck func(context.Context) error
-	SessionID   string
-	// TurnID 由会话 API 在接收消息时分配（202 响应需要它）；为空时由 Agent 生成。
+	ModelID   string
+	Ask       decision.Asker
+	SessionID string
+	// TurnID identifies an optional pre-registered local application-service turn.
+	// Production HTTP conversations use TurnReservationRequest and Runtime.
 	TurnID string
 	// PreRegisteredTurn 表示首轮事务已写入用户消息和 pending Turn，Agent
 	// 不得重复追加用户消息。
@@ -120,7 +109,7 @@ type ChatRequest struct {
 	Query             string
 	// UserID 是发起本轮的产品内用户，用于 Turn/审计归属。
 	UserID string
-	// AllowAnySession 仅由具备 chat.manage.all 的管理员请求设置。
+	// AllowAnySession is reserved for trusted local application-service callers.
 	AllowAnySession bool
 	// SkipPermissions 非交互自动化显式放行写操作（等效 kubectl-ai --skip-permissions）。
 	SkipPermissions bool
@@ -208,6 +197,8 @@ type chatService struct {
 	// 后才广播；sink 仅作为“提交后广播”钩子存在。
 	flow       *chatFlow
 	startupErr error
+	// platformOnly keeps the Web application service from running CLI tools.
+	platformOnly bool
 	// resolveCfg 非空时每轮 Chat 用它取生效配置（P6.1，配置中心 + env 覆盖）。
 	resolveCfg  RuntimeConfigResolver
 	resultStore agent.ResultStore
@@ -407,10 +398,14 @@ func NewChatWithConfig(cfg *config.Config) ChatService {
 	return NewChat(cfg, func() (scanner.Reader, error) { return chatReader(cfg) }, nil, nil, nil)
 }
 
-// NewChatWithStoreAndConfig 用完整配置 + 四期 Store 创建 Agent 服务（Web/Server 组合根入口）：
-// 既保留三期事件流，又把 Session/Turn/Step 与 token 用量落库（P1.8/P2.13）。
+// NewChatWithStoreAndConfig creates the Web session and durable reservation service.
+// Model/tool execution belongs to Agent Runtime; CLI uses NewChatWithConfig.
 func NewChatWithStoreAndConfig(cfg *config.Config, st store.Store) ChatService {
-	return NewChatWithStore(cfg, func() (scanner.Reader, error) { return chatReader(cfg) }, nil, nil, nil, st)
+	svc := newChat(cfg, nil, nil, nil, nil, st).(*chatService)
+	svc.platformOnly = true
+	svc.newWriteRunner = nil
+	svc.scanFactory = nil
+	return svc
 }
 
 // chatWriteRunner 从配置构建写执行器（kubectl argv + client-go，仅 executor 包内）。
@@ -580,6 +575,9 @@ func ResolveConfiguredModel(cfg *config.Config, selected string) (*config.Config
 }
 
 func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan string) (<-chan ChatEvent, error) {
+	if s.platformOnly {
+		return nil, errors.New("会话运行服务由 Agent Runtime 提供，平台禁止本地执行")
+	}
 	if s.startupErr != nil {
 		return nil, fmt.Errorf("recover interrupted chat runs: %w", s.startupErr)
 	}
@@ -591,10 +589,10 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 		return nil, fmt.Errorf("%w: session %s", session.ErrForbidden, req.SessionID)
 	}
 	sess.PendingFirstTurn = false
-	if sess.ToolContractVersion != tools.CatalogVersion || req.UserID != "" && req.ApprovalContext != sess.ApprovalContext {
+	if sess.ToolContractVersion != tools.CatalogVersion || sess.ApprovalContext != "" {
 		sess.ApprovalGrants = nil
 		sess.ApprovedWrites = nil
-		sess.ApprovalContext = req.ApprovalContext
+		sess.ApprovalContext = ""
 		sess.ToolContractVersion = tools.CatalogVersion
 	}
 	// P6.1：本轮装配统一用生效配置，配置中心改模型后下一轮立即生效。
@@ -608,31 +606,12 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 	}
 	if sess.Mode == session.ModeGeneral {
 		if _, err := sess.PlatformMode(); err != nil || req.UserID == "" || req.UserID != sess.UserID ||
-			req.KubeconfigPath != "" || req.AccessScope != nil || len(req.Skills) != 0 ||
-			req.Confirmation != nil || req.RequestCheck != nil || req.TargetCheck != nil ||
-			req.CoverageSnapshot != nil || req.ApprovalContext != "" || req.SkipPermissions {
+			req.AccessScope != nil || len(req.Skills) != 0 || req.SkipPermissions {
 			return nil, session.ErrForbidden
 		}
 		return s.generalChat(ctx, cfg, selected, sess, req)
 	}
 	makeReader, makeWriter := s.newReader, s.newWriteRunner
-	if req.KubeconfigPath != "" {
-		c := *cfg
-		cfg = &c
-		cfg.Report.Directory = "" // platform runs cannot consult a CLI report from another scope
-		cfg.Kubernetes.Kubeconfig = req.KubeconfigPath
-		cfg.Kubernetes.Context = ""
-		cfg.Kubernetes.RequestCheck = req.RequestCheck
-		if req.AccessScope != nil && req.AccessScope.Policy != nil {
-			cfg.Kubernetes.TargetID = req.AccessScope.Policy.ClusterID
-		}
-		// P12.2：平台会话的目标由服务端绑定到临时 kubeconfig；执行器据此
-		// 拒绝无法证明目标边界的 shell 与目标覆盖参数，不依赖人工审批。
-		cfg.Kubernetes.TargetBound = true
-		cfg.Kubernetes.TargetCheck = req.TargetCheck
-		makeReader = func() (scanner.Reader, error) { return chatReader(cfg) }
-		makeWriter = func() (tools.WriteRunner, error) { return chatWriteRunner(cfg) }
-	}
 	reader, err := makeReader()
 	if err != nil {
 		return nil, err
@@ -711,8 +690,8 @@ func (s *chatService) Chat(ctx context.Context, req ChatRequest, respond <-chan 
 	}
 	approver := &chatApprover{
 		events:  events,
-		respond: respond, confirmation: req.Confirmation, cluster: sess.Cluster,
-		flow: writer,
+		respond: respond,
+		flow:    writer,
 	}
 	client := s.llmFactory(llm.Options{
 		Endpoint:        cfg.LLM.Endpoint,
@@ -1009,9 +988,6 @@ func (s *chatService) runChat(ctx context.Context, ag *agent.Agent, sess *sessio
 	// 先关通道并等转发协程收尾，再提交终态：展示事实必须在宣告结束之前落库。
 	close(ag.Output)
 	<-done
-	if req.CoverageSnapshot != nil {
-		sess.Coverage = req.CoverageSnapshot()
-	}
 	// 终态与模型历史同一事务提交，提交成功才发布 turn.status(done/failed)。
 	var capacityWarn, capacityFail string
 	if writer != nil {
@@ -1205,12 +1181,10 @@ func translateEvent(m agent.Message) (ChatEvent, bool) {
 
 // chatApprover 把审批请求转成统一 Interaction 并等待 respond 回传选择。
 type chatApprover struct {
-	confirmation Confirmation
-	cluster      string
-	events       chan<- ChatEvent
-	respond      <-chan string
-	skip         bool
-	autoApprove  bool
+	events      chan<- ChatEvent
+	respond     <-chan string
+	skip        bool
+	autoApprove bool
 	// flow 非空时把审批请求作为 interaction.updated 提交后展示（单一出口）。
 	flow *chatWriter
 }
@@ -1275,22 +1249,7 @@ func (a *chatApprover) confirm(ctx context.Context, prompt string, options []age
 			interaction.Options = append(interaction.Options, sse.ChoiceOption{Label: o.Label, Value: o.Value})
 		}
 	}
-	if a.confirmation != nil {
-		id, ch, done, err := a.confirmation(ctx, *interaction)
-		if err != nil {
-			return "", err
-		}
-		defer done()
-		reply = ch
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 5*time.Minute)
-		defer cancel()
-		interaction.InteractionID = id
-		if interaction.Target == nil {
-			interaction.Target = &sse.Target{}
-		}
-		interaction.Target.Cluster = a.cluster
-	}
+
 	opts := make([]ChatChoiceOption, 0, len(options))
 	for _, o := range options {
 		opts = append(opts, ChatChoiceOption{Label: o.Label, Value: o.Value})
@@ -1315,18 +1274,7 @@ func (a *chatApprover) RequestSecretValue(ctx context.Context, req agent.SecretV
 		Status: sse.InteractionPending, Prompt: req.Prompt, Secret: true, ToolCallID: req.ToolCallID,
 	}
 	reply := a.respond
-	if a.confirmation != nil {
-		key, ch, done, err := a.confirmation(ctx, interaction)
-		if err != nil {
-			return "", err
-		}
-		defer done()
-		interaction.InteractionID = key
-		reply = ch
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 5*time.Minute)
-		defer cancel()
-	}
+
 	a.events <- ChatEvent{Type: ChatEventChoice, Choice: &ChatChoice{Prompt: req.Prompt, Secret: true, Approval: &interaction}}
 	select {
 	case <-ctx.Done():

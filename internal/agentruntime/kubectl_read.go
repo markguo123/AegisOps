@@ -26,7 +26,7 @@ type kubectlReadTool struct {
 func (kubectlReadTool) Name() string { return "kubectl" }
 
 func (kubectlReadTool) Description() string {
-	return "受控只读 kubectl：执行可证明只读的 get（单资源、列表、多资源、标签/字段选择器、分页）与 logs 查询。实际访问按当前身份逐请求授权；权限不足属于边界而非故障。会触发无法预先约束的隐式请求或写入的命令一律拒绝，包括 describe、events、top、explain、rollout、api-resources、version、edit、exec、apply。"
+	return "受控只读 kubectl：执行可证明只读的 get（单资源、列表、多资源、标签/字段选择器、分页）。单个具名 describe 仅返回主对象安全摘要并标注未查全，不执行隐式关联请求。日志使用绑定 Pod UID 的 get_logs。实际访问按当前身份逐请求授权；权限不足属于边界。events、top、explain、rollout、api-resources、version、edit、exec、apply 不在此只读版本中执行。"
 }
 
 func (kubectlReadTool) InputSchema() any {
@@ -102,7 +102,7 @@ func proposalToolResult(command string, err error) tools.ToolResult {
 	if errors.As(err, &failure) {
 		switch {
 		case failure.Status == 403 && failure.Code == "POLICY_DENIED":
-			return tools.ResultErrorWithCode(tools.ErrorPolicyDenied, "该命令无法被约束为有限只读请求集，未执行也未提交审批。请改用受控的 get / logs / version 查询。")
+			return tools.ResultErrorWithCode(tools.ErrorPolicyDenied, "该命令不满足此入口的受控只读契约，未执行也未提交审批。资源查询使用受控 get 或规范资源入口，日志使用 get_logs；权限或禁用拒绝不得改道。")
 		case failure.Status == 403:
 			return tools.ResultErrorWithCode(tools.ErrorScopeDenied, "当前授权范围不允许该只读请求，命令未派发。这是权限边界，不是集群故障。")
 		}

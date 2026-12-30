@@ -11,6 +11,8 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/authz"
 	"github.com/k8s-ai/k8s-ai/internal/executor"
 	"github.com/k8s-ai/k8s-ai/internal/model"
+	"github.com/k8s-ai/k8s-ai/internal/scanread"
+	"github.com/k8s-ai/k8s-ai/internal/secretread"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 	"github.com/k8s-ai/k8s-ai/internal/workloadidentity"
 	"k8s.io/apimachinery/pkg/types"
@@ -126,6 +128,12 @@ func (dispatcher ClusterDispatcher) Dispatch(ctx context.Context, request Dispat
 	if request.Claim.Recovery || !permit.ConsumedAt.Valid || permit.DispatchID == "" || permit.TargetLeaseRef == "" || permit.ExecutionID != spec.ExecutionID || permit.SpecDigest != spec.SpecDigest || permit.ClaimGeneration != request.Claim.Fence.Generation {
 		return Outcome{}, errors.New("invalid cluster dispatch authorization")
 	}
+	if secretread.Name(spec.ToolName) {
+		return dispatcher.dispatchSecretRead(ctx, request)
+	}
+	if operationName(spec.ToolName, spec.ToolVersion) {
+		return dispatcher.dispatchOperation(ctx, request)
+	}
 	if spec.ToolName == KubectlToolName {
 		if spec.ToolVersion == KubectlReadVersion {
 			return dispatcher.dispatchKubectlRead(ctx, request)
@@ -134,6 +142,15 @@ func (dispatcher ClusterDispatcher) Dispatch(ctx context.Context, request Dispat
 	}
 	if spec.ToolName == PodExecObserveTool {
 		return dispatcher.dispatchPodObserve(ctx, request)
+	}
+	if isResourceRead(spec.ToolName) {
+		return dispatcher.dispatchResourceRead(ctx, request)
+	}
+	if scanread.Name(spec.ToolName) {
+		return dispatcher.dispatchScanRead(ctx, request)
+	}
+	if operationName(spec.ToolName, spec.ToolVersion) {
+		return dispatcher.dispatchOperation(ctx, request)
 	}
 	target, replicas, err := clusterObjectSpec(spec)
 	if err != nil {
@@ -231,13 +248,13 @@ func (checker ClusterAuthorizationChecker) CheckAccess(ctx context.Context, clai
 	return checker.check(ctx, claim, true)
 }
 func (checker ClusterAuthorizationChecker) check(ctx context.Context, claim store.CanonicalExecutionClaim, access bool) (Authorization, error) {
-	podExec := claim.ExecutionSpec.ToolName == KubectlToolName && claim.ExecutionSpec.ToolVersion != KubectlReadVersion
+	podExec := claim.ExecutionSpec.ToolName == KubectlToolName && (claim.ToolVersion == "1" || claim.ToolVersion == "2")
 	podRead := claim.ExecutionSpec.ToolName == KubectlToolName && claim.ExecutionSpec.ToolVersion == KubectlReadVersion
 	podObserve := claim.ToolName == PodExecObserveTool
 	var target clusterObjectTarget
 	var replicas *int32
 	var err error
-	if !podExec && !podObserve && !podRead {
+	if !podExec && !podObserve && !podRead && !isResourceRead(claim.ToolName) && !scanread.Name(claim.ToolName) && !operationName(claim.ToolName, claim.ToolVersion) && !secretread.Name(claim.ToolName) {
 		target, replicas, err = clusterObjectSpec(claim.ExecutionSpec)
 	}
 	if err != nil || claim.Recovery || claim.ExecutionID == "" || claim.Fence.ExecutionID != claim.ExecutionID || claim.Fence.Generation <= 0 || claim.ActorID == "" || claim.ApprovalID == "" {
@@ -264,12 +281,52 @@ func (checker ClusterAuthorizationChecker) check(ctx context.Context, claim stor
 	if !review.ClaimCurrent || !review.ActorActive || !review.ApprovalValid || review.CancelRequested || review.SpecDigest == "" || review.SpecDigest != claim.SpecDigest || review.CredentialVersion == "" || review.CredentialVersion != claim.CredentialVersion || (!access && review.TargetLeaseRef == "") {
 		return Authorization{}, nil
 	}
+	if secretread.Name(claim.ToolName) {
+		target, err := DecodeSecretRead(claim.ExecutionSpec)
+		if err != nil {
+			return Authorization{}, err
+		}
+		if err := checker.Authorizer.Authorize(ctx, claim.ActorID, target.Access()); err != nil {
+			return Authorization{}, err
+		}
+		return Authorization{Allowed: true, TargetLeaseRef: review.TargetLeaseRef}, nil
+	}
+	if operationName(claim.ToolName, claim.ToolVersion) {
+		target, err := DecodeOperation(claim.ExecutionSpec)
+		if err != nil {
+			return Authorization{}, err
+		}
+		if err := authorizeOperation(ctx, checker.Authorizer, claim.ActorID, target); err != nil {
+			return Authorization{}, err
+		}
+		return Authorization{Allowed: true, TargetLeaseRef: review.TargetLeaseRef}, nil
+	}
 	if podExec {
 		podTarget, err := podExecSpec(claim.ExecutionSpec)
 		if err != nil {
 			return Authorization{}, nil
 		}
 		if err := checker.Authorizer.Authorize(ctx, claim.ActorID, authz.Target{ClusterID: podTarget.ClusterID, Namespace: podTarget.Namespace, Resource: "/pods", Name: podTarget.Name, Subresource: "exec", Actions: []string{authz.ActionOperate}}); err != nil {
+			return Authorization{}, err
+		}
+		return Authorization{Allowed: true, TargetLeaseRef: review.TargetLeaseRef}, nil
+	}
+	if isResourceRead(claim.ToolName) {
+		target, err := DecodeResourceRead(claim.ExecutionSpec)
+		if err != nil {
+			return Authorization{}, err
+		}
+		if err := authorizeResourceRead(ctx, checker.Authorizer, claim.ActorID, target); err != nil {
+			return Authorization{}, err
+		}
+		return Authorization{Allowed: true, TargetLeaseRef: review.TargetLeaseRef}, nil
+	}
+	if scanread.Name(claim.ToolName) {
+		target, err := DecodeScanRead(claim.ExecutionSpec)
+		if err != nil {
+			return Authorization{}, err
+		}
+		if err := checker.Authorizer.Authorize(ctx, claim.ActorID, target.Query.Primary(target.Tool, target.ClusterID)); err != nil {
 			return Authorization{}, err
 		}
 		return Authorization{Allowed: true, TargetLeaseRef: review.TargetLeaseRef}, nil

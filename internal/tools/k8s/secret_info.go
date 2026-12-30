@@ -17,6 +17,8 @@ import (
 // access=read_on_demand。off 关闭的是 Secret 创建/明文能力，不是资源存在性信息。
 type secretInfoTool struct{ base }
 
+func NewSecretInfoTool(reader Reader)tools.Tool{return &secretInfoTool{base:base{reader:reader}}}
+
 type secretInfoArgs struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`

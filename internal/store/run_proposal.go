@@ -31,6 +31,11 @@ func (s *dbStore) ProposeRunHumanWrite(ctx context.Context, key ExecutionRequest
 		return nil, ErrApprovalConflict
 	}
 	return s.proposeRunExecution(ctx, key, fence, spec, "pending_approval", func(tx *sql.Tx) error {
+		if spec.ToolName == "kubectl" && spec.ToolVersion == "4" || spec.ToolName == "create_resource" && spec.ToolVersion == "1" {
+			if err := s.bindOperationSourceTx(ctx, tx, spec); err != nil {
+				return err
+			}
+		}
 		if spec.ToolName == "kubectl" && spec.ToolVersion == "2" {
 			if err := s.bindGatewayObservationTx(ctx, tx, spec); err != nil {
 				return err

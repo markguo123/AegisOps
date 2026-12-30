@@ -142,10 +142,15 @@ func (r *Runner) RunKubectl(ctx context.Context, command string) (Result, error)
 	// shell 形状命令。
 	analysis := cmdplan.Analyze(command)
 	if analysis.ProvablyReadOnly && len(analysis.Program.Commands) > 0 {
-		if r.targetBound && r.kubeconfig == "" {
+		if r.targetBound && r.kubeconfig == "" && ctx.Value(proxyConfigKey{}) == nil {
 			return Result{Command: command}, fmt.Errorf("%w：未装配绑定目标的临时凭据", ErrTargetIsolation)
 		}
 		return r.runReadOnlyProgram(ctx, command, analysis.Program)
+	}
+	if r.ProxiedKubectl() {
+		if program, err := cmdplan.ControlledProgram(command); err == nil {
+			return r.runReadOnlyProgram(ctx, command, program)
+		}
 	}
 	// 过滤器参数不受支持是能力边界（UNSUPPORTED），不是目标隔离失败：
 	// 修正参数即可继续，不应诱导模型换集群或放弃调查（V4 P1 §3.3）。
@@ -167,7 +172,7 @@ func (r *Runner) RunKubectl(ctx context.Context, command string) (Result, error)
 			return Result{Command: command}, fmt.Errorf(
 				"%w：该命令需要 shell 解释器，目标无法被证明绑定到当前集群", ErrTargetIsolation)
 		}
-		if r.kubeconfig == "" {
+		if r.kubeconfig == "" && ctx.Value(proxyConfigKey{}) == nil {
 			return Result{Command: command}, fmt.Errorf("%w：未装配绑定目标的临时凭据", ErrTargetIsolation)
 		}
 		if err := validateBoundTargetArgv(pc.Argv); err != nil {

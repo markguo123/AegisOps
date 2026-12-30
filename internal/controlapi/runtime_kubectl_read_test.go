@@ -99,8 +99,10 @@ func TestRuntimeKubectlReadProposal(t *testing.T) {
 		key     string
 	}{
 		{"write", "kubectl delete pod api -n prod", "read-write"},
-		{"describe", "kubectl describe pod api -n prod", "read-describe"},
+		{"describe", "kubectl describe pod -n prod", "read-describe"},
 		{"secret", "kubectl get secret db -n prod", "read-secret"},
+		{"configmap-raw", "kubectl get configmap app -n prod -o yaml", "read-cm"},
+		{"unbound-logs", "kubectl logs api -n prod", "read-logs"},
 		{"raw", "kubectl get --raw /api/v1/namespaces/prod/pods", "read-raw"},
 		{"exec", "kubectl exec -n prod api -- ps -ef", "read-exec"},
 		{"out-of-scope", "kubectl get pods -n other", "read-scope"},
@@ -137,6 +139,25 @@ func TestRuntimeKubectlReadProposal(t *testing.T) {
 // TestRuntimeKubectlReadDisabled verifies the per-run tool switch is enforced
 // before any target access.
 func TestRuntimeKubectlReadDisabled(t *testing.T) {
+	testRuntimeToolDisabled(t, "kubectl", `{"toolName":"kubectl","toolVersion":"3","arguments":{"command":"kubectl get pods -o name"}}`)
+}
+
+func TestRuntimeCanonicalResourceDisableBlocksLegacyProposals(t *testing.T) {
+	for _, tc := range []struct{ disabled, spec string }{
+		{"get_resource", `{"toolName":"get_pod","toolVersion":"1","arguments":{"namespace":"prod","name":"api"}}`},
+		{"get_resource", `{"toolName":"get_deployment","toolVersion":"1","arguments":{"namespace":"prod","name":"api"}}`},
+		{"get_resource", `{"toolName":"scale_deployment","toolVersion":"1","arguments":{"namespace":"prod","name":"api","replicas":2,"observationId":"observation"}}`},
+		{"get_resource", `{"toolName":"get_events","toolVersion":"1","arguments":{"namespace":"prod","name":"api","observationId":"observation"}}`},
+		{"list_resources", `{"toolName":"get_pods","toolVersion":"1","arguments":{"namespace":"prod","name":"api"}}`},
+		{"get_pod", `{"toolName":"get_pod","toolVersion":"1","arguments":{"namespace":"prod","name":"api"}}`},
+		{"get_pods", `{"toolName":"get_pods","toolVersion":"1","arguments":{"namespace":"prod","name":"api"}}`},
+	} {
+		t.Run(tc.disabled+tc.spec, func(t *testing.T) { testRuntimeToolDisabled(t, tc.disabled, tc.spec) })
+	}
+}
+
+func testRuntimeToolDisabled(t *testing.T, disabled, spec string) {
+	t.Helper()
 	ctx := t.Context()
 	f := newFixture(t)
 	db := f.store.(store.Store)
@@ -156,7 +177,7 @@ func TestRuntimeKubectlReadDisabled(t *testing.T) {
 	}))
 	runs := db.(store.TaskRunStore)
 	must(runs.CreateRun(ctx, store.RunSpec{RunID: "run", SessionID: "session", TurnID: "turn", Status: "pending",
-		Input: `{"disabledTools":["kubectl"]}`, Skills: "[]"}))
+		Input: `{"disabledTools":["` + disabled + `"]}`, Skills: "[]"}))
 	authzSvc := authz.New(db)
 	f.h.runtime = &executioncontrol.RuntimeService{Store: db.(executioncontrol.RuntimeStore), Authorizer: authzSvc}
 	f.h.control, err = executioncontrol.NewClusterService(db.(executioncontrol.Store), authzSvc,
@@ -167,7 +188,7 @@ func TestRuntimeKubectlReadDisabled(t *testing.T) {
 	_, err = runs.ClaimRun(ctx, holderID(Identity{Principal: principal}), 2*time.Minute)
 	must(err)
 	req := httptest.NewRequest(http.MethodPost, "/internal/v1/runs/run/executions", strings.NewReader(
-		`{"claimGeneration":1,"toolCallId":"read-call","executionSpec":{"toolName":"kubectl","toolVersion":"3","arguments":{"command":"kubectl get pods -o name"}}}`))
+		`{"claimGeneration":1,"toolCallId":"read-call","executionSpec":`+spec+`}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Request-ID", "request")
 	req.Header.Set("Idempotency-Key", "disabled")

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -291,6 +292,27 @@ func matchesController(refs []metav1.OwnerReference, owners map[string]string) b
 
 func resourceListSummary(object runtime.Object) map[string]any {
 	switch value := object.(type) {
+	case *appsv1.Deployment:
+		data := workloadBase("Deployment", value.Namespace, value.Name, value.Spec.Replicas, value.Status.ReadyReplicas, value.Status.UpdatedReplicas, value.Status.AvailableReplicas)
+		describeWorkloadRevision(data, value.ObjectMeta, value.Status.ObservedGeneration)
+		return data
+	case *appsv1.StatefulSet:
+		data := workloadBase("StatefulSet", value.Namespace, value.Name, value.Spec.Replicas, value.Status.ReadyReplicas, value.Status.UpdatedReplicas, value.Status.AvailableReplicas)
+		describeWorkloadRevision(data, value.ObjectMeta, value.Status.ObservedGeneration)
+		return data
+	case *appsv1.DaemonSet:
+		data := workloadBase("DaemonSet", value.Namespace, value.Name, nil, value.Status.NumberReady, value.Status.UpdatedNumberScheduled, value.Status.NumberAvailable)
+		describeWorkloadRevision(data, value.ObjectMeta, value.Status.ObservedGeneration)
+		data["desiredNumberScheduled"] = value.Status.DesiredNumberScheduled
+		return data
+	case *appsv1.ReplicaSet:
+		return workloadBase("ReplicaSet", value.Namespace, value.Name, value.Spec.Replicas, value.Status.ReadyReplicas, value.Status.AvailableReplicas, value.Status.AvailableReplicas)
+	case *corev1.Service:
+		return summarizeService(value)
+	case *corev1.PersistentVolumeClaim:
+		return summarizePVC(value)
+	case *corev1.PersistentVolume:
+		return summarizePV(value)
 	case *corev1.Pod:
 		item := *value
 		return model.SummarizePodListItem(item)

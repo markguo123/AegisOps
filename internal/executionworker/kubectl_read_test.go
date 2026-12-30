@@ -171,6 +171,12 @@ func TestAuthorizeKubectlRead(t *testing.T) {
 				t.Fatalf("decode: %v", err)
 			}
 			authorizer := &recordingAuthorizer{}
+			if testCase.sub == "log" {
+				if err := authorizeKubectlRead(context.Background(), authorizer, "actor", read); err == nil {
+					t.Fatal("unbound v3 logs authorized")
+				}
+				return
+			}
 			if err := authorizeKubectlRead(context.Background(), authorizer, "actor", read); err != nil {
 				t.Fatalf("authorize: %v", err)
 			}

@@ -76,38 +76,34 @@ func TestChatCancelPersistsInterruptedOutputAndCanceledTurn(t *testing.T) {
 	t.Fatal("cancel did not preserve partial output")
 }
 
-func TestApprovalCommitChecksRevisionAndPersistsDecision(t *testing.T) {
+// Retiring the old mutation API must not remove historical approval display.
+func TestLegacyApprovalSnapshotRemainsReadable(t *testing.T) {
 	svc := testChatServiceWithFlow(t, &scriptedLLM{}, &collector{}).(*chatService)
-	sess, err := svc.GetOrCreateSession("approval-commit", "", "model")
+	sess, err := svc.GetOrCreateSession("legacy-approval", "", "model")
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := svc.flow.Open(sess.ID)
 	ctx := context.Background()
+	w := svc.flow.Open(sess.ID)
 	w.Emit(ctx, sse.NewEvent(sess.ID, "turn", sse.EventTurnStatus, sse.TurnStatusData{TurnID: "turn", Status: sse.TurnWaiting}))
-	w.Emit(ctx, sse.NewEvent(sess.ID, "turn", sse.EventInteractionUpdated, sse.InteractionUpdatedData{Interaction: &sse.Interaction{
-		InteractionID: "approval", TurnID: "turn", Kind: sse.InteractionApproval, Status: sse.InteractionPending,
-	}}))
+	w.Emit(ctx, sse.NewEvent(sess.ID, "turn", sse.EventInteractionUpdated, sse.InteractionUpdatedData{Interaction: &sse.Interaction{InteractionID: "old-approval", TurnID: "turn", Kind: sse.InteractionApproval, Status: sse.InteractionPending}}))
 	snap, err := svc.Snapshot(ctx, sess.ID, 30)
 	if err != nil {
 		t.Fatal(err)
 	}
-	revision := snap.Items[0].Interaction.Revision
-	if err := svc.CommitApproval(ctx, sess.ID, "approval", "yes", revision+1); !errors.Is(err, store.ErrChatHeadConflict) {
-		t.Fatalf("stale revision accepted: %v", err)
+	found := false
+	for _, item := range snap.Items {
+		if item.Interaction != nil && item.Interaction.InteractionID == "old-approval" {
+			found = true
+		}
 	}
-	if err := svc.CommitApproval(ctx, sess.ID, "approval", "yes", revision); err != nil {
-		t.Fatal(err)
+	if !found {
+		t.Fatal("legacy approval display lost")
 	}
-	snap, err = svc.Snapshot(ctx, sess.ID, 30)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if snap.Items[0].Interaction.Status != sse.InteractionApproved {
-		t.Fatal("decision was not persisted")
-	}
-	if err := svc.CommitApproval(ctx, sess.ID, "approval", "yes", revision); !errors.Is(err, store.ErrChatHeadConflict) {
-		t.Fatalf("duplicate accepted: %v", err)
+	if _, ok := any(svc).(interface {
+		CommitApproval(context.Context, string, string, string, uint64) error
+	}); ok {
+		t.Fatal("retired Web inline approval API still exists")
 	}
 }
 
@@ -563,84 +559,7 @@ func TestChatFlowSnapshotMatchesEvents(t *testing.T) {
 	}
 }
 
-type approvalTransactionStore struct {
-	store.ChatStore
-	executions []*store.ApprovedExecution
-	fail       bool
-}
-
-func (s *approvalTransactionStore) CommitChat(ctx context.Context, commit store.ChatCommit) (store.ChatCommitResult, error) {
-	if len(commit.Executions) > 0 && s.fail {
-		return store.ChatCommitResult{}, errors.New("injected execution insert failure")
-	}
-	result, err := s.ChatStore.CommitChat(ctx, commit)
-	if err == nil && len(commit.Executions) > 0 {
-		s.executions = append(s.executions, commit.Executions...)
-	}
-	return result, err
-}
-
-func TestWebApprovalCommitsGenericExecutions(t *testing.T) {
-	for _, choice := range []string{"yes", "no"} {
-		t.Run(choice, func(t *testing.T) {
-			svc := testChatServiceWithFlow(t, &scriptedLLM{}, &collector{}).(*chatService)
-			sess, err := svc.NewClusterSession("web-approval", "owner", "cluster", "model", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ctx := context.Background()
-			w := svc.flow.Open(sess.ID)
-			w.Emit(ctx, sse.NewEvent(sess.ID, "turn", sse.EventTurnStatus, sse.TurnStatusData{TurnID: "turn", Status: sse.TurnWaiting}))
-			for _, tool := range []*sse.ToolCall{
-				{ToolCallID: "scale", TurnID: "turn", Name: "kubectl", Params: `{"command":"kubectl scale deployment/web -n team --replicas=2"}`, Status: sse.ToolRunning},
-				{ToolCallID: "other", TurnID: "turn", Name: "another_tool", Params: `{"name":"resource"}`, Status: sse.ToolRunning},
-			} {
-				w.Emit(ctx, sse.NewEvent(sess.ID, "turn", sse.EventToolUpdated, sse.ToolUpdatedData{Tool: tool}))
-			}
-			w.Emit(ctx, sse.NewEvent(sess.ID, "turn", sse.EventInteractionUpdated, sse.InteractionUpdatedData{Interaction: &sse.Interaction{
-				InteractionID: "approval", TurnID: "turn", ToolCallIDs: []string{"scale", "other"},
-				Kind: sse.InteractionApproval, Status: sse.InteractionPending,
-			}}))
-			recorded := &approvalTransactionStore{ChatStore: svc.flow.store, fail: true}
-			svc.flow.store = recorded
-			if choice == "yes" {
-				if err := svc.CommitApproval(ctx, sess.ID, "approval", choice, 0); err == nil {
-					t.Fatal("execution failure accepted")
-				}
-				snap, err := svc.Snapshot(ctx, sess.ID, 30)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, item := range snap.Items {
-					if item.Interaction != nil && item.Interaction.Status != sse.InteractionPending {
-						t.Fatal("failed transaction changed approval")
-					}
-				}
-			}
-			recorded.fail = false
-			if err := svc.CommitApproval(ctx, sess.ID, "approval", choice, 0); err != nil {
-				t.Fatal(err)
-			}
-			want := 0
-			if choice == "yes" {
-				want = 2
-			}
-			if len(recorded.executions) != want {
-				t.Fatalf("executions=%d want=%d", len(recorded.executions), want)
-			}
-			for _, execution := range recorded.executions {
-				if execution.UserID != "owner" || execution.ClusterID != "cluster" || !execution.Inline {
-					t.Fatalf("invalid execution identity or dispatch: %+v", execution)
-				}
-			}
-			if err := svc.CommitApproval(ctx, sess.ID, "approval", choice, 0); !errors.Is(err, store.ErrChatHeadConflict) {
-				t.Fatalf("replayed decision accepted: %v", err)
-			}
-		})
-	}
-}
-
-func TestWebApprovalTransactionThroughAgent(t *testing.T) {
+func TestLocalCLIApprovalThroughAgent(t *testing.T) {
 	for _, choice := range []string{"yes", "no"} {
 		t.Run(choice, func(t *testing.T) {
 			fl := &scriptedLLM{responses: []*llm.ChatResponse{
@@ -668,9 +587,6 @@ func TestWebApprovalTransactionThroughAgent(t *testing.T) {
 			for event := range events {
 				if event.Choice != nil {
 					choices++
-					if err := svc.CommitApproval(ctx, sess.ID, event.Choice.Approval.InteractionID, choice, 0); err != nil {
-						t.Fatal(err)
-					}
 					reply <- choice
 				}
 			}

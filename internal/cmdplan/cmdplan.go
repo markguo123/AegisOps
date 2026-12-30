@@ -200,10 +200,11 @@ func reasonText(err error) string {
 
 // builder 逐语句构建 Program 并收集调用目标。
 type builder struct {
-	program     Program
-	pending     Op
-	calls       []Call
-	filterIssue bool
+	allowMutation bool
+	program       Program
+	pending       Op
+	calls         []Call
+	filterIssue   bool
 }
 
 func (b *builder) programEmpty() bool { return len(b.program.Commands) == 0 }
@@ -320,7 +321,10 @@ func (b *builder) stage(stmt *syntax.Stmt) (Stage, error) {
 	if argv[0] == "kubectl" {
 		target, err := kubectlCall(argv)
 		if err != nil {
-			return Stage{}, err
+			if !b.allowMutation || validateMutationArgv(argv) != nil {
+				return Stage{}, err
+			}
+			return Stage{Kind: StageKubectl, Argv: argv}, nil
 		}
 		b.calls = append(b.calls, target)
 		return Stage{Kind: StageKubectl, Argv: argv}, nil

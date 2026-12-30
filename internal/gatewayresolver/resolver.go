@@ -16,6 +16,7 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/executioncontrol"
 	"github.com/k8s-ai/k8s-ai/internal/k8sgateway"
 	"github.com/k8s-ai/k8s-ai/internal/requestset"
+	"github.com/k8s-ai/k8s-ai/internal/settings"
 	"github.com/k8s-ai/k8s-ai/internal/workloadidentity"
 	"k8s.io/apimachinery/pkg/util/sets"
 	krequest "k8s.io/apiserver/pkg/endpoints/request"
@@ -31,6 +32,11 @@ type Credentials interface {
 // Binding carries references supplied by the authenticated execution channel.
 // Its target and permissions are resolved by API, never accepted from a tool.
 type Binding struct {
+	SecretRead                                  bool
+	Operation                                   bool
+	Ordinal                                     int
+	ScanRead                                    bool
+	StructuredRead                              bool
 	LeaseID, ExecutionID, ClusterID, SpecDigest string
 	PermitID, DispatchID                        string
 	Generation                                  int64
@@ -38,6 +44,7 @@ type Binding struct {
 }
 
 type Resolver struct {
+	Cipher      settings.SecretCipher
 	Authority   HTTPAuthority
 	Credentials Credentials
 	Identity    workloadidentity.Authenticator
@@ -46,6 +53,18 @@ type Resolver struct {
 var requestInfo = krequest.RequestInfoFactory{APIPrefixes: sets.NewString("api", "apis"), GrouplessAPIPrefixes: sets.NewString("api")}
 
 func (r Resolver) authorize(ctx context.Context, b Binding, request *http.Request) (*executioncontrol.TargetDecision, error) {
+	if b.SecretRead {
+		return r.authorizeSecretRead(ctx, b, request)
+	}
+	if b.Operation {
+		return r.authorizeOperation(ctx, b, request)
+	}
+	if b.ScanRead {
+		return r.authorizeScanRead(ctx, b, request)
+	}
+	if b.StructuredRead {
+		return r.authorizeStructuredRead(ctx, b, request)
+	}
 	if b.RequestSetVersion != 0 {
 		return r.authorizeRequestSet(ctx, b, request)
 	}
@@ -134,7 +153,7 @@ func (r Resolver) authorizeRequestSet(ctx context.Context, b Binding, request *h
 		request.Body = http.NoBody
 	}
 	facts, err := requestset.Facts(request.Method, request.URL.RequestURI())
-	if err != nil {
+	if err != nil || facts.Subresource == "log" || facts.Group == "" && facts.Resource == "configmaps" {
 		return nil, ErrDenied
 	}
 	input := executioncontrol.TargetRequest{
@@ -169,7 +188,7 @@ func (r Resolver) Resolve(ctx context.Context, b Binding, initial *http.Request)
 	if r.Credentials == nil || !workloadidentity.Identifier(b.LeaseID) || !workloadidentity.Identifier(b.ExecutionID) || !workloadidentity.Identifier(b.ClusterID) || b.Generation <= 0 || b.SpecDigest == "" {
 		return k8sgateway.BoundTarget{}, ErrDenied
 	}
-	if initial == nil || initial.Method != "GET" || r.Identity.Audience != "gateway" || (b.PermitID != "" || b.DispatchID != "") && (!workloadidentity.Identifier(b.PermitID) || !workloadidentity.Identifier(b.DispatchID)) {
+	if initial == nil || initial.Method != "GET" && !b.Operation || r.Identity.Audience != "gateway" || (b.PermitID != "" || b.DispatchID != "") && (!workloadidentity.Identifier(b.PermitID) || !workloadidentity.Identifier(b.DispatchID)) {
 		return k8sgateway.BoundTarget{}, ErrDenied
 	}
 	identity, err := r.Identity.Authenticate(ctx, initial.TLS)
@@ -227,7 +246,34 @@ func (r Resolver) Resolve(ctx context.Context, b Binding, initial *http.Request)
 		}
 		return nil
 	}
-	return k8sgateway.BoundTarget{ConstrainedUpdate: b.PermitID != "" && decision.Constraints.Replicas != nil, Config: config, Validate: validate, Authorize: func(request *http.Request) error {
+	var revalidate func(*http.Request) error
+	var creationBody []byte
+	rewrite := operationRewrite(decision)
+	if decision.Constraints.Operation != nil && decision.Constraints.Operation.Create != nil {
+		baseRewrite := rewrite
+		rewrite = func(request *http.Request) error {
+			if baseRewrite != nil {
+				if err := baseRewrite(request); err != nil {
+					return err
+				}
+			}
+			if len(creationBody) > 0 {
+				request.Body = io.NopCloser(bytes.NewReader(creationBody))
+				request.ContentLength = int64(len(creationBody))
+				request.GetBody = nil
+			}
+			return nil
+		}
+	}
+	if b.Operation {
+		revalidate = func(request *http.Request) error {
+			if err := validate(request.Context()); err != nil {
+				return err
+			}
+			return r.revalidateOperation(request.Context(), b, request, decision)
+		}
+	}
+	return k8sgateway.BoundTarget{Release: func() { clear(creationBody) }, ConstrainedCreate: decision.Constraints.Operation != nil && decision.Constraints.Operation.Create != nil, Operation: b.Operation, RewriteRequest: rewrite, Revalidate: revalidate, SecretMetadataOnly: b.ScanRead, ModifyResponse: r.operationResponse(b, decision, r.structuredResponse(b, decision)), ConstrainedUpdate: b.PermitID != "" && decision.Constraints.Replicas != nil, Config: config, Validate: validate, Authorize: func(request *http.Request) error {
 		if err := validate(request.Context()); err != nil {
 			return err
 		}
@@ -235,13 +281,39 @@ func (r Resolver) Resolve(ctx context.Context, b Binding, initial *http.Request)
 		if err != nil {
 			return err
 		}
+		if b.ScanRead {
+			if err := validateScanLog(request.Context(), config, *current.Constraints.ScanRead, request); err != nil {
+				return err
+			}
+		}
 		if current.Constraints.CredentialVersion != version {
 			return ErrDenied
 		}
 		if current.Constraints.WorkerID != holder {
 			return ErrDenied
 		}
-		if request.Method == "PUT" {
+		if current.Constraints.StructuredRead != nil && current.Constraints.StructuredRead.Tool == "get_logs" {
+			if err := validateLogPod(request.Context(), config, *current.Constraints.StructuredRead); err != nil {
+				return err
+			}
+		}
+		if b.Operation && current.Constraints.Operation.Create != nil {
+			var err error
+			creationBody, err = r.prepareCreatePayload(*current.Constraints.Operation, request, current.CreateInputs, b.ExecutionID)
+			if err != nil {
+				return err
+			}
+		}
+		if b.Operation && !current.Constraints.Operation.Prepare && request.Method != "GET" {
+			input, err := operationAdmission(b, request)
+			if err != nil {
+				return err
+			}
+			if _, err := r.Authority.Admit(request.Context(), b.LeaseID, input); err != nil {
+				return err
+			}
+		}
+		if request.Method == "PUT" && !b.Operation {
 			body, err := r.prepareUpdate(request.Context(), b, request, current, config)
 			if err != nil {
 				return err

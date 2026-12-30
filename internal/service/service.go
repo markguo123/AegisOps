@@ -57,6 +57,11 @@ func New() ScanService {
 	)
 }
 
+// NewForClient reuses the scan pipeline with a caller-bound read-only client.
+func NewForClient(client *kubernetes.Client) ScanService {
+	return newService(func(model.ScanOptions) (*kubernetes.Client, error) { return client, nil }, realLLM)
+}
+
 // newService 允许测试注入客户端工厂。
 func newService(factory func(model.ScanOptions) (*kubernetes.Client, error), llmFactory func(model.LLMOptions) llm.LLMClient) ScanService {
 	reg := rule.NewRegistry()
@@ -213,7 +218,12 @@ func (s *scanService) Run(ctx context.Context, opts model.ScanOptions) (*model.S
 	// 1.2：历史对比——读取上一份 latest.json，按指纹输出新增/持续/恢复
 	// （人读日报为次要产出；主要消费方是二期 Agent 的记忆契约，ADR-019）。
 	if opts.DiagnosticTarget == nil {
-		if h, err := history.LoadPrevious(opts.ReportDirectory); err != nil {
+		if opts.PreviousScan != nil {
+			result.History = history.Compare(opts.PreviousScan, derefFindings(findings))
+			if !collection.Complete() {
+				result.History.Recovered = nil
+			}
+		} else if h, err := history.LoadPrevious(opts.ReportDirectory); err != nil {
 			slog.Warn("scan: 读取历史报告失败", "error", err)
 		} else if h != nil {
 			result.History = history.Compare(h, derefFindings(findings))
@@ -278,6 +288,10 @@ func (s *scanService) Run(ctx context.Context, opts model.ScanOptions) (*model.S
 
 	// 诊断完成后记录结束时间：Duration 包含 LLM 耗时（体检 P0-3 修复）。
 	result.Meta.ScanEndedAt = time.Now().UTC().Format(time.RFC3339)
+	if opts.ScanRequestCount != nil {
+		count := opts.ScanRequestCount()
+		result.Meta.GatewayReadRequests = &count
+	}
 	result.Meta.Duration = time.Since(started).String()
 
 	// 报告生成（架构图第 9 阶段）：结论 / 资源健康 / 处置建议全部由程序从既有事实推导。

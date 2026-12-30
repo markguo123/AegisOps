@@ -7,10 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/service"
 	"github.com/k8s-ai/k8s-ai/internal/session"
+	"github.com/k8s-ai/k8s-ai/internal/settings"
 	"github.com/k8s-ai/k8s-ai/internal/sse"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
@@ -31,10 +31,6 @@ type turnIdempotencyLookup interface {
 
 type turnReserver interface {
 	ReserveTurn(context.Context, service.TurnReservationRequest) (*service.TurnReservation, error)
-}
-
-type runInterrupter interface {
-	InterruptRun(context.Context, string) error
 }
 
 func idempotencyScopeKey(userID, operation, key string) string {
@@ -61,40 +57,6 @@ func createRequestFingerprint(mode session.Mode, cluster, namespace string) stri
 	return string(raw)
 }
 
-func sendRequestFingerprint(req service.TurnReservationRequest) string {
-	skills := req.Skills
-	if skills == nil {
-		skills = []string{}
-	}
-	raw, _ := json.Marshal(struct {
-		SessionID string   `json:"sessionId"`
-		Query     string   `json:"query"`
-		ModelID   string   `json:"modelId"`
-		Skills    []string `json:"skills"`
-	}{SessionID: req.SessionID, Query: req.Query, ModelID: req.ModelID, Skills: skills})
-	return string(raw)
-}
-
-func (s *Server) fallbackSendDuplicateLocked(req service.TurnReservationRequest) (*idempotencyEntry, error) {
-	scope := idempotencyScopeKey(req.UserID, store.IdempotencyOperationSendMessage, req.IdempotencyKey)
-	entry, ok := s.idempotency[scope]
-	if !ok {
-		return nil, nil
-	}
-	if entry.invalidated || !time.Now().Before(entry.expires) {
-		if !entry.invalidated {
-			entry.invalidated = true
-			s.idempotency[scope] = entry
-		}
-		return nil, store.ErrIdempotencyExpired
-	}
-	fp := fallbackIdempotencyFingerprint(req.UserID, store.IdempotencyOperationSendMessage, sendRequestFingerprint(req))
-	if entry.fingerprint != fp || entry.sessionID != req.SessionID {
-		return nil, store.ErrIdempotencyConflict
-	}
-	return &entry, nil
-}
-
 func (s *Server) checkSendVisibility(r *http.Request, id, userID string) error {
 	fresh, err := s.readableSession(r, id)
 	if err != nil {
@@ -108,6 +70,8 @@ func (s *Server) checkSendVisibility(r *http.Request, id, userID string) error {
 
 func writeSendIdempotencyError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, settings.ErrModelNotConfigured), errors.Is(err, service.ErrChatModelUnavailable):
+		writeError(w, http.StatusConflict, err)
 	case errors.Is(err, store.ErrIdempotencyConflict):
 		writeError(w, http.StatusConflict, err)
 	case errors.Is(err, store.ErrIdempotencyExpired):
@@ -129,12 +93,5 @@ func writeSendDuplicate(w http.ResponseWriter, res *service.TurnReservation) {
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"sessionId": res.SessionID, "turnId": res.TurnID,
 		"status": res.Status, "protocolVersion": sse.ProtocolVersion, "duplicate": true,
-	})
-}
-
-func writeSendFallbackDuplicate(w http.ResponseWriter, sessionID string, entry *idempotencyEntry) {
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"sessionId": sessionID, "turnId": entry.turnID,
-		"status": entry.status, "protocolVersion": sse.ProtocolVersion, "duplicate": true,
 	})
 }

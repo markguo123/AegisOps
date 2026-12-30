@@ -22,6 +22,10 @@
 
 按 [17 裁决](architecture/V5/17-S3-04工具边界与退役裁决.md) 复用本仓库 tools/k8s/resource_catalog.go、workload.go、storage.go、configmap.go、node_usage.go、tools/diagnosis.go、cmdplan、executor 和 Gateway 已有能力。沿用 go.mod 锁定的 Kubernetes 客户端和现有 kubectl 交付。未引入外部代码、依赖或新服务。
 
+04C 直接复用上述 resourceContracts、KindRoute、摘要、safeConfigData、日志采样与现有 kubernetes.Client/ListResourcePage；Worker 用项目已锁定的 client-go v0.36.3 原版公开 NewForConfigAndClient 接口连接受限 mTLS Gateway，保持原 transport 包装。结构化查询校验、执行账续页引用、内部日志身份观察和真实 UID/ownerReference 组合为本仓库适配，不复制上游源码、不新增依赖、分页数据库或工作流。验收记录见 [04C](architecture/V5/acceptance/S3-04C-资源与日志增量验证.md)。Node metrics 与聚合读取见下方 04D。
+
+04D 复用 tools/diagnosis.go、ScanService、Scanner、规则与关联计算，以及 node_usage.go 的 MetricsReader 和用量计算。kubernetes.NewClientForConfig 与 ScanService.NewForClient 仅接入已有客户端和服务构造。scanread 是本仓库的范围校验与协议适配，沿用现有自动只读执行账、单次许可、target_access_leases 和 Gateway。Pod 定向取证与 Gateway 内 Secret 元数据投影保留现有安全语义，未新增依赖、表或部署组件。验证见 [04D](architecture/V5/acceptance/S3-04D-聚合读取验证.md)。
+
 04A Gateway 观察读取器 `internal/gatewayresolver/exec_observation.go` 继续复用本仓库 `podContainer`、`executor.CheckPodExecIsolation` 与 `executor.ReviewAccess`，使用现有 Kubernetes v0.36.3 原版公开接口。返回安全身份投影，不返回 Pod 正文或命令；未复制上游代码、修改上游或新增依赖。观察、受信回执、本人确认和派发复用既有 mTLS、自动只读决定、领取、租约、审批与许可；Schema 46 在现有业务数据库保存受信请求及一次绑定，不新增服务或数据库。API 移除目标 client-go 准备路径；未按旧资源名称新增模型工具，CLI 与既有读取的后续退役仍按 17 和 05。
 
 ### S2 至 1.7
@@ -212,3 +216,9 @@ Gateway 的升级入口调用已锁定的 Kubernetes apimachinery v0.36.3 `pkg/u
 
 - web/src/api/chat.ts 直接调用 eventsource-parser 4.1.3 的 createParser（MIT，npm 原版）。分块回归与真实 Chrome 本地 HTTP SSE 续传、重复事件归并通过。
 - HolmesGPT 对照用于失败批次保序及成功后发布。AegisOps 使用现有聊天写者和提交 ID，重试测试覆盖同批成功与耗尽。两项均无上游源码移植。
+
+### S3-04E 增量复用
+
+- 内部复用 cmdplan 的完整命令 AST 与受限过滤、executor 受控 argv/UID-RV/Apply/Verify、manifestx 与创建 CodeGuard、原 Secret 读取及比较工具、ModelOnly/精确值脱敏、密码输入卡和执行账。新代码仅承载远程接入和已批准的逐请求准入。
+- 沿用固定依赖 mvdan.cc/sh/v3 v3.14.1、client-go v0.36.3 的公开接口。服务端 dry-run 与原子 Create 使用 Kubernetes 原生 API，未 fork 或提取上游源码。
+- Secret 当轮密文交付调用现有 golang.org/x/crypto v0.57.0 的 nacl/box.GenerateKey、SealAnonymous、OpenAnonymous。沿用上游 BSD 许可与原版依赖，未修改或复制加密实现；用户输入静态加密复用现有 cluster.Cipher。没有新增部署依赖。

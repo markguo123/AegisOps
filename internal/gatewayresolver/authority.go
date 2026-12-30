@@ -17,6 +17,7 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/executioncontrol"
 	"github.com/k8s-ai/k8s-ai/internal/k8sgateway"
 	"github.com/k8s-ai/k8s-ai/internal/model"
+	"github.com/k8s-ai/k8s-ai/internal/store"
 	"github.com/k8s-ai/k8s-ai/internal/workloadidentity"
 )
 
@@ -93,6 +94,9 @@ func (a HTTPAuthority) call(ctx context.Context, leaseID, action string, input a
 	if action == "dispatch" && response.StatusCode == 409 {
 		return nil, k8sgateway.ErrDispatchConflict
 	}
+	if response.StatusCode == 425 {
+		return nil, store.ErrSecretConsumerNotReady
+	}
 	if response.StatusCode == 401 || response.StatusCode == 403 || response.StatusCode == 404 || response.StatusCode == 409 {
 		return nil, ErrDenied
 	}
@@ -104,7 +108,7 @@ func (a HTTPAuthority) call(ctx context.Context, leaseID, action string, input a
 		Data      *executioncontrol.TargetDecision `json:"data"`
 		Error     json.RawMessage                  `json:"error"`
 	}
-	d := json.NewDecoder(io.LimitReader(response.Body, 32769))
+	d := json.NewDecoder(io.LimitReader(response.Body, 524289))
 	d.DisallowUnknownFields()
 	if d.Decode(&envelope) != nil || d.Decode(new(any)) != io.EOF || envelope.RequestID != requestID || envelope.Data == nil || len(envelope.Error) > 0 && string(envelope.Error) != "null" {
 		return nil, ErrUnavailable

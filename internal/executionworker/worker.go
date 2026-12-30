@@ -11,6 +11,7 @@ import (
 
 	"github.com/k8s-ai/k8s-ai/internal/executor"
 	"github.com/k8s-ai/k8s-ai/internal/store"
+	"github.com/k8s-ai/k8s-ai/internal/tools"
 )
 
 type Store interface {
@@ -59,6 +60,8 @@ const (
 )
 
 type Outcome struct {
+	ResourceResult  *tools.ToolResult
+	NextPageToken   string
 	ObservationID   string
 	PodEvents       *executor.PodEventSample
 	PodCandidates   *executor.PodCandidates
@@ -370,7 +373,9 @@ func makeResult(dispatchID string, outcome Outcome, dispatchErr error) store.Exe
 		PodCandidates   *executor.PodCandidates  `json:"podCandidates,omitempty"`
 		PodEvents       *executor.PodEventSample `json:"podEvents,omitempty"`
 		ObservationID   string                   `json:"observationId,omitempty"`
-	}{DispatchID: dispatchID, Confirmed: confirmed, ExitCode: exitCode, Goal: goal, Stdout: outcome.Stdout, Stderr: outcome.Stderr, OutputTruncated: outcome.OutputTruncated, OutputNote: outcome.OutputNote, ObjectStatus: observed, PodCandidates: candidates, PodEvents: podEvents, ObservationID: outcome.ObservationID})
+		ResourceResult  *tools.ToolResult        `json:"resourceResult,omitempty"`
+		NextPageToken   string                   `json:"nextPageCursor,omitempty"`
+	}{DispatchID: dispatchID, Confirmed: confirmed, ExitCode: exitCode, Goal: goal, Stdout: outcome.Stdout, Stderr: outcome.Stderr, OutputTruncated: outcome.OutputTruncated, OutputNote: outcome.OutputNote, ObjectStatus: observed, PodCandidates: candidates, PodEvents: podEvents, ObservationID: outcome.ObservationID, ResourceResult: outcome.ResourceResult, NextPageToken: outcome.NextPageToken})
 	evidence, _ := json.Marshal(refs)
 	return store.ExecutionResult{ResultID: "dispatch-" + dispatchID, Status: status, Summary: store.RedactJSONPayload(string(summary)), EvidenceRefs: string(evidence)}
 }

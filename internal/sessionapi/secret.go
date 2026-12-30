@@ -6,13 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	"github.com/k8s-ai/k8s-ai/internal/auth"
 	"github.com/k8s-ai/k8s-ai/internal/authz"
-	kube "github.com/k8s-ai/k8s-ai/internal/kubernetes"
 	"github.com/k8s-ai/k8s-ai/internal/session"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
@@ -61,28 +62,21 @@ func (s *Server) handleRevealSecret(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, fmt.Errorf("你没有权限读取该 Secret"))
 		return
 	}
-	bound, err := s.platform.Bind(ctx, principal.User.ID, coverage, func(ctx context.Context) error {
+
+	target := authz.Target{ClusterID: sess.Cluster, Namespace: body.Namespace, Resource: "/secrets", Name: body.Name, Actions: []string{authz.ActionSecretRead}}
+	authorize := func() error {
 		user, role, e := principal.recheck(ctx)
 		if e != nil || user == nil || role == nil || user.ID != principal.User.ID {
 			return fmt.Errorf("authentication expired")
 		}
-		return nil
-	})
-	if err != nil {
-		writeError(w, 403, fmt.Errorf("你没有权限读取该 Secret"))
-		return
-	}
-	defer bound.Close()
-	target := authz.Target{ClusterID: sess.Cluster, Namespace: body.Namespace, Resource: "/secrets", Name: body.Name, Actions: []string{authz.ActionSecretRead}}
-	authorize := func() error {
-		access, e := bound.Access(ctx)
-		if e != nil {
-			return e
+		access, e := s.platform.Grants.EffectiveAccess(ctx, principal.User.ID, sess.Cluster)
+		if e != nil || !coverage.CoveredBy(access) || sess.Namespace != "" && sess.Namespace != body.Namespace {
+			return fmt.Errorf("reveal scope denied")
 		}
-		return access.Check(target)
+		return coverage.Limit(access).Check(target)
 	}
 	if authorize() != nil {
-		writeError(w, 403, fmt.Errorf("你没有权限读取 namespace %s 下的 Secret", body.Namespace))
+		writeError(w, 403, fmt.Errorf("你没有权限读取该 Secret"))
 		return
 	}
 	// Audit only the target and requested keys. Never pass values or Kubernetes errors.
@@ -97,12 +91,12 @@ func (s *Server) handleRevealSecret(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, fmt.Errorf("审计不可用，请稍后重试"))
 		return
 	}
-	client, err := kube.NewClient(kube.Options{Kubeconfig: bound.Path, Timeout: 10 * time.Second, RequestCheck: bound.CheckRequest})
-	if err != nil {
-		writeError(w, 503, fmt.Errorf("集群连接不可用"))
+
+	if s.remoteSecretReveal == nil {
+		writeError(w, 503, fmt.Errorf("Secret 专用读取通道未接入，请联系管理员"))
 		return
 	}
-	values, err := client.GetSecretValues(ctx, body.Namespace, body.Name, body.Keys)
+	values, err := s.remoteSecretReveal(ctx, sess.ID, principal.User.ID, auth.TokenHash(strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))), body.Namespace, body.Name, body.Keys)
 	if err != nil {
 		_ = audit("failed")
 		writeError(w, 403, fmt.Errorf("无法读取 Secret，请检查资源、key 与集群 RBAC 权限"))

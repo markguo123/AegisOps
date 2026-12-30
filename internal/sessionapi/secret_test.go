@@ -10,7 +10,6 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/service"
 	"github.com/k8s-ai/k8s-ai/internal/session"
 	"github.com/k8s-ai/k8s-ai/internal/store"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -45,25 +44,8 @@ func TestSecretRevealScopeAndAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	kube := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if r.URL.Path != "/api/v1/namespaces/team/secrets/db" {
-			t.Errorf("unexpected Kubernetes request: %s", r.URL.Path)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db","namespace":"team"},"data":{"password":"aHVudGVyMg=="}}`)
-	}))
-	defer kube.Close()
 	cipher, _ := cluster.NewCipher(make([]byte, 32))
-	config := []byte(fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: test\nclusters:\n- name: c\n  cluster:\n    server: %s\ncontexts:\n- name: test\n  context:\n    cluster: c\n    user: u\nusers:\n- name: u\n  user:\n    token: fake\n", kube.URL))
-	encrypted, err := cipher.Encrypt(config)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err = st.Clusters().Create(ctx, &store.Cluster{ID: "c", Name: "test"}); err != nil {
-		t.Fatal(err)
-	}
-	if err = st.Credentials().Create(ctx, &store.Credential{ID: "credential", ClusterID: "c", KubeconfigSecret: encrypted}); err != nil {
 		t.Fatal(err)
 	}
 	grants := authz.New(st)
@@ -75,6 +57,13 @@ func TestSecretRevealScopeAndAudit(t *testing.T) {
 	chat := newFakeChat()
 	chat.sessions["s"] = &session.Session{ID: "s", UserID: user.ID, Cluster: "c", Coverage: coverage}
 	s := New(chat, "model").WithPlatformAccess(&service.PlatformAccess{Grants: grants, Clusters: cluster.New(st.Clusters(), st.Credentials(), cipher)})
+	s.WithRemoteSecretReveal(func(_ context.Context, sessionID, actor, hash, namespace, name string, keys []string) (map[string][]byte, error) {
+		calls++
+		if sessionID != "s" || actor != user.ID || namespace != "team" || name != "db" || len(keys) != 1 || keys[0] != "password" {
+			t.Fatal("remote reveal target binding changed")
+		}
+		return map[string][]byte{"password": []byte("hunter2")}, nil
+	})
 	capture := &auditCapture{}
 	s.WithAudit(capture.sink)
 	handler := s.AuthenticatedHandler(func(context.Context, string) (*store.User, *store.Role, error) { return user, role, nil })
@@ -96,7 +85,15 @@ func TestSecretRevealScopeAndAudit(t *testing.T) {
 		}
 	}
 	if calls != 1 {
-		t.Fatalf("unauthorized request reached Kubernetes: %d", calls)
+		t.Fatalf("unauthorized request reached remote reveal: %d", calls)
+	}
+	// A disconnected Gateway must not fall back to API target credentials.
+	s.WithRemoteSecretReveal(nil)
+	req := httptest.NewRequest("POST", "/api/v1/sessions/s/secret/reveal", strings.NewReader(`{"namespace":"team","name":"db","keys":["password"]}`))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != 503 || calls != 1 || strings.Contains(rec.Body.String(), "hunter2") {
+		t.Fatalf("missing remote channel fell back: %d %s", rec.Code, rec.Body)
 	}
 	raw, _ := json.Marshal(capture.eventsSnapshot())
 	if strings.Contains(string(raw), "hunter2") || strings.Contains(string(raw), "aHVudGVyMg==") {

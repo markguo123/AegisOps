@@ -95,7 +95,7 @@ func newHarness(t *testing.T) *harness {
 		Handler()
 	chatAPI := sessionapi.New(newStoreChat(st), "test-model").
 		WithAudit(auditSvc.Record).
-		WithScopeResolver(sessionapi.AuthzScopeResolver(authzSvc))
+		WithChatRuntime(func(context.Context, string, string) error { return store.ErrNotFound })
 	sessionHandler := chatAPI.AuthenticatedHandler(authSvc.UserByToken)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/sessions" || strings.HasPrefix(r.URL.Path, "/api/v1/sessions/") {
@@ -299,27 +299,34 @@ func (fakeConnector) Inspect(context.Context, []byte) (*cluster.Info, error) {
 }
 
 // storeChat 是 sessionapi chatService 桩：会话读写全部走真实 SessionStore，
-// 因此落库脱敏、owner 归属这些边界与生产同路径。Chat 本体不做 LLM 调用，
-// 只把用户输入落库并回一条收口事件。
+// 因此落库脱敏、owner 归属这些边界与生产同路径。仅模拟排队接收，
+// 不运行模型、工具或本地 Chat；真实 Runtime 流程见 controlapi 夹具。
 type storeChat struct {
 	sessions store.SessionStore
 }
 
 func newStoreChat(st store.Store) *storeChat { return &storeChat{sessions: st.Sessions()} }
 
-func (c *storeChat) Chat(ctx context.Context, req service.ChatRequest, respond <-chan string) (<-chan service.ChatEvent, error) {
+// This storage fixture accepts queued work without a model or local executor.
+func (c *storeChat) LookupTurnIdempotency(context.Context, service.TurnReservationRequest) (*service.TurnReservation, error) {
+	return nil, nil
+}
+func (c *storeChat) ReserveTurn(ctx context.Context, req service.TurnReservationRequest) (*service.TurnReservation, error) {
+	if !req.QueueRuntime {
+		return nil, errors.New("HTTP must queue Runtime work")
+	}
 	sess, err := c.sessions.Get(ctx, req.SessionID)
 	if err != nil {
 		return nil, err
+	}
+	if sess.UserID != req.UserID {
+		return nil, session.ErrForbidden
 	}
 	sess.AddMessage(session.Message{Role: "user", Type: "text", Content: req.Query})
 	if err := c.sessions.Update(ctx, sess); err != nil {
 		return nil, err
 	}
-	out := make(chan service.ChatEvent, 1)
-	out <- service.ChatEvent{Type: service.ChatEventAnswer, Text: "ok"}
-	close(out)
-	return out, nil
+	return &service.TurnReservation{SessionID: req.SessionID, TurnID: req.TurnID, Status: session.TurnPending}, nil
 }
 
 // lookupSession 读会话并把 Store 的未找到错误翻译为会话域错误：sessionapi 的归属

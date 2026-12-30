@@ -104,8 +104,7 @@ func newGeneralAPIEnv(t *testing.T, fl *apiScriptedLLM) *generalAPIEnv {
 	chat := service.NewChatWithStore(cfg, failReader,
 		func(llm.Options) llm.LLMClient { return fl },
 		failScan, failWriter, st)
-	s := New(chat, "test-model").
-		WithPlatformAccess(&service.PlatformAccess{}).
+	s := withRuntimeFixture(New(chat, "test-model")).
 		WithAudit(func(context.Context, store.AuditEvent) error { return nil })
 	env.srv = httptest.NewServer(s.AuthenticatedHandler(ownershipResolver(
 		map[string]string{
@@ -200,6 +199,8 @@ func readAuthedSnapshot(t *testing.T, url, token string) string {
 	return ""
 }
 
+// HTTP presentation lifecycle with a simulated remote consumer.
+// Real Runtime HTTP coverage lives in controlapi/TestGeneralAgentRuntimeSQLite.
 func TestGeneralSessionHTTPZeroAuthLifecycleAndRecovery(t *testing.T) {
 	env := newGeneralAPIEnv(t, &apiScriptedLLM{forgeFirst: true, answer: "这是尚未部署的 Deployment 和 Service 草稿。"})
 	const query = "请帮我写 Deployment 和 Service"

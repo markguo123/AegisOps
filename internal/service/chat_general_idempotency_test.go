@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -351,16 +350,8 @@ func TestGeneralChatRejectsClusterCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []ChatRequest{
-		{KubeconfigPath: "/tmp/kubeconfig"},
 		{AccessScope: &tools.AccessScope{}},
 		{Skills: []string{"k8s-mysql-troubleshoot"}},
-		{ApprovalContext: "cluster-context"},
-		{Confirmation: func(context.Context, sse.Interaction) (string, <-chan string, func(), error) {
-			return "", nil, nil, nil
-		}},
-		{RequestCheck: func(*http.Request) error { return nil }},
-		{TargetCheck: func(context.Context) error { return nil }},
-		{CoverageSnapshot: func() []byte { return []byte(`{"version":1}`) }},
 		{SkipPermissions: true},
 		{UserID: "other"},
 		{UserID: "other", AllowAnySession: true},

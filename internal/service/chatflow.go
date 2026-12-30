@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -14,7 +13,6 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/k8s-ai/k8s-ai/internal/decision"
 	"github.com/k8s-ai/k8s-ai/internal/session"
 	"github.com/k8s-ai/k8s-ai/internal/sse"
 	"github.com/k8s-ai/k8s-ai/internal/store"
@@ -179,109 +177,6 @@ func (s *chatService) Head(ctx context.Context, sessionID string) (uint64, uint6
 		return 0, 0, nil
 	}
 	return s.flow.Head(ctx, sessionID)
-}
-
-type chatWorkerSpecKey struct{}
-type chatWorkerApproval struct {
-	spec    store.ExecutionSpec
-	command string
-}
-
-// WithChatWorkerSpec carries the server-owned approval ticket, never request JSON.
-func WithChatWorkerSpec(ctx context.Context, spec *store.ExecutionSpec, command string) context.Context {
-	if spec == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, chatWorkerSpecKey{}, chatWorkerApproval{spec: *spec, command: command})
-}
-
-// CommitApproval records the public decision before the HTTP layer wakes the
-// approval waiter. The original permission checks still govern execution.
-func (s *chatService) CommitApproval(ctx context.Context, sessionID, interactionID, choice string, revision uint64) error {
-	return s.updatePendingInteraction(ctx, sessionID, interactionID, revision, func(in *sse.Interaction, commit *store.ChatCommit, snap sse.Snapshot) error {
-		if in.Kind == sse.InteractionQuestion {
-			return store.ErrChatHeadConflict
-		}
-		if in.Kind != sse.InteractionSecretRead && choice != "yes" && choice != "no" && choice != "yes_and_dont_ask_again" {
-			return store.ErrChatHeadConflict
-		}
-		in.Status = sse.InteractionApproved
-		if choice == "no" {
-			in.Status = sse.InteractionRejected
-		}
-		in.Answer = ""
-		if in.Kind != sse.InteractionSecretRead {
-			in.Answer = choice
-		}
-		if in.Kind == sse.InteractionApproval && in.Status == sse.InteractionApproved {
-			executions, err := s.approvedInlineExecutions(sessionID, in, snap)
-			if err != nil {
-				return err
-			}
-			if ticket, ok := ctx.Value(chatWorkerSpecKey{}).(chatWorkerApproval); ok {
-				spec := ticket.spec
-				if ticket.command == "" || ticket.command != in.Command ||
-					choice != "yes" || len(executions) != 1 || spec.SessionID != sessionID ||
-					spec.ActorID != executions[0].UserID || spec.ToolCallID != executions[0].ToolCallID ||
-					spec.ApprovalID != in.InteractionID || executions[0].ToolName != "kubectl" ||
-					(spec.ToolName != "kubectl" && spec.ToolName != "scale_deployment") {
-					return store.ErrChatHeadConflict
-				}
-				executions[0].WorkerSpec = &spec
-				executions[0].ID = spec.ExecutionID
-			}
-			commit.Executions = executions
-		}
-		return nil
-	})
-}
-
-func (s *chatService) CommitQuestion(ctx context.Context, answer decision.Answer) error {
-	return s.updatePendingInteraction(ctx, answer.SessionID, answer.ID, 0, func(in *sse.Interaction, _ *store.ChatCommit, _ sse.Snapshot) error {
-		if in.Kind != sse.InteractionQuestion || in.TurnID != answer.TurnID {
-			return store.ErrChatHeadConflict
-		}
-		in.Status = sse.InteractionAnswered
-		in.Answer = redactText(answer.OptionID + answer.Text)
-		if answer.Status == "skipped" {
-			in.Status = sse.InteractionSkipped
-		}
-		return nil
-	})
-}
-
-func (s *chatService) updatePendingInteraction(ctx context.Context, sessionID, interactionID string, revision uint64, update func(*sse.Interaction, *store.ChatCommit, sse.Snapshot) error) error {
-	snap, err := s.Snapshot(ctx, sessionID, 30)
-	if err != nil {
-		return err
-	}
-	for _, item := range snap.Items {
-		in := item.Interaction
-		if in == nil || in.InteractionID != interactionID {
-			continue
-		}
-		if in.Status != sse.InteractionPending || (revision != 0 && revision != in.Revision) ||
-			(in.ExpiresAt != nil && !time.Now().Before(*in.ExpiresAt)) {
-			return store.ErrChatHeadConflict
-		}
-		commit := store.ChatCommit{
-			SessionID: sessionID, CommandID: "answer-" + flowID(), ExpectedHead: snap.Cursor,
-			Interactions: []*sse.Interaction{in},
-			Events:       []sse.Event{sse.NewEvent(sessionID, in.TurnID, sse.EventInteractionUpdated, sse.InteractionUpdatedData{Interaction: in})},
-		}
-		if err := update(in, &commit, snap); err != nil {
-			return err
-		}
-		result, err := s.flow.store.CommitChat(ctx, commit)
-		if err != nil {
-			return err
-		}
-		for _, event := range result.Events {
-			s.flow.emitPublish(event)
-		}
-		return nil
-	}
-	return store.ErrChatHeadConflict
 }
 
 // Notice 在指定 Turn 上提交一条用户可见告警（终态之后仍可用的独立告警路径）。
@@ -1016,56 +911,4 @@ func timePtr(t time.Time) *time.Time {
 	}
 	tt := t
 	return &tt
-}
-
-// approvedInlineExecutions binds the persisted approval to the authenticated
-// session and the persisted tool arguments. Inline actions remain owned by the
-// active Agent until Worker dispatch is connected.
-func (s *chatService) approvedInlineExecutions(sessionID string, in *sse.Interaction, snap sse.Snapshot) ([]*store.ApprovedExecution, error) {
-	sess, err := s.GetSession(sessionID)
-	if err != nil {
-		return nil, err
-	}
-	if sess.UserID == "" || sess.Cluster == "" {
-		return nil, nil
-	}
-	ids := append([]string(nil), in.ToolCallIDs...)
-	if in.ToolCallID != "" {
-		ids = append(ids, in.ToolCallID)
-	}
-	if len(ids) == 0 {
-		return nil, store.ErrChatHeadConflict
-	}
-	executions := make([]*store.ApprovedExecution, 0, len(ids))
-	seen := map[string]bool{}
-	for _, id := range ids {
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		var tool *sse.ToolCall
-		for _, item := range snap.Items {
-			if item.Tool != nil && item.Tool.ToolCallID == id && item.Tool.TurnID == in.TurnID {
-				tool = item.Tool
-				break
-			}
-		}
-		if tool == nil || tool.Name == "" || !json.Valid([]byte(tool.Params)) {
-			return nil, store.ErrChatHeadConflict
-		}
-		// Secret diagnostics require their current-turn-only consent channel.
-		if tool.Name == "get_secret_value" {
-			continue
-		}
-		var arguments bytes.Buffer
-		if err := json.Compact(&arguments, []byte(tool.Params)); err != nil {
-			return nil, store.ErrChatHeadConflict
-		}
-		executions = append(executions, &store.ApprovedExecution{
-			ID: "exec_" + flowID(), ApprovalID: in.InteractionID, ToolCallID: id,
-			UserID: sess.UserID, ClusterID: sess.Cluster, ToolName: tool.Name,
-			Arguments: arguments.Bytes(), Inline: true,
-		})
-	}
-	return executions, nil
 }

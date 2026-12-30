@@ -393,6 +393,11 @@ func Derive(analysis cmdplan.Analysis, defaultNamespace string) (Set, string, er
 	if !analysis.ProvablyReadOnly || len(analysis.Program.Commands) == 0 {
 		return Set{}, "", fmt.Errorf("%w: 命令未被证明只读", ErrUnsupported)
 	}
+	for _, call := range analysis.Calls {
+		if call.Verb == "describe" && (len(analysis.Calls) != 1 || len(analysis.Program.Commands) != 1 || len(analysis.Program.Commands[0].Stages) != 1) {
+			return Set{}, "", ErrUnsupported
+		}
+	}
 	callIndex := 0
 	var rules []Rule
 	program := cmdplan.Program{Commands: make([]cmdplan.Command, 0, len(analysis.Program.Commands))}
@@ -435,6 +440,13 @@ func deriveCall(call cmdplan.Call, defaultNamespace string) ([]Rule, []string, e
 		return nil, nil, fmt.Errorf("%w: --subresource 不在只读请求集内", ErrUnsupported)
 	}
 	switch call.Verb {
+	case "describe":
+		// Native describe has implicit, version-dependent dependencies. Freeze only
+		// its exact primary; Worker returns a labelled bounded projection instead.
+		if call.Name == "" || strings.Contains(call.Kind, ",") || call.AllNamespaces || call.Selector != "" || call.FieldSelector != "" || call.ChunkSize != 0 {
+			return nil, nil, ErrUnsupported
+		}
+		return deriveGet(call, defaultNamespace)
 	case "get":
 		return deriveGet(call, defaultNamespace)
 	case "logs":

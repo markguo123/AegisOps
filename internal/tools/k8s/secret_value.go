@@ -27,6 +27,9 @@ type SecretValuesReader interface {
 	GetSecretValues(ctx context.Context, namespace, name string, keys []string) (map[string][]byte, error)
 }
 
+func NewSecretValueTool(reader SecretValuesReader,config Reader)tools.Tool{return &secretValueTool{reader:reader,config:config}}
+func ValidateSecretValueArguments(raw json.RawMessage)error{_,err:=parseSecretValueArgs(raw);return err}
+
 type secretValueTool struct {
 	reader SecretValuesReader
 	config Reader

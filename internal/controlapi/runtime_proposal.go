@@ -14,8 +14,12 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/executioncontrol"
 	"github.com/k8s-ai/k8s-ai/internal/executionworker"
 	"github.com/k8s-ai/k8s-ai/internal/model"
+	"github.com/k8s-ai/k8s-ai/internal/operationplan"
+	"github.com/k8s-ai/k8s-ai/internal/scanread"
+	"github.com/k8s-ai/k8s-ai/internal/secretread"
 	"github.com/k8s-ai/k8s-ai/internal/session"
 	"github.com/k8s-ai/k8s-ai/internal/store"
+	ktools "github.com/k8s-ai/k8s-ai/internal/tools/k8s"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -30,6 +34,46 @@ func (h *Handler) proposeRunExecution(w http.ResponseWriter, r *http.Request, id
 	}
 	var input proposalInput
 	if !decode(w, r, &input) {
+		return
+	}
+	if secretread.Name(input.Spec.ToolName) {
+		h.proposeSecretRead(w, r, identity, runID, input)
+		return
+	}
+	if input.Spec.Arguments.Secret != nil {
+		fail(w, r, 400, "INVALID_ARGUMENT", "Secret 参数入口不匹配")
+		return
+	}
+	if input.Spec.ToolName == "create_validate" || input.Spec.ToolName == "create_resource" {
+		h.proposeCreate(w, r, identity, runID, input)
+		return
+	}
+	if input.Spec.Arguments.Create != nil {
+		fail(w, r, 400, "INVALID_ARGUMENT", "该入口不接受创建参数")
+		return
+	}
+	if input.Spec.ToolName == operationplan.PrepareTool || input.Spec.ToolName == "kubectl" && input.Spec.ToolVersion == operationplan.Version {
+		h.proposeOperation(w, r, identity, runID, input)
+		return
+	}
+	if input.Spec.Arguments.Operation != nil {
+		fail(w, r, 400, "INVALID_ARGUMENT", "该版本不接受变更参数")
+		return
+	}
+	if scanread.Name(input.Spec.ToolName) {
+		h.proposeScanRead(w, r, identity, runID, input)
+		return
+	}
+	if input.Spec.Arguments.ScanQuery != nil {
+		fail(w, r, 400, "INVALID_ARGUMENT", "该入口不接受扫描参数")
+		return
+	}
+	if ktools.RemoteReadName(input.Spec.ToolName) {
+		h.proposeResourceRead(w, r, identity, runID, input)
+		return
+	}
+	if input.Spec.Arguments.ReadQuery != nil {
+		fail(w, r, 400, "INVALID_ARGUMENT", "该版本不接受资源读取参数")
 		return
 	}
 	if input.Spec.ToolName == executionworker.KubectlToolName && input.Spec.ToolVersion == executionworker.KubectlReadVersion {
@@ -83,7 +127,10 @@ func (h *Handler) proposeRunExecution(w http.ResponseWriter, r *http.Request, id
 	var policy session.RuntimeChatInput
 	if json.Unmarshal([]byte(run.Input), &policy) != nil || slices.ContainsFunc(policy.DisabledTools, func(tool string) bool {
 		tool = strings.TrimSpace(tool)
-		return tool == input.Spec.ToolName || (scale && tool == "get_deployment") || (podEvents && scope.ObservationID != "" && tool == "get_pod")
+		return tool == input.Spec.ToolName ||
+			(tool == "get_resource" && (input.Spec.ToolName == "get_pod" || input.Spec.ToolName == "get_deployment" || scale || podEvents && scope.ObservationID != "")) ||
+			(tool == "list_resources" && podList) ||
+			(scale && tool == "get_deployment") || (podEvents && scope.ObservationID != "" && tool == "get_pod")
 	}) {
 		runtimeFailure(w, r, executioncontrol.ErrAccessDenied)
 		return
@@ -300,6 +347,11 @@ type proposalInput struct {
 		ToolName    string `json:"toolName"`
 		ToolVersion string `json:"toolVersion"`
 		Arguments   struct {
+			Secret        *secretread.Query           `json:"secret,omitempty"`
+			Create        *operationplan.CreateQuery  `json:"create,omitempty"`
+			Operation     *operationplan.Proposal     `json:"operation,omitempty"`
+			ScanQuery     *scanread.Query             `json:"scanQuery,omitempty"`
+			ReadQuery     *ktools.RemoteReadQuery     `json:"readQuery,omitempty"`
 			Namespace     string                      `json:"namespace"`
 			Name          string                      `json:"name"`
 			Command       string                      `json:"command,omitempty"`

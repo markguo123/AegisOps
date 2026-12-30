@@ -26,6 +26,15 @@ func (f *scanFailover) wrap(primary http.RoundTripper) http.RoundTripper {
 	return scanRoundTripper{primary: primary, failover: f}
 }
 
+func (f *scanFailover) requestCount() uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.replacement == nil {
+		return 0
+	}
+	return f.replacement.ScanRequestCount()
+}
+
 type scanRoundTripper struct {
 	primary  http.RoundTripper
 	failover *scanFailover

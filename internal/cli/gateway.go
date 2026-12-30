@@ -142,7 +142,7 @@ func newGatewayCmd(deps Dependencies) *cobra.Command {
 				Trust:    trustBundle,
 				Store:    st,
 				Exec:     execAuthorizer,
-				Resource: gatewayresolver.Resolver{Authority: execAuthorizer.Authority, Credentials: execAuthorizer.Credentials, Identity: identity},
+				Resource: gatewayresolver.Resolver{Cipher: cipher, Authority: execAuthorizer.Authority, Credentials: execAuthorizer.Credentials, Identity: identity},
 				Logger:   logger,
 			})
 			if err != nil {

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -158,6 +159,8 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 					Authorizer:     authzSvc,
 					Versions:       clusterSvc,
 					PodExecDenyOps: cfg.Agent.DenyOps,
+					CreateConfig:   cfg.Agent.Create,
+					SecretAccess:   cfg.Agent.Secret.Access,
 					Logger:         logger,
 				})
 				if err != nil {
@@ -259,10 +262,30 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 				})
 			if internalPlane != nil {
 				internalPlane.Handler().SetRuntimeDeltaPublisher(chatAPI.PublishRuntimeDelta)
+				chatAPI.WithRemoteSecretReveal(internalPlane.RevealSecret)
 				if approvals, ok := st.(interface {
 					DecideRunApproval(context.Context, string, string, string, string, uint64) error
 				}); ok {
 					chatAPI.WithRuntimeApprovals(approvals.DecideRunApproval)
+					if inputs, ok := st.(store.CreateInputStore); ok && platformCipher != nil {
+						chatAPI.WithRuntimeSecretInput(func(ctx context.Context, sessionID, actor, id, value string, revision uint64) error {
+							if value == "" || len(value) > 16<<10 {
+								return store.ErrApprovalConflict
+							}
+							input, err := inputs.ReadCreateInput(ctx, sessionID, actor, id)
+							if err != nil {
+								return err
+							}
+							payload, _ := json.Marshal(map[string]string{"executionId": input.ExecutionID, "identity": input.Identity(), "value": value})
+							defer clear(payload)
+							sealed, err := platformCipher.Encrypt(payload)
+							if err != nil {
+								return err
+							}
+							return inputs.SubmitCreateInput(ctx, sessionID, actor, id, revision, sealed)
+						})
+					}
+
 				}
 			}
 			if chatRuntime {
@@ -348,7 +371,7 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 	cmd.Flags().StringVar(&addr, "addr", "", "listen address override (default from config platform.server.addr, e.g. :8080)")
 	cmd.Flags().StringVar(&dbPath, "db", "", "SQLite database path override (sqlite driver only; first start reads AEGISOPS_ADMIN_PASSWORD)")
 	cmd.Flags().BoolVar(&skipMigrations, "skip-migrations", false, "Check database readiness without applying migrations (run aopsctl db migrate before starting)")
-	cmd.Flags().BoolVar(&chatRuntime, "chat-runtime", false, "Queue personal conversations for an enrolled V5 Agent Runtime")
+	cmd.Flags().BoolVar(&chatRuntime, "chat-runtime", false, "Enable V5 Agent Runtime conversations (disabled: history only; no local execution fallback)")
 	return cmd
 }
 

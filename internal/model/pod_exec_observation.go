@@ -3,6 +3,7 @@ package model
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -27,21 +28,27 @@ type PodExecObserveTarget struct {
 // PodExecObservation is delivered directly by an authenticated Gateway to API.
 // Worker results can reference it but cannot create it.
 type PodExecObservation struct {
-	Kind              string    `json:"kind"`
-	RequestID         string    `json:"requestId"`
-	ObservationID     string    `json:"observationId"`
-	ExecutionID       string    `json:"executionId"`
-	Generation        int64     `json:"claimGeneration"`
-	LeaseID           string    `json:"leaseId"`
-	SpecDigest        string    `json:"specDigest"`
-	CredentialVersion string    `json:"credentialVersion"`
-	PodUID            string    `json:"podUid"`
-	Container         string    `json:"container"`
-	ContainerID       string    `json:"containerId"`
-	IsolationSnapshot string    `json:"isolationSnapshot"`
-	Verb              string    `json:"verb"`
-	RBACAllowed       bool      `json:"rbacAllowed"`
-	ObservedAt        time.Time `json:"observedAt"`
-	ExpiresAt         time.Time `json:"expiresAt"`
-	Failure           string    `json:"failure,omitempty"`
+	SecretDelivery *json.RawMessage `json:"secretDelivery,omitempty"`
+	// resource_read_observation uses the same trusted Gateway journal. These
+	// fields never authorize exec; exec-only proof fields must remain empty.
+	NextPageTokenDigest string    `json:"nextPageTokenDigest,omitempty"`
+	ContainerNames      []string  `json:"containerNames,omitempty"`
+	InitContainerNames  []string  `json:"initContainerNames,omitempty"`
+	Kind                string    `json:"kind"`
+	RequestID           string    `json:"requestId"`
+	ObservationID       string    `json:"observationId"`
+	ExecutionID         string    `json:"executionId"`
+	Generation          int64     `json:"claimGeneration"`
+	LeaseID             string    `json:"leaseId"`
+	SpecDigest          string    `json:"specDigest"`
+	CredentialVersion   string    `json:"credentialVersion"`
+	PodUID              string    `json:"podUid"`
+	Container           string    `json:"container"`
+	ContainerID         string    `json:"containerId"`
+	IsolationSnapshot   string    `json:"isolationSnapshot"`
+	Verb                string    `json:"verb"`
+	RBACAllowed         bool      `json:"rbacAllowed"`
+	ObservedAt          time.Time `json:"observedAt"`
+	ExpiresAt           time.Time `json:"expiresAt"`
+	Failure             string    `json:"failure,omitempty"`
 }

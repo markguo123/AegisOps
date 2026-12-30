@@ -25,9 +25,43 @@ func (h *Handler) authorizeTarget(w http.ResponseWriter, r *http.Request, leaseI
 		fail(w, r, 400, "INVALID_ARGUMENT", "目标访问参数无效")
 		return
 	}
-	if input.RequestSetVersion != 0 {
+	if input.Operation || input.SecretRead {
+		if input.ScanRead || input.StructuredRead || input.Operation && input.SecretRead || input.RequestSetVersion != 0 || input.Path == "" || input.Method == "" || input.PodUID != "" || input.Container != "" || input.ArgvDigest != "" {
+			fail(w, r, 400, "INVALID_ARGUMENT", "变更访问绑定无效")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		decision, err := h.control.AuthorizeTarget(ctx, leaseID, input)
+		if err != nil {
+			runtimeFailure(w, r, err)
+			return
+		}
+		reply(w, r, 200, decision, nil)
+		return
+	}
+	if input.ScanRead {
+		if input.RequestSetVersion != 0 || input.StructuredRead || input.Method != "GET" || input.Path == "" || input.PodUID != "" || input.Container != "" || input.ContainerID != "" || input.ArgvDigest != "" || input.InvolvedUID != "" {
+			fail(w, r, 400, "INVALID_ARGUMENT", "扫描请求事实无效")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		decision, err := h.control.AuthorizeTarget(ctx, leaseID, input)
+		if err != nil {
+			if errors.Is(err, executioncontrol.ErrAccessDenied) {
+				fail(w, r, 403, "PERMISSION_DENIED", "扫描读取未通过当前授权")
+			} else {
+				storeFailure(w, r, err)
+			}
+			return
+		}
+		reply(w, r, 200, decision, nil)
+		return
+	}
+	if input.RequestSetVersion != 0 || input.StructuredRead {
 		// 受控只读请求集：发现请求只有 Path，业务请求必须有资源与动词。
-		if input.RequestSetVersion != requestset.Version || input.Method != "GET" ||
+		if (input.StructuredRead && (input.RequestSetVersion != 0 || input.Path == "")) || (!input.StructuredRead && input.RequestSetVersion != requestset.Version) || input.Method != "GET" ||
 			(input.Path == "" && (input.Resource == "" || input.Verb == "")) ||
 			input.PodUID != "" || input.Container != "" || input.ContainerID != "" || input.ArgvDigest != "" ||
 			input.InvolvedUID != "" {

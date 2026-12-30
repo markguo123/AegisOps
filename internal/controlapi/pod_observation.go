@@ -18,13 +18,21 @@ func (h *Handler) recordPodObservation(w http.ResponseWriter, r *http.Request, i
 	if !decode(w, r, &fact) {
 		return
 	}
-	if fact.Kind != "pod_exec_observation" || !token(fact.RequestID) || fact.RequestID != r.Header.Get("X-Request-ID") || !token(fact.ExecutionID) || !token(fact.LeaseID) || fact.Generation <= 0 || fact.SpecDigest == "" || fact.ObservationID != store.GatewayObservationID(fact.ExecutionID, fact.Generation, fact.RequestID) || (fact.Failure != "" && fact.Failure != "observation_denied") {
+	if (fact.Kind != "pod_exec_observation" && fact.Kind != "resource_read_observation" && fact.Kind != "secret_delivery_observation") || !token(fact.RequestID) || fact.RequestID != r.Header.Get("X-Request-ID") || !token(fact.ExecutionID) || !token(fact.LeaseID) || fact.Generation <= 0 || fact.SpecDigest == "" || fact.ObservationID != store.GatewayObservationID(fact.ExecutionID, fact.Generation, fact.RequestID) || (fact.Failure != "" && fact.Failure != "observation_denied") {
 		fail(w, r, 400, "INVALID_ARGUMENT", "观察绑定无效")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	if err := h.control.RecordPodExecObservation(ctx, holderID(identity), fact); err != nil {
+	var recordErr error
+	if fact.Kind == "secret_delivery_observation" {
+		recordErr = h.control.RecordSecretDelivery(ctx, holderID(identity), fact)
+	} else if fact.Kind == "resource_read_observation" {
+		recordErr = h.control.RecordResourceReadObservation(ctx, holderID(identity), fact)
+	} else {
+		recordErr = h.control.RecordPodExecObservation(ctx, holderID(identity), fact)
+	}
+	if err := recordErr; err != nil {
 		runtimeFailure(w, r, err)
 		return
 	}

@@ -58,14 +58,19 @@ type SecretValueApprover interface {
 
 // Options 是 Agent 装配参数。
 type Options struct {
-	ModelID       string
-	LLM           llm.LLMClient
-	Tools         *tools.Registry
-	Session       *session.Session
-	Approver      Approver
-	Ask           decision.Asker
-	QuestionEvent func(string, any)
-	Recorder      audit.Recorder
+	ContinuationUnknownWrite bool
+	ContinuationSecret       *tools.ToolResult
+	ContinuationSecretCallID string
+	Continuation             []llm.Message
+	SuspendTool              func(context.Context, llm.ToolCall, tools.DeferredExecution, []llm.Message, int) error
+	ModelID                  string
+	LLM                      llm.LLMClient
+	Tools                    *tools.Registry
+	Session                  *session.Session
+	Approver                 Approver
+	Ask                      decision.Asker
+	QuestionEvent            func(string, any)
+	Recorder                 audit.Recorder
 	// Tracer 观察 Agent 运行生命周期（P1.8），service 层用它持久化 Turn/Step；nil 时跳过。
 	Tracer Tracer
 	// Flow 是语义输出出口（方案 25）：事件在产生时绑定稳定 ID，由 service
@@ -120,9 +125,15 @@ type Options struct {
 
 // Agent 是 Agent 实例：消息总线 + 状态机 + Agentic Loop（P2）。
 type Agent struct {
-	modelID string
-	ID      string
-	State   AgentState
+	continuationUnknownWrite bool
+	continuationSecret       *tools.ToolResult
+	continuationSecretCallID string
+	continuation             []llm.Message
+	suspendTool              func(context.Context, llm.ToolCall, tools.DeferredExecution, []llm.Message, int) error
+	suspended                bool
+	modelID                  string
+	ID                       string
+	State                    AgentState
 
 	// Output 是 Agent → UI 的消息流（CLI/Web 消费）。
 	Output chan Message
@@ -187,45 +198,50 @@ type Agent struct {
 // New 创建 Agent 实例并应用默认值。
 func New(opts Options) *Agent {
 	a := &Agent{
-		ID:                  newID(),
-		State:               AgentStateIdle,
-		Output:              make(chan Message, 64),
-		Input:               make(chan any, 16),
-		LLM:                 opts.LLM,
-		Tools:               opts.Tools,
-		Session:             opts.Session,
-		Approver:            opts.Approver,
-		Ask:                 opts.Ask,
-		QuestionEvent:       opts.QuestionEvent,
-		Recorder:            opts.Recorder,
-		ApprovalPolicy:      opts.ApprovalPolicy,
-		Capabilities:        opts.Capabilities,
-		UsageGuard:          opts.UsageGuard,
-		Tracer:              opts.Tracer,
-		Flow:                opts.Flow,
-		TurnUserID:          opts.TurnUserID,
-		TurnID:              opts.TurnID,
-		userMessageRecorded: opts.UserMessageRecorded,
-		AccessScope:         opts.AccessScope,
-		SkillContext:        opts.SkillContext,
-		SkillCatalog:        opts.SkillCatalog,
-		ConfigSnapshot:      opts.ConfigSnapshot,
-		suggestMemory:       opts.SuggestMemory,
-		recallMemory:        opts.RecallMemory,
-		MaxIterations:       opts.MaxIterations,
-		MaxToolCalls:        opts.MaxToolCalls,
-		Timeout:             opts.Timeout,
-		ClosingWindow:       opts.ClosingWindow,
-		ToolCalling:         opts.ToolCalling,
-		ResultMaxBytes:      opts.ResultMaxBytes,
-		TurnMaxBytes:        opts.TurnMaxBytes,
-		HistoryTurns:        opts.HistoryTurns,
-		ContextWindow:       opts.ContextWindow,
-		OutputTokens:        opts.OutputTokens,
-		ModelMaxOutput:      opts.ModelMaxOutput,
-		modelID:             opts.ModelID,
-		ResultStore:         opts.ResultStore,
-		sensitiveValues:     map[string]struct{}{},
+		continuation:             opts.Continuation,
+		continuationUnknownWrite: opts.ContinuationUnknownWrite,
+		continuationSecret:       opts.ContinuationSecret,
+		continuationSecretCallID: opts.ContinuationSecretCallID,
+		suspendTool:              opts.SuspendTool,
+		ID:                       newID(),
+		State:                    AgentStateIdle,
+		Output:                   make(chan Message, 64),
+		Input:                    make(chan any, 16),
+		LLM:                      opts.LLM,
+		Tools:                    opts.Tools,
+		Session:                  opts.Session,
+		Approver:                 opts.Approver,
+		Ask:                      opts.Ask,
+		QuestionEvent:            opts.QuestionEvent,
+		Recorder:                 opts.Recorder,
+		ApprovalPolicy:           opts.ApprovalPolicy,
+		Capabilities:             opts.Capabilities,
+		UsageGuard:               opts.UsageGuard,
+		Tracer:                   opts.Tracer,
+		Flow:                     opts.Flow,
+		TurnUserID:               opts.TurnUserID,
+		TurnID:                   opts.TurnID,
+		userMessageRecorded:      opts.UserMessageRecorded,
+		AccessScope:              opts.AccessScope,
+		SkillContext:             opts.SkillContext,
+		SkillCatalog:             opts.SkillCatalog,
+		ConfigSnapshot:           opts.ConfigSnapshot,
+		suggestMemory:            opts.SuggestMemory,
+		recallMemory:             opts.RecallMemory,
+		MaxIterations:            opts.MaxIterations,
+		MaxToolCalls:             opts.MaxToolCalls,
+		Timeout:                  opts.Timeout,
+		ClosingWindow:            opts.ClosingWindow,
+		ToolCalling:              opts.ToolCalling,
+		ResultMaxBytes:           opts.ResultMaxBytes,
+		TurnMaxBytes:             opts.TurnMaxBytes,
+		HistoryTurns:             opts.HistoryTurns,
+		ContextWindow:            opts.ContextWindow,
+		OutputTokens:             opts.OutputTokens,
+		ModelMaxOutput:           opts.ModelMaxOutput,
+		modelID:                  opts.ModelID,
+		ResultStore:              opts.ResultStore,
+		sensitiveValues:          map[string]struct{}{},
 	}
 	if a.MaxIterations <= 0 {
 		a.MaxIterations = 100

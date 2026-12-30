@@ -111,7 +111,7 @@ func testPrincipal(_ context.Context, _ string) (*store.User, *store.Role, error
 }
 
 func testHandler(s *Server) http.Handler {
-	return s.AuthenticatedHandler(testPrincipal)
+	return withRuntimeFixture(s).AuthenticatedHandler(testPrincipal)
 }
 
 func (f *fakeChat) GetSession(id string) (*session.Session, error) {
@@ -230,14 +230,14 @@ func (f *fakeChat) Chat(ctx context.Context, req service.ChatRequest, respond <-
 			}
 			if e.Type == service.ChatEventChoice {
 				interaction := &sse.Interaction{
-					InteractionID: "int-test", TurnID: turnID, Kind: sse.InteractionApproval,
+					InteractionID: "approval-test", TurnID: turnID, Kind: sse.InteractionApproval,
 					Status: sse.InteractionPending, Prompt: "确认执行？",
 					Options: []sse.ChoiceOption{{Label: "确认执行", Value: "yes"}},
 				}
 				if e.Choice != nil && e.Choice.Approval != nil {
 					interaction.InteractionID = e.Choice.Approval.InteractionID
 					if interaction.InteractionID == "" {
-						interaction.InteractionID = "int-test"
+						interaction.InteractionID = "approval-test"
 					}
 					interaction.Prompt = e.Choice.Prompt
 				}
@@ -656,7 +656,7 @@ func TestApproveFlow(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	resp = postJSON(t, srv.URL+"/api/v1/sessions/s1/approve", `{"choice":"yes"}`)
+	resp = postJSON(t, srv.URL+"/api/v1/sessions/s1/approve", `{"choice":"yes","approvalId":"approval-test"}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("approve status = %d", resp.StatusCode)
 	}

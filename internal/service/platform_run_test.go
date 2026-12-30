@@ -234,6 +234,9 @@ func testBoundRunRevocation(t *testing.T, scan bool) {
 		check(pods, true)
 		check(pods+"?watch=true", false)
 		check("/api/v1/namespaces/team/secrets", false)
+		if count := run.ScanRequestCount(); count != 1 {
+			t.Fatalf("authorized scan requests = %d, want 1", count)
+		}
 		run.closeScanTransport()
 		if response, err := client.Get(endpoint + pods); err == nil {
 			response.Body.Close()
@@ -246,6 +249,9 @@ func testBoundRunRevocation(t *testing.T, scan bool) {
 		response.Body.Close()
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("automatic scan continuation returned %d", response.StatusCode)
+		}
+		if count := run.ScanRequestCount(); count != 2 {
+			t.Fatalf("authorized scan requests after failover = %d, want 2", count)
 		}
 	}
 	var replicaClient *http.Client

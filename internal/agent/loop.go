@@ -19,6 +19,8 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/tools"
 )
 
+var ErrToolSuspended = errors.New("platform tool awaits human approval")
+
 // Chat 处理一条用户消息：Agentic Loop（多轮 Tool Calling），返回最终回答与累计用量。
 // 单个 Tool 失败不中断 Loop；达到 max_iterations/max_tool_calls/超时 才终止。
 func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage, error) {
@@ -34,11 +36,12 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 	a.flowContextBudget = nil
 	a.flowPlanRevision = 0
 	sensitiveContext := false
-	a.unknownWrite = false
+	a.unknownWrite = a.continuationUnknownWrite
 	a.decisionUnresolved = false
+	a.suspended = false
 	defer a.clearSensitiveValues()
 
-	if !a.userMessageRecorded {
+	if !a.userMessageRecorded && len(a.continuation) == 0 {
 		a.Session.AddMessage(session.Message{Role: "user", Type: "text", Content: query})
 	}
 	a.Emit(Message{Source: SourceUser, Type: MessageTypeText, Payload: query})
@@ -66,6 +69,9 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 	a.flowTurnStatus(ctx, sse.TurnRunning, "", sse.ActivityChecking, "")
 	// 任何退出路径都要广播一次 Turn 终态；显式 Complete/Fail 的路径不受影响。
 	defer func() {
+		if a.suspended {
+			return
+		}
 		if a.turn.Status == session.TurnRunning || a.turn.Status == session.TurnWaiting {
 			if errors.Is(ctx.Err(), context.Canceled) {
 				_ = a.turn.Cancel()
@@ -101,7 +107,20 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 	history = a.filterSecretComparisonHistory(ctx, history)
 	msgs[0].Content += podContext
 	msgs = append(msgs, historyToMessages(history, a.HistoryTurns)...)
+	if len(a.continuation) > 0 {
+		msgs = append([]llm.Message(nil), a.continuation...)
+	}
 
+	if a.continuationSecret != nil {
+		a.recordSensitiveValues(a.continuationSecret.SensitiveValues)
+		content, _ := tools.MarshalForLLM(*a.continuationSecret, 256<<10)
+		for i := range msgs {
+			if msgs[i].Role == "tool" && msgs[i].ToolCallID == a.continuationSecretCallID {
+				msgs[i].Content = content
+			}
+		}
+		a.continuationSecret = nil
+	}
 	var usage llm.TokenUsage
 	toolCallsTotal := 0
 	meter := contextMeter{}
@@ -218,6 +237,12 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 		modelStarted := time.Now()
 		spanCtx, modelSpan := startModelSpan(ctx, a.modelID)
 		resp, streamed, err := a.chatOnce(spanCtx, mode, req)
+		// Keep sensitive observations in exactly one request, without mutating it.
+		safeMessages := make([]llm.Message, len(msgs))
+		for i, message := range msgs {
+			safeMessages[i] = a.safeContextMessage(message)
+		}
+		msgs = safeMessages
 		// 立即按真实用量结算，释放未被使用的预留；失败/重试路径同样结算。
 		actualTokens := 0
 		if resp != nil {
@@ -449,6 +474,27 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 				}
 				toolCtx := audit.WithOperation(ctx, audit.Operation{SessionID: a.Session.ID, TurnID: a.turn.ID, StepID: toolStep.ID})
 				tr = a.executeTool(toolCtx, call, batchApproved[call.ID], flowTool)
+			}
+			if tr.Deferred != nil {
+				if a.suspendTool == nil {
+					return "", usage, errors.New("platform continuation handler unavailable")
+				}
+				safe := make([]llm.Message, len(msgs))
+				copy(safe, msgs)
+				for i := range safe {
+					safe[i].Content = a.redactSensitive(safe[i].Content)
+					safe[i].ToolCalls = append([]llm.ToolCall(nil), safe[i].ToolCalls...)
+					for j := range safe[i].ToolCalls {
+						safe[i].ToolCalls[j].Arguments = a.safeArguments(safe[i].ToolCalls[j].Arguments)
+					}
+				}
+				safeCall := call
+				safeCall.Arguments = a.safeArguments(call.Arguments)
+				if err := a.suspendTool(ctx, safeCall, *tr.Deferred, safe, max(1, a.MaxIterations-iter-1)); err != nil {
+					return "", usage, err
+				}
+				a.suspended = true
+				return "", usage, ErrToolSuspended
 			}
 			feedback := failureFeedback(tr, readonly)
 			presentation := tools.Present(tr)
@@ -1107,6 +1153,9 @@ func (a *Agent) batchApprove(ctx context.Context, calls []llm.ToolCall) (approve
 	var pendingWrites []pending
 	for _, call := range calls {
 		t, ok := a.Tools.Lookup(call.Name)
+		if platform, ok := t.(tools.PlatformExecutionTool); ok && platform.PlatformExecution() {
+			continue
+		}
 		if !ok || a.approvalDecision(ctx, t, call.Arguments) != approval.DecisionRequireApproval {
 			continue
 		}
@@ -1359,6 +1408,12 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 	}
 
 	detail := a.approvalDecisionDetail(ctx, t, call.Arguments)
+	if platform, ok := t.(tools.PlatformExecutionTool); ok && platform.PlatformExecution() {
+		if a.redactSensitive(string(call.Arguments)) != string(call.Arguments) {
+			return tools.ResultErrorWithCode(tools.ErrorPolicyDenied, "敏感值不能进入普通执行参数，请使用受控凭据通道")
+		}
+		detail = approvalDetail{decision: approval.DecisionAuto, matchReason: "platform_execution_ledger"}
+	}
 	decision := detail.decision
 	mode := approval.ModeStrict
 	if a.ApprovalPolicy != nil {
@@ -1600,6 +1655,9 @@ func (a *Agent) executeTool(ctx context.Context, call llm.ToolCall, batchApprove
 	tr, err := t.Execute(execCtx, call.Arguments)
 	if err != nil {
 		tr = tools.ResultError(err.Error())
+	}
+	if tr.Deferred != nil {
+		return tr
 	}
 	presentation := tools.Present(tr)
 	outcomeUnknown := false

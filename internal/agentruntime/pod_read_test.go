@@ -78,8 +78,8 @@ func testRemotePodTool(t *testing.T, receipt string, found bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tool := podReadTool{engine: &GeneralEngine{API: client}, allowCandidates: true, allowEvents: true, run: controlclient.RunClaim{RunID: "run", ClaimGeneration: 5}}
-	result, err := tool.Execute(tools.WithToolCallID(t.Context(), "call-pod-read"), json.RawMessage(`{"namespace":"prod","name":"api"}`))
+	tool := testPodResourceTool(podReadTool{engine: &GeneralEngine{API: client}, allowCandidates: true, allowEvents: true, run: controlclient.RunClaim{RunID: "run", ClaimGeneration: 5}})
+	result, err := tool.Execute(tools.WithToolCallID(t.Context(), "call-pod-read"), json.RawMessage(`{"kind":"Pod","namespace":"prod","name":"api"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

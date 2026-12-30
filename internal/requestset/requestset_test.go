@@ -115,7 +115,7 @@ func TestDeriveRejectsUnboundedConstructs(t *testing.T) {
 		reason  string
 	}{
 		{"kubectl get secrets -n prod", "Secret"},
-		{"kubectl describe pod web -n prod", "隐式请求"},
+		{"kubectl describe pod -n prod", "not bounded"},
 		{"kubectl get pods --subresource=status -n prod", "--subresource"},
 		{"kubectl get pods,nodes -n prod", "集群级"},
 		{"kubectl get pods", "namespace"},

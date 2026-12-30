@@ -90,6 +90,7 @@ func (s *Server) bindScan(r *http.Request, u *store.User, opts *model.ScanOption
 	}
 	opts.RequestCheck = nil
 	opts.WrapTransport = bound.WrapScanTransport
+	opts.ScanRequestCount = bound.ScanRequestCount
 	opts.Context = ""
 	opts.Kubeconfig = bound.Path
 	opts.InCluster = false

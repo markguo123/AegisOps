@@ -2,7 +2,6 @@ package executor
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -15,6 +14,11 @@ import (
 type DeploymentScaleBinding struct {
 	Namespace, Name, UID, ResourceVersion string
 	Replicas                              int32
+}
+
+// ParseDeploymentScale exposes the existing strict command decoder to Runtime.
+func ParseDeploymentScale(command string) (DeploymentScaleBinding, bool) {
+	return singleDeploymentScale(command)
 }
 
 // singleDeploymentScale only recognizes the semantics the Worker already
@@ -113,11 +117,6 @@ func PreparedDeploymentScale(ctx context.Context, cluster string) (DeploymentSca
 		return DeploymentScaleBinding{}, false
 	}
 	return *p.scale, true
-}
-
-func PreparedScaleMatchesCommand(ctx context.Context, command string) bool {
-	p, ok := ctx.Value(kubectlPermitKey{}).(*kubectlPermit)
-	return ok && p.scale != nil && p.digest == sha256.Sum256([]byte(command))
 }
 
 func (r *Runner) PreparedScale(ctx context.Context) (DeploymentScaleBinding, bool) {

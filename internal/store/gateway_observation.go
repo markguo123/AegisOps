@@ -20,7 +20,7 @@ func GatewayObservationID(executionID string, generation int64, requestID string
 }
 
 func (s *dbStore) RecordGatewayObservation(ctx context.Context, fence ExecutionFence, gateway string, input model.PodExecObservation) error {
-	if gateway == "" || input.Kind != "pod_exec_observation" || input.ExecutionID != fence.ExecutionID || input.Generation != fence.Generation || input.RequestID == "" || input.ObservationID != GatewayObservationID(input.ExecutionID, input.Generation, input.RequestID) {
+	if gateway == "" || (input.Kind != "pod_exec_observation" && input.Kind != "resource_read_observation" && input.Kind != "secret_delivery_observation") || input.ExecutionID != fence.ExecutionID || input.Generation != fence.Generation || input.RequestID == "" || input.ObservationID != GatewayObservationID(input.ExecutionID, input.Generation, input.RequestID) {
 		return ErrExecutionResultConflict
 	}
 	raw, err := json.Marshal(input)

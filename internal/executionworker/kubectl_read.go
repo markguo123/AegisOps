@@ -21,8 +21,8 @@ import (
 const KubectlReadVersion = "3"
 
 type kubectlReadTarget struct {
-	ClusterID         string           `json:"clusterId"`
-	RequestSetVersion int              `json:"requestSetVersion"`
+	ClusterID         string            `json:"clusterId"`
+	RequestSetVersion int               `json:"requestSetVersion"`
 	Requests          []requestset.Rule `json:"requests"`
 }
 
@@ -82,6 +82,9 @@ func authorizeKubectlRead(ctx context.Context, authorizer ClusterAuthorizer, act
 		return errors.New("cluster authorization unavailable")
 	}
 	for _, rule := range read.target.Requests {
+		if rule.Subresource == "log" || rule.Group == "" && rule.Resource == "configmaps" {
+			return errUnsupportedClusterSpec
+		}
 		if rule.Purpose != requestset.PurposePrimary {
 			continue
 		}
@@ -134,6 +137,17 @@ func (r ClusterLeaseResolver) resolveKubectlRead(ctx context.Context, claim stor
 // kubectlReadGatewayConfig 只改写 Gateway 源站路径并注入派发头。目标集群凭据
 // 始终留在 Gateway 侧，Worker 只持有受限通道。
 func (dispatcher ClusterDispatcher) kubectlReadGatewayConfig(ctx context.Context, request DispatchRequest, cluster string) (*rest.Config, error) {
+	config, err := dispatcher.clusterReadGatewayConfig(ctx, cluster)
+	if err != nil {
+		return nil, err
+	}
+	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return readSetTransport{next: next, permit: request.Permit}
+	})
+	return config, nil
+}
+
+func (dispatcher ClusterDispatcher) clusterReadGatewayConfig(ctx context.Context, cluster string) (*rest.Config, error) {
 	if dispatcher.Gateway == nil || !workloadidentity.Identifier(cluster) {
 		return nil, errors.New("cluster access gateway unavailable")
 	}
@@ -151,9 +165,6 @@ func (dispatcher ClusterDispatcher) kubectlReadGatewayConfig(ctx context.Context
 	config.Host = base.String()
 	config.ContentType = "application/json"
 	config.AcceptContentTypes = "application/json"
-	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
-		return readSetTransport{next: next, permit: request.Permit}
-	})
 	return config, nil
 }
 
@@ -166,7 +177,12 @@ func (dispatcher ClusterDispatcher) dispatchKubectlRead(ctx context.Context, req
 	if err != nil {
 		return Outcome{}, err
 	}
+	analysis := cmdplan.Analyze(read.command)
+	if len(analysis.Calls) == 1 && analysis.Calls[0].Verb == "describe" {
+		return dispatchBoundedDescribe(ctx, config, read)
+	}
 	runner := executor.NewRunner(executor.Options{
+		ShellEnabled: false, // Web controlled reads never fall back to a local shell.
 		TargetID:     read.target.ClusterID,
 		TargetBound:  true,
 		RESTConfig:   config,

@@ -11,6 +11,10 @@ import (
 	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/model"
+	"github.com/k8s-ai/k8s-ai/internal/operationplan"
+	"github.com/k8s-ai/k8s-ai/internal/scanread"
+	"github.com/k8s-ai/k8s-ai/internal/secretread"
+	ktools "github.com/k8s-ai/k8s-ai/internal/tools/k8s"
 	"github.com/k8s-ai/k8s-ai/internal/workloadidentity"
 )
 
@@ -71,6 +75,45 @@ func (c *Client) ProposeDeploymentRead(ctx context.Context, key, runID string, g
 
 func (c *Client) ProposePodRead(ctx context.Context, key, runID string, generation int64, toolCallID, namespace, name string) (RunExecutionProposal, error) {
 	return c.proposeClusterObject(ctx, key, runID, generation, toolCallID, "get_pod", map[string]any{"namespace": namespace, "name": name})
+}
+
+func (c *Client) ProposeResourceRead(ctx context.Context, key, runID string, generation int64, toolCallID, tool string, q ktools.RemoteReadQuery) (RunExecutionProposal, error) {
+	if !ktools.RemoteReadName(tool) {
+		return RunExecutionProposal{}, errors.New("unsupported read")
+	}
+	return c.proposeClusterObject(ctx, key, runID, generation, toolCallID, tool, map[string]any{"readQuery": q})
+}
+
+func (c *Client) ProposeOperation(ctx context.Context, key, runID string, generation int64, call, command, source string) (RunExecutionProposal, error) {
+	var receipt RunExecutionProposal
+	tool, version := operationplan.PrepareTool, "1"
+	if source != "" {
+		tool, version = "kubectl", operationplan.Version
+	}
+	body := map[string]any{"claimGeneration": generation, "toolCallId": call, "executionSpec": map[string]any{"toolName": tool, "toolVersion": version, "arguments": map[string]any{"operation": operationplan.Proposal{Command: command, Source: source}}}}
+	code, err := c.post(ctx, runPath(runID, "executions"), key, body, &receipt)
+	if err != nil {
+		return receipt, err
+	}
+	if code != 200 || receipt.ExecutionID == "" || receipt.SpecDigest == "" || source != "" && receipt.ApprovalID == "" {
+		return RunExecutionProposal{}, errors.New("invalid operation proposal")
+	}
+	return receipt, nil
+}
+
+func (c *Client) ProposeCreate(ctx context.Context, key, runID string, generation int64, call string, query operationplan.CreateQuery) (RunExecutionProposal, error) {
+	tool := "create_validate"
+	if query.Mode == "apply" {
+		tool = "create_resource"
+	}
+	return c.proposeClusterObject(ctx, key, runID, generation, call, tool, map[string]any{"create": query})
+}
+
+func (c *Client) ProposeScanRead(ctx context.Context, key, runID string, generation int64, call, tool string, q scanread.Query) (RunExecutionProposal, error) {
+	if !scanread.Name(tool) {
+		return RunExecutionProposal{}, errors.New("unsupported aggregate read")
+	}
+	return c.proposeClusterObject(ctx, key, runID, generation, call, tool, map[string]any{"scanQuery": q})
 }
 
 func (c *Client) ProposePodCandidates(ctx context.Context, key, runID string, generation int64, toolCallID, namespace, prefix string) (RunExecutionProposal, error) {
@@ -349,4 +392,23 @@ func (c *Client) SaveRunState(ctx context.Context, run RunClaim, cursor int64, s
 		return 0, errors.New("invalid checkpoint receipt")
 	}
 	return receipt.Cursor, nil
+}
+
+func (c *Client) ProposeSecret(ctx context.Context, key, run string, generation int64, call, tool string, q secretread.Query) (RunExecutionProposal, error) {
+	return c.proposeClusterObject(ctx, key, run, generation, call, tool, map[string]any{"secret": q})
+}
+func (c *Client) SecretConsumer(ctx context.Context, run string, generation int64, execution, public string, consume bool) (secretread.Delivery, error) {
+	action := "secret-consumer"
+	if consume {
+		action = "secret-delivery"
+	}
+	var delivery secretread.Delivery
+	code, err := c.post(ctx, runPath(run, action), rand.Text(), map[string]any{"claimGeneration": generation, "executionId": execution, "publicKey": public}, &delivery)
+	if err != nil {
+		return delivery, err
+	}
+	if code != 200 {
+		return delivery, errors.New("temporary delivery unavailable")
+	}
+	return delivery, nil
 }

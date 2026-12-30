@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	corev1 "k8s.io/api/core/v1"
 	"strings"
 
 	metricsv1beta1 "k8s.io/metrics/pkg/apis/metrics/v1beta1"
@@ -39,11 +40,30 @@ func (t *nodeUsageTool) Execute(ctx context.Context, input json.RawMessage) (too
 	if err != nil {
 		return tools.ResultError(err.Error()), nil
 	}
-	metrics, err := t.metrics.ListNodeMetrics(ctx)
+	var metrics []metricsv1beta1.NodeMetrics
+	var nodes []corev1.Node
+	var nodeErr error
+	getter, exact := t.metrics.(interface {
+		GetNodeMetrics(context.Context, string) (*metricsv1beta1.NodeMetrics, error)
+	})
+	if exact && args["name"] != "" {
+		var metric *metricsv1beta1.NodeMetrics
+		metric, err = getter.GetNodeMetrics(ctx, args["name"])
+		if err == nil && metric != nil {
+			metrics = append(metrics, *metric)
+		}
+		var node *corev1.Node
+		node, nodeErr = t.reader.GetNode(ctx, args["name"])
+		if nodeErr == nil && node != nil {
+			nodes = append(nodes, *node)
+		}
+	} else {
+		metrics, err = t.metrics.ListNodeMetrics(ctx)
+		nodes, nodeErr = t.reader.ListNodes(ctx)
+	}
 	if err != nil {
 		return readError(fmt.Errorf("metrics.k8s.io: %w", err)), nil
 	}
-	nodes, nodeErr := t.reader.ListNodes(ctx)
 	allocatable := map[string]struct{ cpu, mem int64 }{}
 	for _, n := range nodes {
 		allocatable[n.Name] = struct{ cpu, mem int64 }{
@@ -80,6 +100,12 @@ func (t *nodeUsageTool) Execute(ctx context.Context, input json.RawMessage) (too
 		Data: data,
 		Text: strings.TrimSuffix(sb.String(), "\n"),
 	}, nil
+}
+
+// ReadNodeUsage shares the optional Node observation with remote aggregate reads.
+func ReadNodeUsage(ctx context.Context, reader Reader, metrics MetricsReader, name string) (tools.ToolResult, error) {
+	raw, _ := json.Marshal(map[string]string{"name": name})
+	return (&nodeUsageTool{base: base{reader: reader}, metrics: metrics}).Execute(ctx, raw)
 }
 
 func percent(used, total int64) any {

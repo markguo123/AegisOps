@@ -15,7 +15,14 @@ func TestGatewayObservationStorageMySQL(t *testing.T) {
 	runGatewayObservationStorage(t, openMySQLIsolated(t).(*dbStore))
 }
 
-func runGatewayObservationStorage(t *testing.T, db *dbStore) {
+func TestGatewayReadObservationStorage(t *testing.T) {
+	runGatewayObservationStorage(t, chatStoreOf(t).(*dbStore), "resource_read_observation")
+}
+func TestGatewayReadObservationStorageMySQL(t *testing.T) {
+	runGatewayObservationStorage(t, openMySQLIsolated(t).(*dbStore), "resource_read_observation")
+}
+
+func runGatewayObservationStorage(t *testing.T, db *dbStore, kinds ...string) {
 	ctx := t.Context()
 	createV19Execution(t, db, "observe", "cluster_tool")
 	claim := claimV19Execution(t, db, "cluster_tool", "worker")
@@ -24,6 +31,12 @@ func runGatewayObservationStorage(t *testing.T, db *dbStore) {
 		t.Fatal(err)
 	}
 	fact := model.PodExecObservation{Kind: "pod_exec_observation", ExecutionID: "observe", Generation: claim.Fence.Generation, RequestID: "request", LeaseID: "lease", SpecDigest: "digest", CredentialVersion: "version", PodUID: "uid", Container: "app", ContainerID: "containerd://1", IsolationSnapshot: "snapshot", RBACAllowed: true, Verb: "create", ObservedAt: executionNow(), ExpiresAt: until}
+	if len(kinds) > 0 {
+		fact.Kind = kinds[0]
+		fact.Container, fact.ContainerID, fact.IsolationSnapshot, fact.Verb = "", "", "", ""
+		fact.RBACAllowed = false
+		fact.ContainerNames = []string{"app"}
+	}
 	fact.ObservationID = GatewayObservationID(fact.ExecutionID, fact.Generation, fact.RequestID)
 	if err := db.RecordGatewayObservation(ctx, claim.Fence, "gateway", fact); err != nil {
 		t.Fatal(err)

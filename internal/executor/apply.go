@@ -188,7 +188,7 @@ func (r *Runner) Apply(ctx context.Context, req ApplyRequest) (ApplyResult, erro
 	var secretKeys, generatedKeys []string
 	var secretStatuses []SecretKeyStatus
 	isSecret := strings.EqualFold(gvk.Kind, "Secret")
-	if isSecret {
+	if isSecret && !r.deferSecretMaterialization {
 		secretKeys, generatedKeys, secretStatuses, err = materializeSecret(obj, req.SecretValues, req.DryRun)
 		if err != nil {
 			return ApplyResult{}, err
@@ -220,7 +220,13 @@ func (r *Runner) Apply(ctx context.Context, req ApplyRequest) (ApplyResult, erro
 	if req.DryRun {
 		opts.DryRun = []string{metav1.DryRunAll}
 	}
-	got, err := res.Patch(ctx, name, types.ApplyPatchType, data, opts)
+	var got *unstructured.Unstructured
+	if r.createOnly {
+		createOptions := metav1.CreateOptions{FieldManager: r.fieldManager, DryRun: opts.DryRun}
+		got, err = res.Create(ctx, obj, createOptions)
+	} else {
+		got, err = res.Patch(ctx, name, types.ApplyPatchType, data, opts)
+	}
 	if err != nil {
 		failure := applyError(err, obj.GetKind(), namespace, name, req.DryRun)
 		var status apierrors.APIStatus
@@ -256,6 +262,21 @@ func (r *Runner) Apply(ctx context.Context, req ApplyRequest) (ApplyResult, erro
 		}
 	}
 	return out, nil
+}
+
+// MaterializeSecretCreate is used inside Gateway so generated values never cross the control plane.
+func MaterializeSecretCreate(raw []byte, dryRun bool, values map[string]string) ([]byte, []SecretKeyStatus, error) {
+	var object map[string]any
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return nil, nil, err
+	}
+	obj := &unstructured.Unstructured{Object: object}
+	_, _, statuses, err := materializeSecret(obj, values, dryRun)
+	if err != nil {
+		return nil, nil, err
+	}
+	body, err := json.Marshal(obj.Object)
+	return body, statuses, err
 }
 
 // prepareObject 深拷贝并剥离服务端回填字段（不修改调用方的 map）。

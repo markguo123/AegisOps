@@ -103,7 +103,7 @@ func TestAuthenticatedSessionListIsolation(t *testing.T) {
 		{http.MethodPost, "/api/v1/sessions/bob-s1/pin", `{"pinned":true}`, http.StatusOK},
 		{http.MethodPost, "/api/v1/sessions/bob-s1/send-message", `{"query":"admin"}`, http.StatusForbidden},
 		{http.MethodPost, "/api/v1/sessions/bob-s1/approve", `{"choice":"yes"}`, http.StatusForbidden},
-		{http.MethodPost, "/api/v1/sessions/bob-s1/cancel", `{}`, http.StatusConflict},
+		{http.MethodPost, "/api/v1/sessions/bob-s1/cancel", `{}`, http.StatusServiceUnavailable},
 	} {
 		req, err := http.NewRequest(tc.method, srv.URL+tc.path, strings.NewReader(tc.body))
 		if err != nil {

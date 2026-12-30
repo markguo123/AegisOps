@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/k8s-ai/k8s-ai/internal/authz"
+	"github.com/k8s-ai/k8s-ai/internal/config"
 	"github.com/k8s-ai/k8s-ai/internal/executionworker"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 	"strings"
@@ -30,6 +31,8 @@ type Store interface {
 	Users() store.UserStore
 }
 type Service struct {
+	CreateConfig   config.CreateConfig
+	SecretAccess   string
 	Store          Store
 	Checker        executionworker.ClusterAuthorizationChecker
 	Versions       executionworker.CredentialVersionSource

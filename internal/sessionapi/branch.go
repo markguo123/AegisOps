@@ -49,7 +49,7 @@ func (s *Server) handleBranch(w http.ResponseWriter, r *http.Request) {
 	hash := sha256.Sum256([]byte(principal.User.ID + "\x00" + id + "\x00" + body.TurnID + "\x00" + key))
 	branchID := fmt.Sprintf("branch_%x", hash[:16])
 	s.mu.Lock()
-	if _, running := s.pending[id]; running || s.branching[id] {
+	if s.branching[id] {
 		s.mu.Unlock()
 		writeError(w, http.StatusConflict, service.ErrBranchSourceRunning)
 		return

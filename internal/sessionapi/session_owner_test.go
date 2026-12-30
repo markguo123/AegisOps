@@ -115,7 +115,7 @@ func (c *heldRunChat) Chat(ctx context.Context, _ service.ChatRequest, respond <
 func ownerHarness(t *testing.T, chat chatService) (*httptest.Server, *auditCapture) {
 	t.Helper()
 	capture := &auditCapture{}
-	srv := httptest.NewServer(New(chat, "m").
+	srv := httptest.NewServer(withRuntimeFixture(New(chat, "m")).
 		WithAudit(capture.sink).
 		WithOwnerNames(func(context.Context) (map[string]string, error) {
 			return map[string]string{

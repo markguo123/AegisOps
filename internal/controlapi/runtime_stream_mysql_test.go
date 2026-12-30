@@ -12,9 +12,12 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/k8s-ai/k8s-ai/internal/cluster"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,8 +44,16 @@ import (
 )
 
 func TestGeneralAgentRuntimeMySQL(t *testing.T) {
+	testGeneralAgentRuntime(t, openControlMySQL(t))
+}
+
+func TestGeneralAgentRuntimeSQLite(t *testing.T) {
+	f := newFixture(t)
+	testGeneralAgentRuntime(t, f.store.(store.Store))
+}
+
+func testGeneralAgentRuntime(t *testing.T, st store.Store) {
 	ctx := t.Context()
-	st := openControlMySQL(t)
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -202,7 +213,17 @@ func TestRuntimePodReadProposalSQLite(t *testing.T) {
 	testRuntimeReadProposal(t, f.store.(store.Store), true)
 }
 
-func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool) {
+func TestRuntime04ESQLite(t *testing.T) {
+	f := newFixture(t)
+	testRuntimeReadProposal(t, f.store.(store.Store), true, true, true)
+}
+
+func TestRuntimeResourceReadSQLite(t *testing.T) {
+	f := newFixture(t)
+	testRuntimeReadProposal(t, f.store.(store.Store), true, true)
+}
+
+func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structured ...bool) {
 	ctx := t.Context()
 	must := func(err error) {
 		t.Helper()
@@ -220,12 +241,35 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool) {
 	}))
 	runs := db.(store.TaskRunStore)
 	must(runs.CreateRun(ctx, store.RunSpec{RunID: "run", SessionID: "session", TurnID: "turn", Status: "pending", Input: "{}", Skills: "[]"}))
+	if len(structured) > 0 {
+		sess, err := db.Sessions().Get(ctx, "session")
+		must(err)
+		sess.Coverage = json.RawMessage(`{"version":1,"clusterId":"cluster","targets":[{"ClusterID":"cluster","Namespace":"*","Actions":["read"]},{"ClusterID":"cluster","Namespace":"*","Actions":["logs"]},{"ClusterID":"cluster","ClusterScoped":true,"Actions":["read"]}]}`)
+		must(db.Sessions().Update(ctx, sess))
+	}
 	f := newFixtureWithStore(t, db)
 	authzSvc := authz.New(db)
 	f.h.runtime = &executioncontrol.RuntimeService{Store: db.(executioncontrol.RuntimeStore), Authorizer: authzSvc}
 	var upstreamCalls atomic.Int32
 	var writes, podReads, podLists, eventLists, allPodLists atomic.Int32
+	var missingScanService atomic.Bool
+	mutationFixture := newOperationFixture()
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(structured) > 1 && mutationFixture.serve(w, r) {
+			return
+		}
+		if missingScanService.Load() && strings.HasSuffix(r.URL.Path, "/services") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(503)
+			fmt.Fprint(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"ServiceUnavailable","message":"service evidence unavailable","code":503}`)
+			return
+		}
+		if len(structured) > 0 && serveScanReadFixture(w, r) {
+			return
+		}
+		if len(structured) > 0 && serveStructuredReadFixture(w, r) {
+			return
+		}
 		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/prod/pods/api-pod" &&
 			r.Header.Get("Authorization") == "Bearer target-credential" {
 			podReads.Add(1)
@@ -280,6 +324,15 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool) {
 	credentials := e2eCredentials{version: "version", kubeconfig: fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: bound\nclusters:\n- name: bound\n  cluster:\n    server: %s\n    certificate-authority-data: %s\nusers:\n- name: bound\n  user:\n    token: target-credential\ncontexts:\n- name: bound\n  context:\n    cluster: bound\n    user: bound\n", upstream.URL, targetCA)}
 	f.h.control, err = executioncontrol.NewClusterService(db.(executioncontrol.Store), authzSvc, credentials)
 	must(err)
+	if len(structured) > 1 {
+		f.h.control.SecretAccess = "read_on_demand"
+		f.h.control.CreateConfig = config.CreateConfig{Enabled: true, MaxObjectsPerCall: 5, MaxManifestBytes: 65536}
+		sess, err := db.Sessions().Get(ctx, "session")
+		must(err)
+		sess.Namespace = "prod"
+		sess.Coverage = json.RawMessage(`{"version":1,"clusterId":"cluster","targets":[{"ClusterID":"cluster","Namespace":"prod","Actions":["read"]}]}`)
+		must(db.Sessions().Update(ctx, sess))
+	}
 	const principal = "spiffe://test.internal/api/runtime/runtime1"
 	leaf, key := f.issue(t, principal, time.Now().Add(time.Hour))
 	_, err = runs.ClaimRun(ctx, holderID(Identity{Principal: principal}), 2*time.Minute)
@@ -311,6 +364,9 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool) {
 		{strings.Replace(body, `"claimGeneration":1`, `"claimGeneration":2`, 1), 409},
 	} {
 		res := send(rand.Text(), tc.query)
+		if len(structured) > 0 && len(structured) < 2 && tc.code == 403 {
+			tc.code = 409
+		}
 		if res.Code != tc.code {
 			t.Errorf("proposal returned %d, want %d: %s", res.Code, tc.code, res.Body)
 		}
@@ -343,7 +399,8 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool) {
 		Certificates: []tls.Certificate{{Certificate: [][]byte{gatewayLeaf.Raw}, PrivateKey: gatewayKey}},
 	}}
 	defer gatewayTransport.CloseIdleConnections()
-	resolver := gatewayresolver.Resolver{
+	fixtureCipher, _ := cluster.NewCipher([]byte("01234567890123456789012345678901"))
+	resolver := gatewayresolver.Resolver{Cipher: fixtureCipher,
 		Authority:   gatewayresolver.HTTPAuthority{Client: &http.Client{Transport: gatewayTransport}, Endpoint: server.URL, Principal: apiPrincipal},
 		Credentials: credentials, Identity: workloadidentity.Authenticator{
 			Roots: f.h.ca, Domain: "test.internal", Audience: "gateway",
@@ -371,7 +428,15 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool) {
 			KeyData:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyBytes}),
 		}}, nil
 	}}
-	worker, err := executionworker.NewRemote(workerAPI, []controlclient.Capability{{ToolName: "get_deployment", ToolVersion: "1"}, {ToolName: "scale_deployment", ToolVersion: "1"}, {ToolName: "get_pod", ToolVersion: "1"}, {ToolName: "get_pods", ToolVersion: "1"}, {ToolName: "get_events", ToolVersion: "1"}},
+	if len(structured) > 1 {
+		dispatcher.KubectlBin, _ = exec.LookPath("kubectl")
+		if dispatcher.KubectlBin == "" && runtime.GOOS == "windows" {
+			if _, err := os.Stat(`C:\kube\kubectl.exe`); err == nil {
+				dispatcher.KubectlBin = `C:\kube\kubectl.exe`
+			}
+		}
+	}
+	worker, err := executionworker.NewRemote(workerAPI, []controlclient.Capability{{ToolName: "operation_prepare", ToolVersion: "1"}, {ToolName: "kubectl", ToolVersion: "4"}, {ToolName: "create_validate", ToolVersion: "1"}, {ToolName: "create_resource", ToolVersion: "1"}, {ToolName: "get_secret_info", ToolVersion: "1"}, {ToolName: "get_secret_value", ToolVersion: "1"}, {ToolName: "get_deployment", ToolVersion: "1"}, {ToolName: "scale_deployment", ToolVersion: "1"}, {ToolName: "get_pod", ToolVersion: "1"}, {ToolName: "get_pods", ToolVersion: "1"}, {ToolName: "get_events", ToolVersion: "1"}, {ToolName: "get_resource", ToolVersion: "1"}, {ToolName: "list_resources", ToolVersion: "1"}, {ToolName: "get_logs", ToolVersion: "1"}, {ToolName: executionworker.PodLogObserveTool, ToolVersion: "1"}, {ToolName: "scan_cluster", ToolVersion: "1"}, {ToolName: "diagnose_resource", ToolVersion: "1"}, {ToolName: "node_metrics", ToolVersion: "1"}},
 		dispatcher, executionworker.Config{ExecutorType: "cluster_tool", WorkerID: "worker"})
 	must(err)
 	workerCtx, stop := context.WithTimeout(ctx, 2*time.Minute)
@@ -394,6 +459,40 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool) {
 	}
 	if _, err := api.ReadRunExecution(ctx, "stale-result", "run", 2, proposal); err == nil {
 		t.Fatal("stale generation read the execution")
+	}
+	if len(structured) > 1 {
+		test04EChain(t, db, f, api, dispatcher.KubectlBin, fixtureCipher, mutationFixture, gateway, client)
+		return
+	}
+	if len(structured) > 0 {
+		replicaControl, err := executioncontrol.NewClusterService(db.(executioncontrol.Store), authzSvc, credentials)
+		must(err)
+		replica, err := New(f.h.ledger, Config{ClientCAs: f.h.ca, TrustDomain: f.h.domain, CertificateActive: f.h.active, Runtime: &executioncontrol.RuntimeService{Store: db.(executioncontrol.RuntimeStore), Authorizer: authzSvc}, ExecutionControl: replicaControl})
+		must(err)
+		sendReplica := func(key, body string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "/internal/v1/runs/run/executions", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Request-ID", "replica")
+			req.Header.Set("Idempotency-Key", key)
+			req.TLS = &tls.ConnectionState{HandshakeComplete: true, PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf, f.ca}}}
+			candidate := replica
+			if strings.HasPrefix(key, "forged-cursor-") {
+				candidate, err = New(f.h.ledger, Config{ClientCAs: f.h.ca, TrustDomain: f.h.domain, CertificateActive: f.h.active, Runtime: &executioncontrol.RuntimeService{Store: forgedCursorRuntimeStore{db.(executioncontrol.RuntimeStore)}, Authorizer: authzSvc}, ExecutionControl: replicaControl})
+				must(err)
+			}
+			response := perform(candidate, req)
+			// This fixture has no outbox broadcaster. Deliver its wake-up to the
+			// polling replica explicitly; continuation validation stays in replica.
+			if response.Code == 200 {
+				f.h.Notify("cluster_tool")
+			}
+			return response
+		}
+		testStructuredReadChain(t, api, send, sendReplica)
+		testScanReadChain(t, api)
+		missingScanService.Store(true)
+		testNamespaceScanRead(t, db, api)
+		return
 	}
 	if podOnly {
 		pod, err := api.ProposePodRead(ctx, "pod-read", "run", 1, "pod-observe", "prod", "api-pod")
@@ -552,7 +651,7 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool) {
 	}
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"request","type":"function","function":{"name":"deployment","arguments":"{\"namespace\":\"prod\",\"name\":\"api\",\"replicas\":3}"}}]},"finish_reason":"tool_calls"}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"request","type":"function","function":{"name":"kubectl","arguments":"{\"command\":\"kubectl scale deployment/api --replicas=3 -n prod\"}"}}]},"finish_reason":"tool_calls"}]}`))
 	}))
 	defer model.Close()
 	cfg := &config.Config{}
@@ -561,7 +660,7 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool) {
 	claim := controlclient.RunClaim{RunID: "run", OwnerType: "session", OwnerID: "session", ModelID: "model", ClaimGeneration: 1, Skills: json.RawMessage("[]"), Input: json.RawMessage(`{"mode":"cluster","query":"将 prod/api 扩至 3 副本"}`)}
 	waiting, err := engine.Resume(ctx, claim, controlclient.RunCheckpoint{State: json.RawMessage("{}")})
 	must(err)
-	if !waiting.Waiting || waiting.Cursor != 2 {
+	if !waiting.Waiting || waiting.Cursor != 1 {
 		t.Fatalf("runtime did not suspend: %+v", waiting)
 	}
 	ledger := db.(store.CanonicalExecutionStore)

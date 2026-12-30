@@ -25,6 +25,21 @@ type ExecutionViewStore interface {
 	GetExecutionView(context.Context, ExecutionFence) (*ExecutionView, error)
 }
 
+// ReadCompletedExecution is used after the API has verified the immutable owner/session binding.
+func (s *dbStore) ReadCompletedExecution(ctx context.Context, id string) (*ExecutionView, error) {
+	var view ExecutionView
+	err := s.withChatTx(ctx, func(tx *sql.Tx) error {
+		if err := readExecutionView(ctx, tx, id, &view); err != nil {
+			return err
+		}
+		if view.Status != "succeeded" && view.Status != "failed" && view.Status != "canceled" && view.Status != "needs_review" {
+			return ErrExecutionResultConflict
+		}
+		return nil
+	})
+	return &view, err
+}
+
 func (s *dbStore) GetExecutionView(ctx context.Context, fence ExecutionFence) (*ExecutionView, error) {
 	var view ExecutionView
 	err := s.withChatTx(ctx, func(tx *sql.Tx) error {

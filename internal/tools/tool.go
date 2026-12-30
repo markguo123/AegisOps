@@ -28,10 +28,11 @@ type Tool interface {
 
 // ToolResult 是工具返回结果，统一经过截断/脱敏/定界后进入 LLM 与 UI。
 type ToolResult struct {
-	Data      any    // 结构化数据，JSON 序列化后给 LLM
-	Text      string // 人读摘要（终端/Web 展示）
-	Truncated bool   // Data/Text 是否因超限被截断
-	Redacted  bool   // 是否发生了脱敏
+	Deferred  *DeferredExecution `json:"-"`
+	Data      any                // 结构化数据，JSON 序列化后给 LLM
+	Text      string             // 人读摘要（终端/Web 展示）
+	Truncated bool               // Data/Text 是否因超限被截断
+	Redacted  bool               // 是否发生了脱敏
 	// ModelOnly 只进入当前一轮 LLM 上下文，绝不进入 UI、SSE、会话或审计。
 	// 当前仅用于审批后的 Secret 按 key 诊断值。
 	ModelOnly any `json:"-"`
@@ -40,6 +41,17 @@ type ToolResult struct {
 	// ErrorCode 是稳定的工具错误分类；为空时由 Present 根据结果内容推导。
 	// 该字段只用于 Agent/UI 判断，不改变真实 Kubernetes 授权边界。
 	ErrorCode string
+}
+
+// PlatformExecutionTool delegates the final approval and dispatch to the control API.
+type PlatformExecutionTool interface{ PlatformExecution() bool }
+
+type DeferredExecution struct {
+	Purpose     string              `json:"purpose,omitempty"`
+	Related     []DeferredExecution `json:"related,omitempty"`
+	ApprovalID  string              `json:"approvalId"`
+	ExecutionID string              `json:"executionId"`
+	SpecDigest  string              `json:"specDigest"`
 }
 
 // ArgumentValidator rejects malformed input before authorization and approval.

@@ -24,21 +24,23 @@ const shellBinary = "bash"
 
 // Runner 同时实现 kubectl 执行与 client-go 结构化写操作。
 type Runner struct {
-	targetID      string
-	bin           string
-	kubeconfig    string
-	targetBound   bool
-	targetCheck   func(context.Context) error
-	requestCheck  func(*http.Request) error
-	gateway       k8sgateway.Gateway
-	maxBytes      int
-	denyOps       []string
-	shellEnabled  bool
-	cs            kubernetes.Interface
-	ns            string
-	streamTimeout time.Duration
-	execPod       ExecPodOptions
-	podStream     func(context.Context, cmdplan.PodExecRequest, []string, io.Writer, io.Writer) error
+	createOnly                 bool
+	deferSecretMaterialization bool
+	targetID                   string
+	bin                        string
+	kubeconfig                 string
+	targetBound                bool
+	targetCheck                func(context.Context) error
+	requestCheck               func(*http.Request) error
+	gateway                    k8sgateway.Gateway
+	maxBytes                   int
+	denyOps                    []string
+	shellEnabled               bool
+	cs                         kubernetes.Interface
+	ns                         string
+	streamTimeout              time.Duration
+	execPod                    ExecPodOptions
+	podStream                  func(context.Context, cmdplan.PodExecRequest, []string, io.Writer, io.Writer) error
 
 	// 三期创建通道（R2）：dyn/mapper 可直接注入（测试），否则由 restConfig 惰性构造。
 	restConfig   *rest.Config
@@ -56,23 +58,25 @@ type Runner struct {
 // NewRunner 创建执行器。
 func NewRunner(opts Options) *Runner {
 	r := &Runner{
-		targetID:      opts.TargetID,
-		bin:           opts.KubectlBin,
-		kubeconfig:    opts.Kubeconfig,
-		targetBound:   opts.TargetBound,
-		targetCheck:   opts.TargetCheck,
-		requestCheck:  opts.RequestCheck,
-		gateway:       opts.Gateway,
-		maxBytes:      opts.MaxBytes,
-		denyOps:       opts.DenyOps,
-		shellEnabled:  opts.ShellEnabled,
-		cs:            opts.Clientset,
-		ns:            opts.Namespace,
-		streamTimeout: opts.StreamTimeout,
-		restConfig:    opts.RESTConfig,
-		fieldManager:  opts.FieldManager,
-		dyn:           opts.Dynamic,
-		mapper:        opts.Mapper,
+		createOnly:                 opts.CreateOnly,
+		deferSecretMaterialization: opts.DeferSecretMaterialization,
+		targetID:                   opts.TargetID,
+		bin:                        opts.KubectlBin,
+		kubeconfig:                 opts.Kubeconfig,
+		targetBound:                opts.TargetBound,
+		targetCheck:                opts.TargetCheck,
+		requestCheck:               opts.RequestCheck,
+		gateway:                    opts.Gateway,
+		maxBytes:                   opts.MaxBytes,
+		denyOps:                    opts.DenyOps,
+		shellEnabled:               opts.ShellEnabled,
+		cs:                         opts.Clientset,
+		ns:                         opts.Namespace,
+		streamTimeout:              opts.StreamTimeout,
+		restConfig:                 opts.RESTConfig,
+		fieldManager:               opts.FieldManager,
+		dyn:                        opts.Dynamic,
+		mapper:                     opts.Mapper,
 	}
 	if r.bin == "" {
 		r.bin = "kubectl"

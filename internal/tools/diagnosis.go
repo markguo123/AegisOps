@@ -271,6 +271,8 @@ func summarizeScanResult(result *model.ScanResult) map[string]any {
 		"findings":         findings,
 		"diagnoses":        diagnoses,
 		"history":          history,
+		"historyAvailable": result.History != nil,
+		"historyPartial":   result.History != nil && !result.Collection.Complete(),
 		"components":       components,
 		"collectionErrors": len(result.CollectionErrors),
 		"partial":          len(result.CollectionErrors) > 0 || !result.Collection.Complete(),

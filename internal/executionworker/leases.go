@@ -8,28 +8,35 @@ import (
 	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/authz"
+	"github.com/k8s-ai/k8s-ai/internal/operationplan"
 	"github.com/k8s-ai/k8s-ai/internal/requestset"
+	"github.com/k8s-ai/k8s-ai/internal/scanread"
+	"github.com/k8s-ai/k8s-ai/internal/secretread"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 )
 
 // ClusterLeaseConstraints is constructed only from the frozen, versioned tool
 // specification. Gateway must match these constraints on each target request.
 type ClusterLeaseConstraints struct {
-	ActorID           string   `json:"actorId"`
-	WorkerID          string   `json:"workerId"`
-	ClaimGeneration   int64    `json:"claimGeneration"`
-	SpecDigest        string   `json:"specDigest"`
-	CredentialVersion string   `json:"credentialVersion"`
-	Group             string   `json:"group"`
-	Resource          string   `json:"resource"`
-	InvolvedUID       string   `json:"involvedUid,omitempty"`
-	Subresource       string   `json:"subresource,omitempty"`
-	Verbs             []string `json:"verbs"`
-	Namespace         string   `json:"namespace"`
-	Name              string   `json:"name"`
-	UID               string   `json:"uid,omitempty"`
-	ResourceVersion   string   `json:"resourceVersion,omitempty"`
-	Replicas          *int32   `json:"replicas,omitempty"`
+	SecretRead        *secretread.Target    `json:"secretRead,omitempty"`
+	Operation         *operationplan.Target `json:"operation,omitempty"`
+	ScanRead          *scanread.Target      `json:"scanRead,omitempty"`
+	StructuredRead    *ResourceReadTarget   `json:"structuredRead,omitempty"`
+	ActorID           string                `json:"actorId"`
+	WorkerID          string                `json:"workerId"`
+	ClaimGeneration   int64                 `json:"claimGeneration"`
+	SpecDigest        string                `json:"specDigest"`
+	CredentialVersion string                `json:"credentialVersion"`
+	Group             string                `json:"group"`
+	Resource          string                `json:"resource"`
+	InvolvedUID       string                `json:"involvedUid,omitempty"`
+	Subresource       string                `json:"subresource,omitempty"`
+	Verbs             []string              `json:"verbs"`
+	Namespace         string                `json:"namespace"`
+	Name              string                `json:"name"`
+	UID               string                `json:"uid,omitempty"`
+	ResourceVersion   string                `json:"resourceVersion,omitempty"`
+	Replicas          *int32                `json:"replicas,omitempty"`
 	// pods/exec binding: the target Pod UID, resolved container and full argv
 	// digest are frozen here. The live container instance is verified by Gateway.
 	PodUID            string `json:"podUid,omitempty"`
@@ -64,6 +71,12 @@ func (r ClusterLeaseResolver) Resolve(ctx context.Context, claim store.Canonical
 	if r.Store == nil || r.Authorizer == nil || r.Credentials == nil {
 		return "", errors.New("cluster lease authority unavailable")
 	}
+	if secretread.Name(claim.ToolName) {
+		return r.resolveSecretRead(ctx, claim)
+	}
+	if operationName(claim.ToolName, claim.ToolVersion) {
+		return r.resolveOperation(ctx, claim)
+	}
 	if claim.ExecutionSpec.ToolName == KubectlToolName {
 		if claim.ExecutionSpec.ToolVersion == KubectlReadVersion {
 			return r.resolveKubectlRead(ctx, claim)
@@ -72,6 +85,15 @@ func (r ClusterLeaseResolver) Resolve(ctx context.Context, claim store.Canonical
 	}
 	if claim.ToolName == PodExecObserveTool {
 		return r.resolvePodObserve(ctx, claim)
+	}
+	if isResourceRead(claim.ToolName) {
+		return r.resolveResourceRead(ctx, claim)
+	}
+	if scanread.Name(claim.ToolName) {
+		return r.resolveScanRead(ctx, claim)
+	}
+	if operationName(claim.ToolName, claim.ToolVersion) {
+		return r.resolveOperation(ctx, claim)
 	}
 	target, replicas, err := clusterObjectSpec(claim.ExecutionSpec)
 	if err != nil {

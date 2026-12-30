@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,24 +19,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/k8s-ai/k8s-ai/internal/audit"
 	"github.com/k8s-ai/k8s-ai/internal/authz"
 	"github.com/k8s-ai/k8s-ai/internal/config"
-	"github.com/k8s-ai/k8s-ai/internal/decision"
-	"github.com/k8s-ai/k8s-ai/internal/executionworker"
 	"github.com/k8s-ai/k8s-ai/internal/permission"
 	"github.com/k8s-ai/k8s-ai/internal/security"
 	"github.com/k8s-ai/k8s-ai/internal/service"
 	"github.com/k8s-ai/k8s-ai/internal/session"
-	"github.com/k8s-ai/k8s-ai/internal/settings"
 	"github.com/k8s-ai/k8s-ai/internal/sse"
 	"github.com/k8s-ai/k8s-ai/internal/store"
-	"github.com/k8s-ai/k8s-ai/internal/tools"
 )
 
 // chatService 是会话 API 依赖的最小应用服务接口（service.ChatService 满足）。
 type chatService interface {
-	Chat(ctx context.Context, req service.ChatRequest, respond <-chan string) (<-chan service.ChatEvent, error)
 	GetSession(id string) (*session.Session, error)
 	GetOrCreateSessionForUser(id, userID, namespace, model string) (*session.Session, error)
 	ListSessions() ([]session.Session, error)
@@ -49,9 +42,6 @@ type chatService interface {
 
 // PrincipalResolver 从 Bearer Token 解析当前用户与角色。
 type PrincipalResolver func(ctx context.Context, token string) (*store.User, *store.Role, error)
-
-// ScopeResolver 解析当前用户可访问的 Kubernetes 资源范围。
-type ScopeResolver func(ctx context.Context, user *store.User, role *store.Role) (*tools.AccessScope, error)
 
 type requestPrincipal struct {
 	recheck func(context.Context) (*store.User, *store.Role, error)
@@ -140,25 +130,14 @@ func (b *Broadcaster) broadcast(frame []byte) {
 }
 
 // Server 是 Web chat HTTP 服务。
-type confirmationTicket struct {
-	workerSpec *store.ExecutionSpec
-	command    string
-	operation  audit.Operation
-	id         string
-	expires    time.Time
-	reply      chan string
-}
-
 type Server struct {
-	questions     map[string]*decision.Pending
-	questionViews map[string]decision.Question
-	tickets       map[string]confirmationTicket
-	chat          chatService
-	model         string
-	platform      *service.PlatformAccess
-	runtimeCancel func(context.Context, string, string) error
-	runtimeDecide func(context.Context, string, string, string, string, uint64) error
-	scope         ScopeResolver
+	chat               chatService
+	model              string
+	platform           *service.PlatformAccess
+	runtimeCancel      func(context.Context, string, string) error
+	runtimeDecide      func(context.Context, string, string, string, string, uint64) error
+	remoteSecretReveal func(context.Context, string, string, string, string, string, []string) (map[string][]byte, error)
+	runtimeSecretInput func(context.Context, string, string, string, string, uint64) error
 	// audit 写跨用户会话操作留痕（U-06）；nil 时跳过，不影响业务请求。
 	audit AuditSink
 	// ownerNames 仅在管理员跨用户读列表时解析 owner 展示名；nil 或失败时前端
@@ -168,8 +147,6 @@ type Server struct {
 	mu           sync.Mutex
 	approvalMu   sync.Mutex
 	broadcasters map[string]*Broadcaster
-	pending      map[string]chan string        // sessionID → 当前 Chat 的审批响应通道
-	runs         map[string]context.CancelFunc // sessionID → 当前 Chat 运行取消函数
 	branching    map[string]bool
 	// idempotency 是非持久 ChatService 桩的兼容回退；平台真实服务使用
 	// store 中的持久映射。键按用户 + 操作 + 客户端键隔离。
@@ -179,8 +156,6 @@ type Server struct {
 type idempotencyEntry struct {
 	fingerprint string
 	sessionID   string
-	turnID      string
-	status      session.TurnStatus
 	expires     time.Time
 	invalidated bool
 }
@@ -193,9 +168,7 @@ func New(chat chatService, model string) *Server {
 		chat:         chat,
 		model:        model,
 		broadcasters: map[string]*Broadcaster{},
-		tickets:      map[string]confirmationTicket{}, pending: map[string]chan string{},
-		runs:        map[string]context.CancelFunc{},
-		idempotency: map[string]idempotencyEntry{},
+		idempotency:  map[string]idempotencyEntry{},
 	}
 	// 只广播已提交的语义事件：事件 id 与 seq 由存储事务分配，广播层不改写。
 	if em, ok := chat.(sseEmitter); ok {
@@ -215,12 +188,6 @@ func New(chat chatService, model string) *Server {
 			s.broadcaster(sessionID).broadcast(sse.ControlFrameBytes(sse.NewFatalFrame(sessionID, data)))
 		})
 	}
-	return s
-}
-
-// WithScopeResolver 为平台 Chat 注入执行前资源范围判定。
-func (s *Server) WithScopeResolver(resolve ScopeResolver) *Server {
-	s.scope = resolve
 	return s
 }
 
@@ -818,12 +785,7 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	}
 	// 审计在内存态清理前写：删除后已无法从会话里取回 owner。
 	s.mu.Lock()
-	if cancel, ok := s.runs[id]; ok {
-		cancel()
-	}
 	delete(s.broadcasters, id)
-	delete(s.pending, id)
-	delete(s.runs, id)
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
 }
@@ -1179,68 +1141,38 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only the session owner can perform this action"})
 		return
 	}
-	// Visibility changes after this in-memory copy are rechecked from the store
-	// before any accepted response and by the reservation transaction.
-	sess.PendingFirstTurn = false
-
-	turnID := "turn_" + rand.Text()
+	// Every HTTP conversation is durable Runtime work. No local runner exists.
+	if s.runtimeCancel == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "会话运行服务未接入，请联系管理员启用 Agent Runtime"})
+		return
+	}
+	lookup, hasLookup := s.chat.(turnIdempotencyLookup)
+	reserver, hasReserve := s.chat.(turnReserver)
+	if !hasLookup || !hasReserve {
+		writeError(w, http.StatusServiceUnavailable, errIdempotencyUnavailable)
+		return
+	}
+	if idemKey == "" {
+		idemKey = "runtime-" + rand.Text()
+	}
 	req := service.TurnReservationRequest{
-		SessionID: id, TurnID: turnID, UserID: caller.User.ID,
+		SessionID: id, TurnID: "turn_" + rand.Text(), UserID: caller.User.ID,
 		Query: body.Query, ModelID: body.ModelID, Skills: body.Skills,
-		IdempotencyKey: idemKey,
+		IdempotencyKey: idemKey, QueueRuntime: true,
 	}
-	if s.runtimeCancel != nil {
-		req.QueueRuntime = true
-		if idemKey == "" {
-			idemKey = "runtime-" + rand.Text()
-			req.IdempotencyKey = idemKey
-		}
-	}
-	_, hasLookup := s.chat.(turnIdempotencyLookup)
-	_, hasReserve := s.chat.(turnReserver)
-	persistent := idemKey != "" && hasLookup && hasReserve
-	if req.QueueRuntime && !persistent {
-		writeError(w, http.StatusServiceUnavailable, errIdempotencyUnavailable)
+	hit, err := lookup.LookupTurnIdempotency(r.Context(), req)
+	if err != nil {
+		writeSendIdempotencyError(w, err)
 		return
 	}
-	if idemKey != "" && hasLookup && !hasReserve {
-		writeError(w, http.StatusServiceUnavailable, errIdempotencyUnavailable)
+	if hit != nil && hit.Duplicate {
+		if err := s.checkSendVisibility(r, id, caller.User.ID); err != nil {
+			writeSessionAccessError(w, err)
+			return
+		}
+		writeSendDuplicate(w, hit)
 		return
 	}
-	if persistent {
-		lookup := s.chat.(turnIdempotencyLookup)
-		hit, err := lookup.LookupTurnIdempotency(r.Context(), req)
-		if err != nil {
-			writeSendIdempotencyError(w, err)
-			return
-		}
-		if hit != nil && hit.Duplicate {
-			if err := s.checkSendVisibility(r, id, caller.User.ID); err != nil {
-				writeSessionAccessError(w, err)
-				return
-			}
-			writeSendDuplicate(w, hit)
-			return
-		}
-	} else if idemKey != "" {
-		s.mu.Lock()
-		entry, err := s.fallbackSendDuplicateLocked(req)
-		s.mu.Unlock()
-		if err != nil {
-			writeSendIdempotencyError(w, err)
-			return
-		}
-		if entry != nil {
-			if err := s.checkSendVisibility(r, id, caller.User.ID); err != nil {
-				writeSessionAccessError(w, err)
-				return
-			}
-			writeSendFallbackDuplicate(w, id, entry)
-			return
-		}
-	}
-
-	var bound *service.BoundRun
 	if s.platform != nil && sess.Mode != session.ModeGeneral {
 		var c authz.Coverage
 		if json.Unmarshal(sess.Coverage, &c) != nil || c.ClusterID != sess.Cluster {
@@ -1254,300 +1186,38 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		}
-		if req.QueueRuntime {
-			err = s.platform.CheckCoverage(r.Context(), caller.User.ID, c, verifyActor)
-		} else {
-			bound, err = s.platform.Bind(r.Context(), caller.User.ID, c, verifyActor)
-		}
-		if err != nil {
+		if err := s.platform.CheckCoverage(r.Context(), caller.User.ID, c, verifyActor); err != nil {
 			writeError(w, 403, session.ErrForbidden)
 			return
 		}
 	}
-	handedOff := false
-	defer func() {
-		if bound != nil && !handedOff {
-			bound.Close()
-		}
-	}()
-
-	var accessScope *tools.AccessScope
-	if s.scope != nil && sess.Mode != session.ModeGeneral {
-		resolved, err := s.scope(r.Context(), caller.User, caller.Role)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		if resolved == nil {
-			writeError(w, 403, session.ErrForbidden)
-			return
-		}
-		accessScope = resolved
-		accessScope.Refresh = func(ctx context.Context) (*tools.AccessScope, error) {
-			u, role, err := caller.recheck(ctx)
-			if err != nil || u == nil || role == nil {
-				return nil, session.ErrForbidden
-			}
-			return s.scope(ctx, u, role)
-		}
-	}
-	var kubePath string
-	var check func(*http.Request) error
-	var targetCheck func(context.Context) error
-	if bound != nil {
-		targetCheck = func(ctx context.Context) error {
-			_, e := bound.Access(ctx)
-			return e
-		}
-		refresh := func(ctx context.Context) (*tools.AccessScope, error) {
-			a, e := bound.Access(ctx)
-			if e != nil {
-				return nil, e
-			}
-			_, role, err := caller.recheck(ctx)
-			if err != nil || role == nil {
-				return nil, session.ErrForbidden
-			}
-			return &tools.AccessScope{Policy: a, ClusterID: a.ClusterID, ExternalMCP: permission.HasPermission(role.Permissions, "*")}, nil
-		}
-		accessScope = &tools.AccessScope{Policy: &authz.EffectiveAccess{ClusterID: sess.Cluster}, ClusterID: sess.Cluster, Refresh: refresh}
-		if fresh, e := refresh(r.Context()); e == nil {
-			accessScope.Policy = fresh.Policy
-			accessScope.ExternalMCP = fresh.ExternalMCP
-		}
-		kubePath = bound.Path
-		check = bound.CheckRequest
-	}
-	var confirm service.Confirmation
-	if s.platform != nil && sess.Mode != session.ModeGeneral {
-		confirm = func(ctx context.Context, data sse.Interaction) (string, <-chan string, func(), error) {
-			if s.audit == nil {
-				return "", nil, nil, fmt.Errorf("audit unavailable")
-			}
-			operation := audit.OperationFrom(ctx)
-			workerSpec, err := executionworker.FreezeChatExecution(ctx, store.ExecutionSpec{
-				ExecutionID: "exec_" + rand.Text(), SessionID: id, ActorID: caller.User.ID,
-				ToolCallID: data.ToolCallID, ApprovalID: data.InteractionID,
-				CredentialVersion: bound.CredentialVersion, Target: sess.Cluster,
-			}, data.Command)
-			if err != nil {
-				return "", nil, nil, err
-			}
-			key, ch, done := s.installConfirmation(id, data.InteractionID, operation, workerSpec, data.Command)
-			raw, _ := json.Marshal(data)
-			payload, _ := json.Marshal(map[string]any{"planSHA256": fmt.Sprintf("%x", sha256.Sum256(raw)), "sessionVersion": caller.User.SessionVersion, "credentialVersion": bound.CredentialVersion, "expiresAt": time.Now().UTC().Add(5 * time.Minute), "target": data.Target})
-			event := store.AuditEvent{Action: "approval.request", EventType: store.AuditEventApproval, SessionID: id, TurnID: operation.TurnID, StepID: operation.StepID, UserID: caller.User.ID, ClusterID: sess.Cluster, ApprovalID: key, Payload: string(payload), Operation: data.Operation, Risk: data.Risk, Status: "pending"}
-			if data.Target != nil {
-				event.ResourceKind, event.ResourceName = data.Target.Kind, data.Target.Name
-				if data.Target.Namespace != "" && event.ResourceName != "" {
-					event.ResourceName = data.Target.Namespace + "/" + event.ResourceName
-				}
-			}
-			if e := s.audit(ctx, event); e != nil {
-				done()
-				return "", nil, nil, e
-			}
-			return key, ch, done, nil
-		}
-	}
-	var coverageSnapshot func() []byte
-	if bound != nil {
-		coverageSnapshot = bound.CoverageSnapshot
-	}
-	approvalContext := ""
-	if bound != nil {
-		approvalContext = fmt.Sprintf("%x", sha256.Sum256([]byte(bound.CredentialVersion+":"+bearerToken(r))))
-	}
-
-	var (
-		respond     chan string
-		cancelChat  context.CancelFunc
-		reservation *service.TurnReservation
-		fallbackKey string
-	)
 	s.mu.Lock()
-	if persistent {
-		lookup := s.chat.(turnIdempotencyLookup)
-		hit, lerr := lookup.LookupTurnIdempotency(r.Context(), req)
-		if lerr != nil {
-			s.mu.Unlock()
-			writeSendIdempotencyError(w, lerr)
-			return
-		}
-		if hit != nil && hit.Duplicate {
-			s.mu.Unlock()
-			if err := s.checkSendVisibility(r, id, caller.User.ID); err != nil {
-				writeSessionAccessError(w, err)
-				return
-			}
-			writeSendDuplicate(w, hit)
-			return
-		}
-	} else if idemKey != "" {
-		entry, lerr := s.fallbackSendDuplicateLocked(req)
-		if lerr != nil {
-			s.mu.Unlock()
-			writeSendIdempotencyError(w, lerr)
-			return
-		}
-		if entry != nil {
-			s.mu.Unlock()
-			if err := s.checkSendVisibility(r, id, caller.User.ID); err != nil {
-				writeSessionAccessError(w, err)
-				return
-			}
-			writeSendFallbackDuplicate(w, id, entry)
-			return
-		}
-	}
-	if _, running := s.pending[id]; running || s.branching[id] {
+	if s.branching[id] {
 		s.mu.Unlock()
-		writeError(w, http.StatusConflict, fmt.Errorf("a chat is already running for this session"))
+		writeError(w, http.StatusConflict, service.ErrBranchSourceRunning)
 		return
 	}
-	if persistent {
-		reserver := s.chat.(turnReserver)
-		res, rerr := reserver.ReserveTurn(r.Context(), req)
-		if rerr != nil {
-			s.mu.Unlock()
-			writeSendIdempotencyError(w, rerr)
-			return
-		}
-		if res.Duplicate {
-			s.mu.Unlock()
-			if err := s.checkSendVisibility(r, id, caller.User.ID); err != nil {
-				writeSessionAccessError(w, err)
-				return
-			}
-			writeSendDuplicate(w, res)
-			return
-		}
-		reservation = res
-	}
-	if req.QueueRuntime {
-		s.mu.Unlock()
-		if err := s.checkSendVisibility(r, id, caller.User.ID); err != nil {
-			writeSessionAccessError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusAccepted, map[string]any{
-			"sessionId": id, "turnId": turnID, "status": reservation.Status, "protocolVersion": sse.ProtocolVersion,
-		})
-		return
-	}
-	respond = make(chan string, 1)
-	chatCtx, cancelChat := context.WithCancel(context.Background())
-	if bound != nil {
-		go bound.Watch(chatCtx, cancelChat)
-	}
-	s.pending[id] = respond
-	s.runs[id] = cancelChat
-	if idemKey != "" && !persistent {
-		fallbackKey = idempotencyScopeKey(caller.User.ID, store.IdempotencyOperationSendMessage, idemKey)
-		s.idempotency[fallbackKey] = idempotencyEntry{
-			fingerprint: fallbackIdempotencyFingerprint(caller.User.ID, store.IdempotencyOperationSendMessage, sendRequestFingerprint(req)),
-			sessionID:   id, turnID: turnID, status: session.TurnPending,
-			expires: time.Now().Add(idempotencyTTL),
-		}
-	}
+	reservation, err := reserver.ReserveTurn(r.Context(), req)
 	s.mu.Unlock()
-
-	// Visibility can change while the reservation transaction runs; recheck
-	// before handing the accepted turn to the runner and returning 202.
+	if err != nil {
+		writeSendIdempotencyError(w, err)
+		return
+	}
+	if reservation == nil {
+		writeError(w, http.StatusServiceUnavailable, errIdempotencyUnavailable)
+		return
+	}
 	if err := s.checkSendVisibility(r, id, caller.User.ID); err != nil {
-		cancelChat()
-		s.mu.Lock()
-		delete(s.pending, id)
-		delete(s.runs, id)
-		if fallbackKey != "" {
-			delete(s.idempotency, fallbackKey)
-		}
-		s.mu.Unlock()
-		if reservation != nil && !reservation.Duplicate {
-			if interrupter, ok := s.chat.(runInterrupter); ok {
-				abortCtx, cancelAbort := context.WithTimeout(context.Background(), 15*time.Second)
-				_ = interrupter.InterruptRun(abortCtx, id)
-				cancelAbort()
-			}
-		}
 		writeSessionAccessError(w, err)
 		return
 	}
-
-	events, err := s.chat.Chat(chatCtx, service.ChatRequest{
-		ApprovalContext: approvalContext, CoverageSnapshot: coverageSnapshot,
-		Confirmation: confirm, Ask: s.askQuestion, KubeconfigPath: kubePath,
-		RequestCheck: check, TargetCheck: targetCheck,
-		SessionID:         id,
-		TurnID:            turnID,
-		PreRegisteredTurn: reservation != nil && !reservation.Duplicate,
-		Query:             body.Query,
-		ModelID:           body.ModelID,
-		UserID:            caller.User.ID,
-		AllowAnySession:   caller.canManageAllSessions(),
-		AccessScope:       accessScope,
-		Skills:            body.Skills,
-	}, respond)
-	if err != nil {
-		cancelChat()
-		s.mu.Lock()
-		delete(s.pending, id)
-		delete(s.runs, id)
-		if fallbackKey != "" {
-			delete(s.idempotency, fallbackKey)
-		}
-		s.mu.Unlock()
-		if reservation != nil && !reservation.Duplicate {
-			if interrupter, ok := s.chat.(runInterrupter); ok {
-				abortCtx, cancelAbort := context.WithTimeout(context.Background(), 15*time.Second)
-				_ = interrupter.InterruptRun(abortCtx, id)
-				cancelAbort()
-			}
-		}
-		if errors.Is(err, service.ErrChatModelUnavailable) {
-			writeError(w, http.StatusConflict, err)
-			return
-		}
-		if errors.Is(err, settings.ErrModelNotConfigured) {
-			// 模型未配置是配置态问题，不是服务端故障：409 + 原提示，前端据此引导去
-			// 配置中心「模型」分组，而不是报 500 让用户以为后端坏了（P6.1）。
-			writeError(w, http.StatusConflict, err)
-			return
-		}
-		writeError(w, http.StatusInternalServerError, err)
+	if reservation.Duplicate {
+		writeSendDuplicate(w, reservation)
 		return
 	}
-	// admin 代他人发起对话是平台管理员例外能力（PRD §18），以该 admin 为操作者留痕；
-	// 只记身份，不记 query 内容。
-	s.recordCrossUserAction(r, sess, actionAdminSessionMessage, store.AuditEventSession, nil)
-	b := s.broadcaster(id)
-	handedOff = true
-	go func() {
-		if bound != nil {
-			defer bound.Close()
-		}
-		defer cancelChat()
-		defer func() {
-			s.mu.Lock()
-			delete(s.pending, id)
-			delete(s.runs, id)
-			s.mu.Unlock()
-		}()
-		for ev := range events {
-			raw, err := json.Marshal(ev)
-			if err != nil {
-				slog.Warn("sessionapi: 事件序列化失败", "error", err)
-				continue
-			}
-			b.broadcast(raw)
-		}
-	}()
-	status := session.TurnPending
-	if reservation != nil {
-		status = reservation.Status
-	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
-		"sessionId": id, "turnId": turnID, "status": status, "protocolVersion": sse.ProtocolVersion,
+		"sessionId": reservation.SessionID, "turnId": reservation.TurnID,
+		"status": reservation.Status, "protocolVersion": sse.ProtocolVersion,
 	})
 }
 
@@ -1559,34 +1229,26 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		writeSessionAccessError(w, err)
 		return
 	}
-	s.mu.Lock()
-	cancel, ok := s.runs[id]
-	s.mu.Unlock()
-	remote := !ok && s.runtimeCancel != nil
-	if !ok && !remote {
-		writeError(w, http.StatusConflict, fmt.Errorf("no active run for session %s", id))
+	if s.runtimeCancel == nil {
+		writeError(w, http.StatusServiceUnavailable, fmt.Errorf("会话运行服务未接入，请联系管理员启用 Agent Runtime"))
 		return
 	}
 	if !s.recordCrossUserAction(r, sess, actionAdminSessionCancel, store.AuditEventSession, nil) {
 		writeError(w, 503, fmt.Errorf("audit unavailable"))
 		return
 	}
-	if remote {
-		if err := s.runtimeCancel(r.Context(), id, sess.UserID); err != nil {
-			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrRunClaimConflict) {
-				writeError(w, http.StatusConflict, fmt.Errorf("no active run for session %s", id))
-				return
-			}
-			writeError(w, http.StatusServiceUnavailable, err)
+	if err := s.runtimeCancel(r.Context(), id, sess.UserID); err != nil {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrRunClaimConflict) {
+			writeError(w, http.StatusConflict, fmt.Errorf("no active run for session %s", id))
 			return
 		}
-	} else {
-		cancel()
+		writeError(w, http.StatusServiceUnavailable, fmt.Errorf("暂时无法取消会话，请稍后重试"))
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"sessionId": id})
 }
 
-// handleApprove 把审批选择回传给当前 Chat 的 respond 通道。
+// handleApprove submits a decision to the durable Runtime approval ledger.
 func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
 	s.approvalMu.Lock()
 	defer s.approvalMu.Unlock()
@@ -1618,117 +1280,35 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only the session owner can perform this action"})
 		return
 	}
-	s.mu.Lock()
-	respond, ok := s.pending[id]
-	var operation audit.Operation
-	var workerSpec *store.ExecutionSpec
-	var approvedCommand string
-	if s.platform != nil {
-		ticket, exists := s.tickets[id]
-		ok = ok && exists && body.ApprovalID == ticket.id && time.Now().Before(ticket.expires)
-		if ok {
-			respond = ticket.reply
-			operation = ticket.operation
-			workerSpec = ticket.workerSpec
-			approvedCommand = ticket.command
-		}
-	}
-	s.mu.Unlock()
-	if !ok && s.runtimeDecide != nil && strings.HasPrefix(body.ApprovalID, "approval-") {
-		event := store.AuditEvent{Action: "approval.answer.attempt", EventType: store.AuditEventApproval, SessionID: id,
-			ClusterID: sess.Cluster, UserID: caller.User.ID, ApprovalID: body.ApprovalID, Status: "pending"}
-		if s.audit == nil || s.audit(r.Context(), event) != nil {
-			writeError(w, 503, fmt.Errorf("audit unavailable"))
+	if strings.HasPrefix(body.ApprovalID, "secret-input-") && s.runtimeSecretInput != nil {
+		if err := s.runtimeSecretInput(r.Context(), id, caller.User.ID, body.ApprovalID, body.Choice, body.ExpectedRevision); err != nil {
+			writeError(w, 409, fmt.Errorf("secret input was not accepted"))
 			return
 		}
-		if err := s.runtimeDecide(r.Context(), id, caller.User.ID, body.ApprovalID, body.Choice, body.ExpectedRevision); err != nil {
-			status := http.StatusServiceUnavailable
-			if errors.Is(err, store.ErrApprovalConflict) {
-				status = http.StatusConflict
-			}
-			writeError(w, status, fmt.Errorf("approval decision was not accepted"))
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"sessionId": id})
+		writeJSON(w, 200, map[string]string{"sessionId": id})
 		return
 	}
-	if !ok {
+	if s.runtimeDecide == nil || !strings.HasPrefix(body.ApprovalID, "approval-") {
 		writeError(w, http.StatusConflict, fmt.Errorf("no pending approval for session %s", id))
 		return
 	}
-	var answerEvent store.AuditEvent
-	if s.platform != nil {
-		decision := "confirmed"
-		if body.Choice == "no" {
-			decision = "rejected"
-		}
-		answerEvent = store.AuditEvent{Action: "approval.answer.attempt", EventType: store.AuditEventApproval, SessionID: id, TurnID: operation.TurnID, StepID: operation.StepID, ClusterID: sess.Cluster, UserID: caller.User.ID, ApprovalID: body.ApprovalID, Decision: decision, Status: "pending"}
-		if s.audit == nil || s.audit(r.Context(), answerEvent) != nil {
-			writeError(w, 503, fmt.Errorf("audit unavailable"))
-			return
-		}
+	event := store.AuditEvent{Action: "approval.answer.attempt", EventType: store.AuditEventApproval, SessionID: id,
+		ClusterID: sess.Cluster, UserID: caller.User.ID, ApprovalID: body.ApprovalID, Status: "pending"}
+	if s.audit == nil || s.audit(r.Context(), event) != nil {
+		writeError(w, 503, fmt.Errorf("audit unavailable"))
+		return
 	}
-	if committer, exists := s.chat.(interface {
-		CommitApproval(context.Context, string, string, string, uint64) error
-	}); exists {
-		if err := committer.CommitApproval(service.WithChatWorkerSpec(r.Context(), workerSpec, approvedCommand), id, body.ApprovalID, body.Choice, body.ExpectedRevision); err != nil {
-			status := http.StatusServiceUnavailable
-			if errors.Is(err, store.ErrChatHeadConflict) {
-				status = http.StatusConflict
-			}
-			writeError(w, status, fmt.Errorf("approval decision was not accepted"))
-			return
+	if err := s.runtimeDecide(r.Context(), id, caller.User.ID, body.ApprovalID, body.Choice, body.ExpectedRevision); err != nil {
+		status := http.StatusServiceUnavailable
+		if errors.Is(err, store.ErrApprovalConflict) {
+			status = http.StatusConflict
 		}
+		writeError(w, status, fmt.Errorf("approval decision was not accepted"))
+		return
 	}
-	select {
-	case respond <- body.Choice:
-		if s.platform != nil {
-			answerEvent.Action, answerEvent.Status = "approval.answer", "success"
-			auditCtx, cancelAudit := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
-			defer cancelAudit()
-			if err := s.audit(auditCtx, answerEvent); err != nil {
-				slog.Warn("approval outcome audit failed", "approval_id", body.ApprovalID, "error", err)
-			}
-		}
-		s.mu.Lock()
-		if ticket, exists := s.tickets[id]; exists && ticket.id == body.ApprovalID {
-			delete(s.tickets, id)
-		}
-		s.mu.Unlock()
-		// 不回显 choice：Secret 值经此通道提交，响应体必须原样返回会话 id。
-		// 同理，跨用户审批审计只记身份，绝不记 choice 值。
-		s.recordCrossUserAction(r, sess, actionAdminSessionApprove, store.AuditEventApproval, nil)
-		writeJSON(w, http.StatusOK, map[string]string{"sessionId": id})
-	default:
-		writeError(w, http.StatusConflict, fmt.Errorf("approval already answered"))
-	}
+	writeJSON(w, http.StatusOK, map[string]string{"sessionId": id})
 }
 
-func (s *Server) newConfirmation(sessionID, interactionID string, operations ...audit.Operation) (string, <-chan string, func()) {
-	var operation audit.Operation
-	if len(operations) != 0 {
-		operation = operations[0]
-	}
-	return s.installConfirmation(sessionID, interactionID, operation, nil, "")
-}
-
-func (s *Server) installConfirmation(sessionID, interactionID string, operation audit.Operation, workerSpec *store.ExecutionSpec, command string) (string, <-chan string, func()) {
-	id := interactionID
-	if id == "" {
-		id = rand.Text()
-	}
-	ticket := confirmationTicket{id: id, expires: time.Now().Add(5 * time.Minute), reply: make(chan string, 1), operation: operation, workerSpec: workerSpec, command: command}
-	s.mu.Lock()
-	s.tickets[sessionID] = ticket
-	s.mu.Unlock()
-	return ticket.id, ticket.reply, func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.tickets[sessionID].id == ticket.id {
-			delete(s.tickets, sessionID)
-		}
-	}
-}
 func (s *Server) broadcaster(id string) *Broadcaster {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1748,4 +1328,14 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+func (s *Server) WithRuntimeSecretInput(submit func(context.Context, string, string, string, string, uint64) error) *Server {
+	s.runtimeSecretInput = submit
+	return s
+}
+
+func (s *Server) WithRemoteSecretReveal(reveal func(context.Context, string, string, string, string, string, []string) (map[string][]byte, error)) *Server {
+	s.remoteSecretReveal = reveal
+	return s
 }

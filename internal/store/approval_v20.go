@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -105,11 +106,29 @@ func (s *dbStore) createApprovalTx(ctx context.Context, tx *sql.Tx, spec Approva
 		id       string
 		revision int64
 	}
+
+	replacementQuery := "SELECT approval_id,revision FROM task_approvals WHERE COALESCE(task_id,'')=? AND COALESCE(session_id,'')=? AND run_id=? AND status='pending'"
+	replacementArgs := []any{spec.TaskID, spec.SessionID, spec.RunID}
+	// Each key in one Secret tool invocation has its own human consent. Those
+	// cards coexist; creating the next key must not expire an unanswered key.
+	if len(spec.ExecutionIDs) == 1 {
+		var tool, call string
+		err := tx.QueryRowContext(ctx, "SELECT tool_name,COALESCE(tool_call_id,'') FROM executions WHERE execution_id=?", spec.ExecutionIDs[0]).Scan(&tool, &call)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if index := strings.LastIndex(call, ".secret-read."); tool == "get_secret_value" && index > 0 {
+			prefix := call[:index+len(".secret-read.")]
+			replacementQuery += " AND NOT EXISTS(SELECT 1 FROM executions e WHERE e.approval_id=task_approvals.approval_id AND e.tool_name='get_secret_value' AND SUBSTR(e.tool_call_id,1,?)=?)"
+			replacementArgs = append(replacementArgs, len(prefix), prefix)
+		}
+	}
+	replacementQuery += " ORDER BY approval_id"
 	replaced, err := listV21(ctx, tx, func(row scanner) (replacedApproval, error) {
 		var approval replacedApproval
 		err := row.Scan(&approval.id, &approval.revision)
 		return approval, err
-	}, "SELECT approval_id,revision FROM task_approvals WHERE COALESCE(task_id,'')=? AND COALESCE(session_id,'')=? AND run_id=? AND status='pending' ORDER BY approval_id", spec.TaskID, spec.SessionID, spec.RunID)
+	}, replacementQuery, replacementArgs...)
 	if err != nil {
 		return err
 	}

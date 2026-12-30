@@ -28,6 +28,12 @@ func (h *Handler) proposeControlledRead(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	analysis := cmdplan.Analyze(scope.Command)
+	for _, call := range analysis.Calls {
+		if call.Verb == "logs" {
+			fail(w, r, 403, "POLICY_DENIED", "kubectl v3 不接受未绑定 Pod UID 的日志请求；请使用 get_logs 的 current/previous 受控入口。命令未执行，也未提交审批。")
+			return
+		}
+	}
 	if !analysis.ProvablyReadOnly || len(analysis.Program.Commands) == 0 {
 		fail(w, r, 403, "POLICY_DENIED", "命令无法被证明只读，未执行也未提交审批。请改用明确的只读查询。")
 		return
@@ -64,6 +70,12 @@ func (h *Handler) proposeControlledRead(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		fail(w, r, 403, "POLICY_DENIED", "该命令会触发无法约束的隐式请求，未执行也未提交审批。请改用受控的 get / logs / version 只读查询。")
 		return
+	}
+	for _, rule := range set.Requests {
+		if rule.Group == "" && rule.Resource == "configmaps" {
+			fail(w, r, 403, "POLICY_DENIED", "ConfigMap 必须通过 get_resource/list_resources 的安全字段投影读取，禁止原始命令绕过数据出口约束。命令未执行，也未提交审批。")
+			return
+		}
 	}
 	access, err := h.runtime.Authorizer.EffectiveAccess(ctx, sess.UserID, sess.Cluster)
 	var coverage authz.Coverage
@@ -104,8 +116,8 @@ func (h *Handler) proposeControlledRead(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	target := struct {
-		ClusterID         string           `json:"clusterId"`
-		RequestSetVersion int              `json:"requestSetVersion"`
+		ClusterID         string            `json:"clusterId"`
+		RequestSetVersion int               `json:"requestSetVersion"`
 		Requests          []requestset.Rule `json:"requests"`
 	}{ClusterID: sess.Cluster, RequestSetVersion: set.RequestSetVersion, Requests: set.Requests}
 	frozenTarget, err := json.Marshal(target)

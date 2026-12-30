@@ -45,6 +45,14 @@ type Gateway interface {
 
 // BoundTarget is private control-plane configuration, never an RPC payload.
 type BoundTarget struct {
+	ConstrainedCreate bool
+	Release           func()
+	Operation         bool
+	RewriteRequest    func(*http.Request) error
+	Revalidate        func(*http.Request) error
+	// SecretMetadataOnly requires the resolver's dedicated value-removing response projector.
+	SecretMetadataOnly bool
+	ModifyResponse     func(*http.Response) error
 	// Set only by the control-plane resolver whose Authorize verifies the full
 	// update against the current object and consumes durable dispatch admission.
 	ConstrainedUpdate bool

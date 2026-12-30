@@ -80,6 +80,18 @@ func validateProxyCommand(command string) error {
 	if cmdplan.Analyze(command).ProvablyReadOnly {
 		return nil
 	}
+	if program, err := cmdplan.ControlledProgram(command); err == nil {
+		for _, command := range program.Commands {
+			for _, stage := range command.Stages {
+				if stage.Kind == cmdplan.StageKubectl {
+					if err := validateBoundTargetArgv(stage.Argv); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	}
 	pc, err := ParseCommandDetail(command)
 	if err != nil {
 		return fmt.Errorf("UNSUPPORTED: %w", err)
@@ -146,7 +158,7 @@ func (r *Runner) startKubectlProxy(ctx context.Context, command string) (context
 	cfg := clientcmdapi.NewConfig()
 	cfg.Clusters["bound"] = &clientcmdapi.Cluster{Server: lease.Endpoint, CertificateAuthorityData: lease.CAData}
 	cfg.AuthInfos["channel"] = &clientcmdapi.AuthInfo{Token: lease.Token}
-	cfg.Contexts["bound"] = &clientcmdapi.Context{Cluster: "bound", AuthInfo: "channel"}
+	cfg.Contexts["bound"] = &clientcmdapi.Context{Cluster: "bound", AuthInfo: "channel", Namespace: r.ns}
 	cfg.CurrentContext = "bound"
 	raw, err := clientcmd.Write(*cfg)
 	if err != nil {

@@ -18,6 +18,10 @@ func (h *Handler) runtimeRequest(w http.ResponseWriter, r *http.Request, identit
 		fail(w, r, 503, "DEPENDENCY_UNAVAILABLE", "运行控制服务尚未就绪")
 		return
 	}
+	if strings.HasSuffix(r.URL.Path, "/secret-consumer") || strings.HasSuffix(r.URL.Path, "/secret-delivery") {
+		h.runtimeSecretConsumer(w, r, identity)
+		return
+	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/internal/v1/runs/"), "/")
 	if r.URL.EscapedPath() != r.URL.Path || !token(r.Header.Get("X-Request-ID")) {
 		fail(w, r, 400, "INVALID_ARGUMENT", "运行请求标识无效")
@@ -320,6 +324,10 @@ func (h *Handler) claimRun(w http.ResponseWriter, r *http.Request, identity Iden
 	}
 }
 func runtimeFailure(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, store.ErrSecretConsumerNotReady) {
+		fail(w, r, 425, "CONSUMER_NOT_READY", "等待当前轮接收通道")
+		return
+	}
 	if errors.Is(err, executioncontrol.ErrAccessDenied) {
 		fail(w, r, 403, "PERMISSION_DENIED", "当前运行的访问资格已改变")
 		return

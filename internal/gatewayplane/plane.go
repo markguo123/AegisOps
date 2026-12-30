@@ -134,6 +134,9 @@ func New(ctx context.Context, opts Options) (*Plane, error) {
 	mux := http.NewServeMux()
 	mux.Handle(readyPath, ready{instance: instance})
 	mux.Handle("/internal/v1/access-leases/", revocations)
+	if opts.Resource != nil {
+		mux.Handle("/gateway/v1/secret-reveal", opts.Resource)
+	}
 	mux.HandleFunc("/gateway/v1/clusters/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/exec") || r.Header.Get("Upgrade") != "" || opts.Resource == nil {
 			exec.ServeHTTP(w, r)
