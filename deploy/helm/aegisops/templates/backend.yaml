@@ -46,6 +46,22 @@ spec:
             - {name: tmp, mountPath: /tmp}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+        {{- if eq .Values.profile "quickstart" }}
+        - name: prepare-workloads
+          image: {{ include "aegisops.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [db, prepare-v5, --config, /etc/aegisops/config.yaml, --seed-dir, /seed, --output-dir, /bootstrap]
+          env:
+            - {name: AEGISOPS_PLATFORM_BLOBS_DRIVER, value: "off"}
+            - name: AEGISOPS_ENC_KEY
+              valueFrom: {secretKeyRef: {name: {{ include "aegisops.credentials" . }}, key: key}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/aegisops, readOnly: true}
+            - {name: data, mountPath: /data}
+            - {name: seed, mountPath: /seed, readOnly: true}
+            - {name: bootstrap, mountPath: /bootstrap}
+        {{- end }}
       containers:
         - name: platform-api
           image: {{ include "aegisops.image" . }}
@@ -93,6 +109,10 @@ spec:
         {{- end }}
       volumes:
         {{- if eq .Values.profile "quickstart" }}
+        - name: bootstrap
+          emptyDir: {medium: Memory}
+        - name: seed
+          secret: {secretName: {{ $name }}-workloads}
         {{- include "aegisops.workerVolumes" (dict "root" . "role" "all") | nindent 8 }}
         {{- end }}
         - name: config

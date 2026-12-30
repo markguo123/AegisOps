@@ -161,6 +161,36 @@ func TestHelmProductionMigrationContract(t *testing.T) {
 	}
 }
 
+func TestHelmV5BootstrapUsesClusterInputs(t *testing.T) {
+	docs := hcMustRender(t, "--set", "bootstrap.enabled=true", "--set", "bootstrap.gatewayMySQLSecret=gateway-readonly")
+	pod := hcFind(t, docs, "Pod", "aegisops-bootstrap-v5")
+	spec := hcMap(hcAt(pod, "spec"))
+	if spec["automountServiceAccountToken"] != false {
+		t.Fatal("bootstrap must not acquire cluster credentials")
+	}
+	main := hcFirst(spec, "containers")
+	if hcAt(hcEnv(main, "AEGISOPS_GATEWAY_STORE_DSN"), "valueFrom", "secretKeyRef", "name") != "gateway-readonly" {
+		t.Fatal("missing optional DBA reader reference")
+	}
+	if hcAt(hcEnv(main, "AEGISOPS_ENC_KEY"), "valueFrom", "secretKeyRef", "name") != "app-kept" {
+		t.Fatal("bootstrap replaced encryption identity")
+	}
+	quick := hcMustRender(t, "-f", filepath.Join("..", "..", "deploy", "helm", "aegisops", "values-quickstart.yaml"), "--set", "persistence.enabled=false")
+	api := hcPod(hcFind(t, quick, "Deployment", "aegisops-platform-api"))
+	inits, _ := api["initContainers"].([]any)
+	if len(inits) != 2 || !strings.Contains(hcArgs(hcMap(inits[1])), "db prepare-v5") {
+		t.Fatal("quickstart must initialize its own database before starting workers")
+	}
+	for _, doc := range quick {
+		if doc["kind"] == "PersistentVolumeClaim" {
+			t.Fatal("ephemeral quickstart unexpectedly needs identity PVCs")
+		}
+		if doc["kind"] == "Pod" {
+			t.Fatal("temporary installer Pod leaked into final release")
+		}
+	}
+}
+
 func TestHelmQuickstartAndExternalMigrationContract(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

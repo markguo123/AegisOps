@@ -1,15 +1,23 @@
 {{- $name := include "aegisops.name" . -}}
 {{- $split := eq .Values.profile "production" -}}
 {{ range $role := list "agent-runtime" "tool-executor" "access-gateway" }}
+{{ if $.Values.persistence.enabled }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: {{ $name }}-{{ $role }}-id
+  annotations: {helm.sh/resource-policy: keep}
+  labels:
+    {{- include "aegisops.labels" $ | nindent 4 }}
 spec:
   accessModes: [ReadWriteOnce]
+  {{- if $.Values.persistence.storageClass }}
+  storageClassName: {{ $.Values.persistence.storageClass | quote }}
+  {{- end }}
   resources:
     requests: {storage: 16Mi}
+{{ end }}
 {{ if $split }}
 ---
 apiVersion: apps/v1

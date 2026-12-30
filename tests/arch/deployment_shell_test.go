@@ -71,12 +71,21 @@ kubectl() {
  case "$*" in
  *'config current-context'*) printf '%s' "${TEST_CONTEXT:-kind-aegisops}";;
  *'get configmap'*) printf '%s' "${TEST_STATE:-}";;
- *'get deployment'*) if [[ "$*" == *'-o name'* ]]; then printf '%s' "${TEST_DEPLOYMENT:-}"; else printf '%s' "${TEST_ACTUAL:-}"; fi;;
+ *'get deployment'*) if [[ "${TEST_LEGACY:-false}" == true && "$*" == *'aegisops-server'* ]]; then printf deployment/aegisops-server; elif [[ "$*" == *'-o name'* ]]; then printf '%s' "${TEST_DEPLOYMENT:-}"; else printf '%s' "${TEST_ACTUAL:-}"; fi;;
  *'get storageclass'*) printf '%s' "${TEST_CLASSES:-}";;
- *'get secret'*) if [[ "${TEST_EXISTING_SECRET:-false}" == true && "$*" == *'-o name'* ]]; then printf secret/existing; fi;;
+ *'get secret'*) if [[ "$*" == *'app-kept'* && "${TEST_MISSING_CREDENTIALS:-false}" != true ]]; then printf secret/app-kept; elif [[ "${TEST_EXISTING_SECRET:-false}" == true && "$*" == *'-o name'* ]]; then printf secret/existing; fi;;
+ *'create --dry-run=client -f '* ) if [[ "$*" == *'migration-mode'* ]]; then printf '%s' "${TEST_MIGRATION_MODE:-auto}"; else printf app-kept; fi;;
+ *'annotate --local'*) local previous='' arg; for arg in "$@"; do if [[ "$previous" == -f ]]; then cat "$arg"; break; fi; previous="$arg"; done;;
+ *'exec '* )
+   if [[ "${TEST_BOOTSTRAP_FAIL:-}" == migrate && "$*" == *'db migrate'* ]]; then return 1; fi
+   if [[ "${TEST_BOOTSTRAP_FAIL:-}" == prepare && "$*" == *'db prepare-v5'* ]]; then return 1; fi
+   if [[ "$*" == *' -- cat '* ]]; then printf fixture; fi;;
+ *'scale '*|*'rollout status '*|*'delete pod '*|*'delete service '*|*'wait '*|*'patch secret '*) return 0;;
+ *'create configmap '*|*'delete configmap '*) return 0;;
+ *'create -f '*) return 0;;
  *'create namespace'*) printf 'apiVersion: v1\nkind: Namespace\nmetadata: {name: aegisops}\n';;
  *'create secret generic'*) printf 'apiVersion: v1\nkind: Secret\nmetadata: {name: fixture}\n';;
- *'apply -f -'*|*'create -f -'*) cat >/dev/null;;
+ *'apply -f -'*) cat >/dev/null;;
  *'get service'*|*'get nodes'*) return 0;;
  *) echo "unexpected kubectl transport" >&2; return 9;; esac
 }
@@ -249,7 +258,7 @@ func TestDeploymentNamespaceAndSecrets(t *testing.T) {
 	if !strings.Contains(trace, "-n aegisops") || strings.Contains(trace, "-n other") {
 		t.Fatalf("explicit namespace lost: %s", trace)
 	}
-	if strings.Contains(trace, "create secret") {
+	if strings.Contains(trace, "create secret generic aegisops-mysql") || strings.Contains(trace, "create secret generic aegisops-s3") {
 		t.Fatalf("existing credentials overwritten: %s", trace)
 	}
 	if strings.Contains(out+trace, "sentinel-") {
@@ -261,6 +270,26 @@ func TestDeploymentNamespaceAndSecrets(t *testing.T) {
 	// --no-build 也必须有前端仓库：否则会回落 Chart 默认的 ghcr.io，现场表现为 ErrImagePull。
 	if !strings.Contains(trace, "web.repository=registry.invalid/aegisops-web") {
 		t.Fatalf("--no-build 必须从 IMAGE 派生前端仓库: %s", trace)
+	}
+}
+
+func TestDeploymentV5BootstrapFailureStopsBeforeUpgrade(t *testing.T) {
+	for _, stage := range []string{"migrate", "prepare"} {
+		t.Run(stage, func(t *testing.T) {
+			out, trace, err := dsRun(t, "deploy/install.sh", []string{"TEST_HAS_RELEASE=true", "TEST_LEGACY=true", "TEST_BOOTSTRAP_FAIL=" + stage},
+				"--profile=production", "--IMAGE=registry.invalid/aegisops", "--TAG=v5", "--no-build", "--yes")
+			if err == nil || strings.Contains(trace, "helm upgrade --install") {
+				t.Fatalf("bootstrap failure accepted: %v %s", err, out)
+			}
+			stop := strings.Index(trace, "scale deployment/aegisops-server --replicas=0")
+			migrate := strings.Index(trace, "db migrate")
+			if stop < 0 || migrate < stop {
+				t.Fatalf("migration preceded old writer shutdown: %s", trace)
+			}
+			if strings.Contains(trace, "--replicas=1") {
+				t.Fatal("failed migration restarted the old binary")
+			}
+		})
 	}
 }
 

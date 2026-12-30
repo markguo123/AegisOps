@@ -23,20 +23,28 @@ app.kubernetes.io/managed-by: Helm
 {{- define "aegisops.workerVolumes" -}}
 {{- $root := .root -}}
 {{- if ne .role "access-gateway" }}
+{{- if eq $root.Values.profile "production" }}
 - name: trust
   secret:
     secretName: {{ include "aegisops.name" $root }}-workloads
     items: [{key: ca.crt, path: ca.crt}]
 {{- end }}
+{{- end }}
 {{- if or (eq .role "all") (eq .role "agent-runtime") }}
+{{- if eq $root.Values.profile "production" }}
 - name: model
   secret:
     secretName: {{ include "aegisops.name" $root }}-runtime-model
 {{- end }}
+{{- end }}
 {{- range $role := list "agent-runtime" "tool-executor" "access-gateway" }}
 {{- if or (eq $.role "all") (eq $.role $role) }}
 - name: {{ $role }}-state
+  {{- if $root.Values.persistence.enabled }}
   persistentVolumeClaim: {claimName: {{ include "aegisops.name" $root }}-{{ $role }}-id}
+  {{- else }}
+  emptyDir: {}
+  {{- end }}
 {{- end }}
 {{- end }}
 {{- end -}}
@@ -84,9 +92,17 @@ app.kubernetes.io/managed-by: Helm
     - {name: data, mountPath: /data}
     {{- end }}
     {{- else }}
+    {{- if eq .root.Values.profile "quickstart" }}
+    - {name: bootstrap, mountPath: /trust/ca.crt, subPath: ca.crt, readOnly: true}
+    {{- else }}
     - {name: trust, mountPath: /trust, readOnly: true}
+    {{- end }}
     {{- if eq $role "agent-runtime" }}
+    {{- if eq .root.Values.profile "quickstart" }}
+    - {name: bootstrap, mountPath: /model/config.yaml, subPath: config.yaml, readOnly: true}
+    {{- else }}
     - {name: model, mountPath: /model, readOnly: true}
+    {{- end }}
     {{- end }}
     {{- end }}
 {{- end -}}

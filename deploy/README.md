@@ -9,7 +9,8 @@
 | `helm/aegisops/` | 应用模板唯一来源，Backend/Web、配置、RBAC、PVC、迁移任务 |
 | `helm/aegisops/values-quickstart.yaml` | SQLite + 本地文件的体验预设，HTTP NodePort |
 | `helm/aegisops/values-production.yaml` | 外部 MySQL + S3 的生产预设，需配置实际镜像与服务 |
-| `install.sh` | 当前源码本地构建、镜像分发、参数与环境检查、调用应用 Helm，不安装中间件 |
+| `install.sh` | V5 全新安装与升级的统一入口：镜像分发、初始化、迁移和 Helm 发布，不安装中间件 |
+| `prepare-v5.sh` | 安装器内部阶段，共用 Chart 与 `db prepare-v5`，不单独作为环境安装入口 |
 | `upgrade.sh` | 升级便利入口，状态、历史和回滚使用原生 Helm |
 | `package.sh` | 生成离线审查/交付用的应用 Chart 与脚本包，不是快速体验入口 |
 | `scan/` | 可选独立定时巡检通道，不是平台安装入口 |
@@ -34,6 +35,12 @@ bash deploy/install.sh --env-file install.env --yes
 ```
 
 高级/环境特有配置（复用已有 PVC、接管旧实例、调整资源等）不改 `install.env`，在 Helm values 中填写；直接使用原生 Helm 时才需要 `values.yaml`。
+
+V5 生产预设部署 Web Console、Platform API、Agent Runtime、Tool Executor、Access Gateway 五个服务，复用后端与 Web 两个镜像。首次安装自动准备工作负载注册种子、内部 CA 信任、Runtime 模型配置和 Gateway 独立只读数据库账号。已有 MySQL 管理/迁移账号具备 CREATE USER 与 GRANT 时可自动创建只读账号；否则通过 `GATEWAY_MYSQL_SECRET` 引用 DBA 预建的 SELECT-only 连接串 Secret（键 `dsn`）。Gateway 不复用 API 的写账号。
+
+安装器在集群内执行初始化，不要求部署机能够直连数据库。production 使用临时初始化 Pod；quickstart 在自己的 Pod 中初始化同一数据库和共享临时卷，无持久化时也不引入额外 PVC。初始化令牌先写入 Secret，重试复用；已消费或撤销身份不自动重置。模型配置从数据库中现有有效目录同步，初次安装未配置模型时仍可先进入页面配置；配置后重新执行同一安装命令同步 Runtime。
+
+V4 仅提供到当前 V5 的一次性升级，不维护长期双版本分支。复用原数据库、对象存储、加密密钥和数据卷，停止旧写入组件后迁移，保留旧 NodePort，再切到五组件。失败时停止后续发布，不自动把旧二进制恢复到已升级数据库。后续只维护最新版 V5。每个 Release 的安装锁防止并发初始化；异常退出后确认原安装进程已结束，再清理对应 `<前缀>-install-lock` ConfigMap 并重试。
 
 预演使用 `--dry-run --render-dir=<受限目录>`。产物可能含生成的 Secret，不能公开、提交 Git 或直接当成另一套安装入口。正式安装仍由 Helm 管理。
 

@@ -346,12 +346,14 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 			VerifiedChains: [][]*x509.Certificate{{leaf, f.ca}}}
 		return perform(f.h, req)
 	}
-	const body = `{"claimGeneration":1,"toolCallId":"observe","executionSpec":{"toolName":"get_deployment","toolVersion":"1","arguments":{"namespace":"prod","name":"api"}}}`
+	// Replay the model's logical call, including its stable subcall identities.
+	// Independent call IDs intentionally create independent executions.
+	const body = `{"claimGeneration":1,"toolCallId":"request.scale-observe.0","executionSpec":{"toolName":"get_deployment","toolVersion":"1","arguments":{"namespace":"prod","name":"api"}}}`
 	first, replay := send("first", body), send("retry", body)
 	if first.Code != 200 || replay.Code != 200 || first.Body.String() != replay.Body.String() {
 		t.Fatalf("proposal or tool call replay returned %d %s / %d %s", first.Code, first.Body, replay.Code, replay.Body)
 	}
-	if conflict := send("first", strings.Replace(body, `"observe"`, `"different-call"`, 1)); conflict.Code != 409 {
+	if conflict := send("first", strings.Replace(body, `"request.scale-observe.0"`, `"different-call"`, 1)); conflict.Code != 409 {
 		t.Fatalf("idempotency key reuse returned %d: %s", conflict.Code, conflict.Body)
 	}
 	for _, tc := range []struct {
@@ -388,7 +390,7 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 	}
 	api, err := controlclient.New(server.URL, client)
 	must(err)
-	proposal, err := api.ProposeDeploymentRead(ctx, "via-client", "run", 1, "observe", "prod", "api")
+	proposal, err := api.ProposeDeploymentRead(ctx, "via-client", "run", 1, "request.scale-observe.0", "prod", "api")
 	must(err)
 	if proposal.ExecutionID != result.Data.ExecutionID {
 		t.Fatalf("client replay changed execution: %+v", proposal)
@@ -629,7 +631,7 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 		}
 		return
 	}
-	scaleBody := fmt.Sprintf(`{"claimGeneration":1,"toolCallId":"scale","executionSpec":{"toolName":"scale_deployment","toolVersion":"1","arguments":{"namespace":"prod","name":"api","replicas":3,"observationId":%q}}}`, proposal.ExecutionID)
+	scaleBody := fmt.Sprintf(`{"claimGeneration":1,"toolCallId":"request.scale-write.1","executionSpec":{"toolName":"scale_deployment","toolVersion":"1","arguments":{"namespace":"prod","name":"api","replicas":3,"observationId":%q}}}`, proposal.ExecutionID)
 	if wrong := send("wrong-target", strings.Replace(scaleBody, `"api"`, `"other"`, 1)); wrong.Code != 409 {
 		t.Fatalf("observation reused across targets: %d %s", wrong.Code, wrong.Body)
 	}
@@ -639,7 +641,7 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 	if scaleResponse.Code != 200 || scale.Data.Status != "pending_approval" || scale.Data.ApprovalID == "" {
 		t.Fatalf("scale approval missing: %d %s", scaleResponse.Code, scaleResponse.Body)
 	}
-	replayedScale, err := api.ProposeDeploymentScale(ctx, "scale-client", "run", 1, "scale", "prod", "api", proposal.ExecutionID, 3)
+	replayedScale, err := api.ProposeDeploymentScale(ctx, "scale-client", "run", 1, "request.scale-write.1", "prod", "api", proposal.ExecutionID, 3)
 	must(err)
 	if replayedScale.ApprovalID != scale.Data.ApprovalID || replayedScale.ExecutionID != scale.Data.ExecutionID {
 		t.Fatal("scale replay changed approval binding")

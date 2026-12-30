@@ -6,7 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 HELM_BIN="${HELM_BIN:-helm}"
 KUBECTL_BIN="${KUBECTL_BIN:-kubectl}"
-PARAM_KEYS="PROFILE ALLOW_QUICKSTART_HTTP IMAGE TAG IMAGE_WEB BUILD PUSH NAMESPACE STORE_DRIVER MYSQL_DSN MYSQL_SECRET MIGRATION_SECRET SQLITE_PATH STORAGE_CLASS REPORT_STORAGE_SIZE DATA_STORAGE_SIZE PERSIST_REPORTS EXPOSE NODE_PORT INGRESS_HOST INGRESS_CLASS INGRESS_TLS_SECRET PUBLIC_URL ENABLE_WRITE ADMIN_USERNAME ADMIN_PASSWORD BLOBS_BACKEND BLOBS_DIR BLOBS_ENDPOINT BLOBS_REGION BLOBS_USE_TLS BLOBS_PATH_STYLE BLOBS_BUCKET BLOBS_ACCESS_KEY BLOBS_SECRET_KEY BLOBS_CREATE_BUCKET BLOBS_PREFIX BLOBS_MAX_OBJECT_SIZE BLOBS_SECRET IMAGE_PULL_SECRET IMAGE_PULL_POLICY OIDC_CA_FILE OIDC_DISABLE_PKCE OIDC_ALLOW_MISSING_NONCE GOPROXY NPM_REGISTRY KUBECTL_VERSION KUBECTL_DOWNLOAD_BASE CACHE_BUILD"
+PARAM_KEYS="PROFILE ALLOW_QUICKSTART_HTTP IMAGE TAG IMAGE_WEB BUILD PUSH NAMESPACE STORE_DRIVER MYSQL_DSN MYSQL_SECRET MIGRATION_SECRET GATEWAY_MYSQL_SECRET SQLITE_PATH STORAGE_CLASS REPORT_STORAGE_SIZE DATA_STORAGE_SIZE PERSIST_REPORTS EXPOSE NODE_PORT INGRESS_HOST INGRESS_CLASS INGRESS_TLS_SECRET PUBLIC_URL ENABLE_WRITE ADMIN_USERNAME ADMIN_PASSWORD BLOBS_BACKEND BLOBS_DIR BLOBS_ENDPOINT BLOBS_REGION BLOBS_USE_TLS BLOBS_PATH_STYLE BLOBS_BUCKET BLOBS_ACCESS_KEY BLOBS_SECRET_KEY BLOBS_CREATE_BUCKET BLOBS_PREFIX BLOBS_MAX_OBJECT_SIZE BLOBS_SECRET IMAGE_PULL_SECRET IMAGE_PULL_POLICY OIDC_CA_FILE OIDC_DISABLE_PKCE OIDC_ALLOW_MISSING_NONCE GOPROXY NPM_REGISTRY KUBECTL_VERSION KUBECTL_DOWNLOAD_BASE CACHE_BUILD"
 declare -A cfg=() cli=() original_env=()
 for key in $PARAM_KEYS; do if [[ -v "$key" ]]; then original_env[$key]="${!key}"; fi; done
 ENV_FILE=""; VALUES=(); PROFILE=""; RELEASE=aegisops; NAMESPACE=""
@@ -189,12 +189,19 @@ if [[ "${cfg[BUILD]:-false}" == true && -z "${cfg[TAG]:-}" && $DRY_RUN -eq 0 ]];
 . "$SCRIPT_DIR/lib.sh"
 if [[ "$PROFILE" == quickstart ]]; then aegisops_helm_client download; else aegisops_helm_client cached; fi
 for file in "${VALUES[@]}"; do [[ -f "$file" ]] || die "values 文件不存在：$file"; done
-WORK_DIR="$(mktemp -d)"; trap 'rm -rf -- "$WORK_DIR"' EXIT
+WORK_DIR="$(mktemp -d)"
+INSTALL_LOCK=""
+cleanup_install() {
+  [[ -z "$INSTALL_LOCK" ]] || "$KUBECTL_BIN" -n "$NAMESPACE" delete configmap "$INSTALL_LOCK" --ignore-not-found >/dev/null 2>&1 || true
+  rm -rf -- "$WORK_DIR"
+}
+trap cleanup_install EXIT
 ARGS=(-f "$SCRIPT_DIR/helm/aegisops/values-$PROFILE.yaml")
 for file in "${VALUES[@]}"; do ARGS+=(-f "$file"); done
 set_value() { local v="${2//,/\\,}"; ARGS+=(--set-string "$1=$v"); }
 set_bool() { ARGS+=(--set "$1=$2"); }
 set_value profile "$PROFILE"
+[[ -z "${cfg[GATEWAY_MYSQL_SECRET]:-}" ]] || set_value bootstrap.gatewayMySQLSecret "${cfg[GATEWAY_MYSQL_SECRET]}"
 if [[ "$PROFILE" == quickstart ]]; then
   if [[ $DRY_RUN -eq 1 ]]; then
     # Offline preview cannot infer storage and therefore represents ephemeral mode.
@@ -375,6 +382,9 @@ if [[ "${cfg[BUILD]:-false}" == true ]]; then
   for image in "${built_images[@]}"; do distribute_image "$image"; done
 fi
 "$KUBECTL_BIN" create namespace "$NAMESPACE" --dry-run=client -o yaml | "$KUBECTL_BIN" apply -f - >/dev/null
+lock_name="${RELEASE:0:45}"; lock_name="${lock_name%-}-install-lock"
+"$KUBECTL_BIN" -n "$NAMESPACE" create configmap "$lock_name" --from-literal="operation=install-or-upgrade" >/dev/null || die "该 Release 已有安装操作；确认原操作结束后再清理 $lock_name 并重试"
+INSTALL_LOCK="$lock_name"
 for secret in "${secrets[@]}"; do
   case "$secret" in mysql) secret_name="$RELEASE-mysql";; s3) secret_name="$RELEASE-s3";; oidc) secret_name="$RELEASE-oidc-ca";; esac
   existing_secret="$("$KUBECTL_BIN" --request-timeout=15s -n "$NAMESPACE" get secret "$secret_name" --ignore-not-found -o name)" || die "无法检查 Secret $secret_name"
@@ -386,6 +396,8 @@ for secret in "${secrets[@]}"; do
   esac | "$KUBECTL_BIN" create -f - >/dev/null
 done
 # No atomic rollback: a Helm rollback cannot undo database DDL/data migrations.
+. "$SCRIPT_DIR/prepare-v5.sh"
+prepare_v5
 if ! "$HELM_BIN" upgrade --install "$RELEASE" "$SCRIPT_DIR/helm/aegisops" -n "$NAMESPACE" "${ARGS[@]}" --wait --wait-for-jobs --timeout 15m; then
   diagnose_failure
   die "Helm 安装/更新失败；请按上方诊断先修复镜像分发或集群条件"

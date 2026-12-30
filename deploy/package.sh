@@ -8,7 +8,7 @@ OUT="$(cd "$OUT" && pwd)"
 STAGE="$(mktemp -d)"
 trap 'rm -rf -- "$STAGE"' EXIT
 tar -cf - -C "$ROOT" \
-  deploy/install.sh deploy/upgrade.sh deploy/lib.sh deploy/install.env.example deploy/README.md \
+  deploy/install.sh deploy/upgrade.sh deploy/lib.sh deploy/prepare-v5.sh deploy/install.env.example deploy/README.md \
   deploy/helm/aegisops | tar -xf - -C "$STAGE"
 if [[ -n "${RELEASE_VERSION:-}" ]]; then
   [[ "$RELEASE_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+[-+A-Za-z0-9.]*$ ]] || { echo 'invalid RELEASE_VERSION' >&2; exit 1; }

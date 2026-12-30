@@ -1,0 +1,52 @@
+{{- if .Values.bootstrap.enabled }}
+{{- $name := include "aegisops.name" . -}}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $name }}-bootstrap-v5
+  annotations:
+    aegisops.io/migration-mode: {{ .Values.migration.mode | quote }}
+  labels:
+    {{- include "aegisops.labels" . | nindent 4 }}
+    app.kubernetes.io/component: deployment-bootstrap
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: bootstrap
+      image: {{ include "aegisops.image" . }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      command: [/bin/sleep, "1800"]
+      env:
+        - name: AEGISOPS_ENC_KEY
+          valueFrom: {secretKeyRef: {name: {{ include "aegisops.credentials" . }}, key: key}}
+        - {name: AEGISOPS_PLATFORM_BLOBS_DRIVER, value: "off"}
+        - name: AEGISOPS_PLATFORM_STORE_DSN
+          valueFrom: {secretKeyRef: {name: {{ default .Values.database.existingSecret .Values.database.migrationSecret }}, key: dsn}}
+        {{- if .Values.bootstrap.gatewayMySQLSecret }}
+        - name: AEGISOPS_GATEWAY_STORE_DSN
+          valueFrom: {secretKeyRef: {name: {{ .Values.bootstrap.gatewayMySQLSecret }}, key: dsn}}
+        {{- end }}
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      resources:
+        {{- toYaml .Values.resources | nindent 8 }}
+      volumeMounts:
+        - {name: config, mountPath: /etc/aegisops, readOnly: true}
+        - {name: seed, mountPath: /seed, readOnly: true}
+        - {name: output, mountPath: /bootstrap}
+        - {name: tmp, mountPath: /tmp}
+  volumes:
+    - name: config
+      configMap: {name: {{ $name }}-config}
+    - name: seed
+      secret: {secretName: {{ $name }}-workloads}
+    - name: output
+      emptyDir: {medium: Memory}
+    - name: tmp
+      emptyDir: {}
+{{- end }}

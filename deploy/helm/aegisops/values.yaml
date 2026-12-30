@@ -8,6 +8,13 @@
 # production 部署五个组件，quickstart 将组件合装在同一个 Pod。
 profile: production
 
+# Installer-only temporary Pod; omitted from the final release.
+bootstrap:
+  enabled: false
+  # Optional DBA-provisioned SELECT-only account (key: dsn). If absent, the
+  # installer can provision one using the migration account's CREATE USER/GRANT.
+  gatewayMySQLSecret: ""
+
 image:
   # Backend 镜像仓库
   repository: ghcr.io/markguo123/aegisops

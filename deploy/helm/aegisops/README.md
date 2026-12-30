@@ -16,4 +16,4 @@ PVC 与自动生成的凭据 Secret 卸载时保留。备份必须包含数据�
 
 完整步骤、配置、原脚本实例迁移、恢复与排障见 [部署与安装手册](../../../docs/operations/安装与部署.md)。
 
-`profile` 取 `production` 或 `quickstart`，分别对应 `values-production.yaml` 与 `values-quickstart.yaml`。生产将 Web Console、Platform API、Agent Runtime、Tool Executor 和 Access Gateway 分成五个 Deployment。快速体验将 API 和三个内部组件合装在一个 Pod，Web 页面由 API 托管。安装和升级脚本统一由 `--profile` 选择预设。旧 `FORM` 的生产配置可改成 `PROFILE=production`，快速体验配置可改成 `PROFILE=quickstart`。内部工作负载注册和模型 Secret 见 V5 开发计划的运行装配章节。
+`profile` 取 `production` 或 `quickstart`，分别对应 `values-production.yaml` 与 `values-quickstart.yaml`。生产将 Web Console、Platform API、Agent Runtime、Tool Executor 和 Access Gateway 分成五个 Deployment。快速体验将 API 和三个内部组件合装在一个 Pod，Web 页面由 API 托管。安装和升级脚本统一由 `--profile` 选择预设。旧 `FORM` 的生产配置可改成 `PROFILE=production`，快速体验配置可改成 `PROFILE=quickstart`。内部工作负载注册和模型 Secret 由统一安装器准备。原生 Helm/GitOps 需要先执行同样的初始化：生产用 bootstrap.enabled=true 渲染的临时 Pod 调用 db prepare-v5，向工作负载 Secret 合并 CA/只读 DSN，并提供 Runtime 模型 Secret；最终 Release 保持 bootstrap.enabled=false。quickstart 需要先提供注册种子 Secret，由 Pod 内 initContainer 初始化。普通安装升级推荐使用 deploy/install.sh，具体令牌键和主体仍以 V5 服务间契约及开发计划为准。

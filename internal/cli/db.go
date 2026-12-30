@@ -21,6 +21,7 @@ func newDBCmd(deps Dependencies) *cobra.Command {
 	}
 	cmd.AddCommand(newDBMigrateCmd(deps))
 	cmd.AddCommand(newDBCheckCmd(deps))
+	cmd.AddCommand(newPrepareV5Cmd(deps))
 	return cmd
 }
 
