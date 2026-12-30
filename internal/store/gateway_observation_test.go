@@ -24,6 +24,9 @@ func TestGatewayReadObservationStorageMySQL(t *testing.T) {
 
 func runGatewayObservationStorage(t *testing.T, db *dbStore, kinds ...string) {
 	ctx := t.Context()
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
 	createV19Execution(t, db, "observe", "cluster_tool")
 	claim := claimV19Execution(t, db, "cluster_tool", "worker")
 	until := executionNow().Add(30 * time.Second)
@@ -79,6 +82,9 @@ func TestMigration46InvalidatesOnlyUnconsumedWebExecMySQL(t *testing.T) {
 }
 func runMigration46InvalidatesOnlyUnconsumedWebExec(t *testing.T, db *dbStore) {
 	ctx := context.Background()
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
 	for _, id := range []string{"pending", "consumed", "history"} {
 		createV19Execution(t, db, id, "cluster_tool")
 		execV19TestSQL(t, db, `UPDATE executions SET tool_name='kubectl',tool_version='1',run_id='old-run' WHERE execution_id=?`, id)

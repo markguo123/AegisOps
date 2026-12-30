@@ -63,6 +63,7 @@ app.kubernetes.io/managed-by: Helm
   ports: [{name: gateway, containerPort: 9444}]
   readinessProbe: {tcpSocket: {port: 9444}}
   env:
+    - {name: AEGISOPS_PLATFORM_BLOBS_DRIVER, value: "off"}
     - name: AEGISOPS_GATEWAY_BOOTSTRAP_TOKEN
       valueFrom: {secretKeyRef: {name: {{ $name }}-workloads, key: gateway-token}}
     - name: AEGISOPS_ENC_KEY

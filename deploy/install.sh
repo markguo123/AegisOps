@@ -402,5 +402,6 @@ if ! "$HELM_BIN" upgrade --install "$RELEASE" "$SCRIPT_DIR/helm/aegisops" -n "$N
   diagnose_failure
   die "Helm 安装/更新失败；请按上方诊断先修复镜像分发或集群条件"
 fi
+migrate_v4_ingress
 info "应用安装完成；MySQL/S3 由部署方独立管理。模型与集群请登录页面配置。"
 quickstart_summary

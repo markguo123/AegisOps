@@ -82,6 +82,8 @@ kubectl() {
    if [[ "$*" == *' -- cat '* ]]; then printf fixture; fi;;
  *'scale '*|*'rollout status '*|*'delete pod '*|*'delete service '*|*'wait '*|*'patch secret '*) return 0;;
  *'create configmap '*|*'delete configmap '*) return 0;;
+ *'get ingress'*) printf '%s' "${TEST_OLD_ROUTES:-}";;
+ *'patch ingress '*) return 0;;
  *'create -f '*) return 0;;
  *'create namespace'*) printf 'apiVersion: v1\nkind: Namespace\nmetadata: {name: aegisops}\n';;
  *'create secret generic'*) printf 'apiVersion: v1\nkind: Secret\nmetadata: {name: fixture}\n';;
@@ -290,6 +292,23 @@ func TestDeploymentV5BootstrapFailureStopsBeforeUpgrade(t *testing.T) {
 				t.Fatal("failed migration restarted the old binary")
 			}
 		})
+	}
+}
+
+func TestDeploymentV4RoutesMigrateAfterReady(t *testing.T) {
+	routes := "old-api 0 0 aegisops-server\nold-web 0 1 aegisops-web\nunrelated 0 0 other-service"
+	out, trace, err := dsRun(t, "deploy/install.sh", []string{"TEST_HAS_RELEASE=true", "TEST_EXISTING_SECRET=true", "TEST_OLD_ROUTES=" + routes},
+		"--profile=production", "--IMAGE=registry.invalid/aegisops", "--TAG=v5", "--no-build", "--yes")
+	if err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	ready := strings.Index(trace, "helm upgrade --install")
+	patch := strings.Index(trace, "patch ingress old-api")
+	if ready < 0 || patch < ready || !strings.Contains(trace, "aegisops-platform-api") || !strings.Contains(trace, "aegisops-web-console") {
+		t.Fatalf("routes changed before new services ready: %s", trace)
+	}
+	if strings.Contains(trace, "patch ingress unrelated") {
+		t.Fatal("unrelated route changed")
 	}
 }
 

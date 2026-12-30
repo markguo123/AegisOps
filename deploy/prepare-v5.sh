@@ -76,3 +76,19 @@ prepare_v5() {
     "$KUBECTL_BIN" -n "$NAMESPACE" delete service "$RELEASE-web" --wait=true >/dev/null
   fi
 }
+
+# One-time migration of external routes belonging to this application. This
+# changes only old backend references, preserving hosts, paths, TLS and owners.
+migrate_v4_ingress() {
+  [[ "$PROFILE" == production ]] || return 0
+  local name routes ingress rule path service target location patch port
+  name="${RELEASE:0:45}"; name="${name%-}"
+  routes="$("$KUBECTL_BIN" -n "$NAMESPACE" get ingress -l "app=$RELEASE" -o go-template='{{range .items}}{{$name := .metadata.name}}{{range $i, $rule := .spec.rules}}{{range $j, $path := $rule.http.paths}}{{printf "%s %d %d %s\n" $name $i $j $path.backend.service.name}}{{end}}{{end}}{{if .spec.defaultBackend}}{{printf "%s -1 -1 %s\n" $name .spec.defaultBackend.service.name}}{{end}}{{end}}')" || die "无法核对旧版入口"
+  while read -r ingress rule path service; do
+    [[ -n "$ingress" ]] || continue
+    case "$service" in "$RELEASE-server") target="$name-platform-api"; port=8080;; "$RELEASE-web") target="$name-web-console"; port=80;; *) continue;; esac
+    if [[ "$rule" == -1 ]]; then location=/spec/defaultBackend/service/name; else location="/spec/rules/$rule/http/paths/$path/backend/service/name"; fi
+    patch="$(printf '[{"op":"test","path":"%s","value":"%s"},{"op":"replace","path":"%s","value":"%s"},{"op":"replace","path":"%s/port","value":{"number":%s}}]' "$location" "$service" "$location" "$target" "${location%/name}" "$port")"
+    "$KUBECTL_BIN" -n "$NAMESPACE" patch ingress "$ingress" --type=json --patch "$patch" >/dev/null || die "旧版入口 $ingress 迁移失败，请核对并重试"
+  done <<< "$routes"
+}

@@ -163,6 +163,10 @@ func TestHelmProductionMigrationContract(t *testing.T) {
 
 func TestHelmV5BootstrapUsesClusterInputs(t *testing.T) {
 	docs := hcMustRender(t, "--set", "bootstrap.enabled=true", "--set", "bootstrap.gatewayMySQLSecret=gateway-readonly")
+	gateway := hcFirst(hcPod(hcFind(t, docs, "Deployment", "aegisops-access-gateway")), "containers")
+	if hcAt(hcEnv(gateway, "AEGISOPS_PLATFORM_BLOBS_DRIVER"), "value") != "off" || gateway["envFrom"] != nil {
+		t.Fatal("Gateway must not require object-storage credentials")
+	}
 	pod := hcFind(t, docs, "Pod", "aegisops-bootstrap-v5")
 	spec := hcMap(hcAt(pod, "spec"))
 	if spec["automountServiceAccountToken"] != false {
