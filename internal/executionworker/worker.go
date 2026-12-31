@@ -60,6 +60,7 @@ const (
 )
 
 type Outcome struct {
+	FailureStage    string
 	ResourceResult  *tools.ToolResult
 	NextPageToken   string
 	ObservationID   string
@@ -361,6 +362,7 @@ func makeResult(dispatchID string, outcome Outcome, dispatchErr error) store.Exe
 		}
 	}
 	summary, _ := json.Marshal(struct {
+		FailureStage    string                   `json:"failureStage,omitempty"`
 		DispatchID      string                   `json:"dispatchId"`
 		Confirmed       bool                     `json:"confirmed"`
 		ExitCode        *int                     `json:"exitCode"`
@@ -375,7 +377,7 @@ func makeResult(dispatchID string, outcome Outcome, dispatchErr error) store.Exe
 		ObservationID   string                   `json:"observationId,omitempty"`
 		ResourceResult  *tools.ToolResult        `json:"resourceResult,omitempty"`
 		NextPageToken   string                   `json:"nextPageCursor,omitempty"`
-	}{DispatchID: dispatchID, Confirmed: confirmed, ExitCode: exitCode, Goal: goal, Stdout: outcome.Stdout, Stderr: outcome.Stderr, OutputTruncated: outcome.OutputTruncated, OutputNote: outcome.OutputNote, ObjectStatus: observed, PodCandidates: candidates, PodEvents: podEvents, ObservationID: outcome.ObservationID, ResourceResult: outcome.ResourceResult, NextPageToken: outcome.NextPageToken})
+	}{FailureStage: outcome.FailureStage, DispatchID: dispatchID, Confirmed: confirmed, ExitCode: exitCode, Goal: goal, Stdout: outcome.Stdout, Stderr: outcome.Stderr, OutputTruncated: outcome.OutputTruncated, OutputNote: outcome.OutputNote, ObjectStatus: observed, PodCandidates: candidates, PodEvents: podEvents, ObservationID: outcome.ObservationID, ResourceResult: outcome.ResourceResult, NextPageToken: outcome.NextPageToken})
 	evidence, _ := json.Marshal(refs)
 	return store.ExecutionResult{ResultID: "dispatch-" + dispatchID, Status: status, Summary: store.RedactJSONPayload(string(summary)), EvidenceRefs: string(evidence)}
 }

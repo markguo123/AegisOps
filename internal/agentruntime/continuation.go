@@ -11,6 +11,7 @@ import (
 )
 
 type generalState struct {
+	ActiveMillis    int64                    `json:"activeMillis,omitempty"`
 	DisplayProgress bool                     `json:"displayProgress,omitempty"`
 	FinalStatus     string                   `json:"finalStatus,omitempty"`
 	Summary         string                   `json:"summary,omitempty"`
@@ -96,7 +97,7 @@ func (e *GeneralEngine) resumePlatformTool(ctx context.Context, run controlclien
 }
 
 func (e *GeneralEngine) suspendPlatformTool(ctx context.Context, run controlclient.RunClaim, cursor int64, call llm.ToolCall, pending tools.DeferredExecution, messages []llm.Message, remaining int) (Result, json.RawMessage, error) {
-	state := generalState{ApprovalID: pending.ApprovalID, Pending: &pending, Call: call, Messages: messages, Remaining: remaining}
+	state := generalState{ActiveMillis: e.activeMillis(), ApprovalID: pending.ApprovalID, Pending: &pending, Call: call, Messages: messages, Remaining: remaining}
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return Result{}, nil, err

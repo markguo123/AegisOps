@@ -245,6 +245,14 @@ func runExecutionRecovery(t *testing.T, db *dbStore) {
 			if err := db.SubmitExecutionReconciliation(ctx, recovered.Fence, "dispatch", observations, []string{"receipt:dispatch"}, scenario.conclusion); err != nil {
 				t.Fatal(err)
 			}
+			if scenario.conclusion == CannotDetermine {
+				execV19TestSQL(t, db, "UPDATE executions SET lease_until=?", executionNow().Add(-time.Second))
+				next, err := db.ClaimExecutionRecovery(ctx, "cluster_tool", "third", time.Minute)
+				if err != nil || next != nil {
+					t.Fatalf("unresolved dispatch was automatically reclaimed: %v %v", next, err)
+				}
+			}
+
 			var status, evidence string
 			if err := db.db.QueryRowContext(ctx, "SELECT status,evidence_refs FROM executions").Scan(&status, &evidence); err != nil || status != scenario.expected || evidence != `["receipt:dispatch"]` {
 				t.Fatalf("status=%q evidence=%q err=%v", status, evidence, err)

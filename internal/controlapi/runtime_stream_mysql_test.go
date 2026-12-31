@@ -440,7 +440,7 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 	worker, err := executionworker.NewRemote(workerAPI, []controlclient.Capability{{ToolName: "operation_prepare", ToolVersion: "1"}, {ToolName: "kubectl", ToolVersion: "4"}, {ToolName: "create_validate", ToolVersion: "1"}, {ToolName: "create_resource", ToolVersion: "1"}, {ToolName: "get_secret_info", ToolVersion: "1"}, {ToolName: "get_secret_value", ToolVersion: "1"}, {ToolName: "get_deployment", ToolVersion: "1"}, {ToolName: "scale_deployment", ToolVersion: "1"}, {ToolName: "get_pod", ToolVersion: "1"}, {ToolName: "get_pods", ToolVersion: "1"}, {ToolName: "get_events", ToolVersion: "1"}, {ToolName: "get_resource", ToolVersion: "1"}, {ToolName: "list_resources", ToolVersion: "1"}, {ToolName: "get_logs", ToolVersion: "1"}, {ToolName: executionworker.PodLogObserveTool, ToolVersion: "1"}, {ToolName: "scan_cluster", ToolVersion: "1"}, {ToolName: "diagnose_resource", ToolVersion: "1"}, {ToolName: "node_metrics", ToolVersion: "1"}},
 		dispatcher, executionworker.Config{ExecutorType: "cluster_tool", WorkerID: "worker"})
 	must(err)
-	workerCtx, stop := context.WithTimeout(ctx, 2*time.Minute)
+	workerCtx, stop := context.WithCancel(ctx)
 	workerDone := make(chan error, 1)
 	go func() { workerDone <- worker.Run(workerCtx) }()
 	defer func() { stop(); must(<-workerDone) }()
@@ -676,11 +676,21 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 			}
 		}
 	}()
+	t.Logf("worker context before model continuation: %v", workerCtx.Err())
 	waiting, err := engine.Resume(ctx, claim, controlclient.RunCheckpoint{State: json.RawMessage("{}")})
 	stopRenew()
 	<-renewed
 	must(err)
 	if !waiting.Waiting || waiting.Cursor < 1 {
+		snapshot, readErr := db.(store.ChatStore).ChatSnapshot(ctx, "session", 200)
+		if readErr == nil {
+			for _, item := range snapshot.Items {
+				if item.Tool != nil {
+					t.Logf("tool diagnostic name=%s code=%s status=%s", item.Tool.Name, item.Tool.ErrorCode, item.Tool.Status)
+				}
+			}
+		}
+		t.Logf("worker context after continuation: %v", workerCtx.Err())
 		t.Fatalf("runtime did not suspend: %+v", waiting)
 	}
 	// The model's kubectl call has its own durable identity, distinct from

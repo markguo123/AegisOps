@@ -171,11 +171,11 @@ func (dispatcher ClusterDispatcher) clusterReadGatewayConfig(ctx context.Context
 func (dispatcher ClusterDispatcher) dispatchKubectlRead(ctx context.Context, request DispatchRequest) (Outcome, error) {
 	read, err := decodeKubectlRead(request.Claim.ExecutionSpec)
 	if err != nil {
-		return Outcome{}, err
+		return Outcome{FailureStage: "decode"}, err
 	}
 	config, err := dispatcher.kubectlReadGatewayConfig(ctx, request, read.target.ClusterID)
 	if err != nil {
-		return Outcome{}, err
+		return Outcome{FailureStage: "gateway_config"}, err
 	}
 	analysis := cmdplan.Analyze(read.command)
 	if len(analysis.Calls) == 1 && analysis.Calls[0].Verb == "describe" {
@@ -192,15 +192,15 @@ func (dispatcher ClusterDispatcher) dispatchKubectlRead(ctx context.Context, req
 	})
 	prepared, err := runner.PrepareKubectl(ctx, read.command)
 	if err != nil {
-		return Outcome{}, err
+		return Outcome{FailureStage: "prepare"}, err
 	}
 	authorized, err := runner.AuthorizeKubectl(prepared, read.command)
 	if err != nil {
-		return Outcome{}, err
+		return Outcome{FailureStage: "authorize"}, err
 	}
 	result, err := runner.RunKubectl(authorized, read.command)
 	if err != nil {
-		return Outcome{}, err
+		return Outcome{FailureStage: "run"}, err
 	}
 	code := result.ExitCode
 	outcome := Outcome{Confirmed: true, ExitCode: &code, Goal: GoalMet, Stdout: result.Stdout, Stderr: result.Stderr, OutputTruncated: result.Truncated}
