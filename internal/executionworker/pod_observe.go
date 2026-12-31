@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -97,7 +98,10 @@ func (d ClusterDispatcher) dispatchPodObserve(ctx context.Context, request Dispa
 	}
 	decoder := json.NewDecoder(io.LimitReader(response.Body, 1025))
 	decoder.DisallowUnknownFields()
-	if response.StatusCode != 200 || decoder.Decode(&result) != nil || decoder.Decode(new(any)) != io.EOF || !workloadidentity.Identifier(result.ObservationID) {
+	if response.StatusCode != 200 {
+		return Outcome{}, fmt.Errorf("Pod observation not confirmed (HTTP %d)", response.StatusCode)
+	}
+	if decoder.Decode(&result) != nil || decoder.Decode(new(any)) != io.EOF || !workloadidentity.Identifier(result.ObservationID) {
 		return Outcome{}, errors.New("Pod observation not confirmed")
 	}
 	return Outcome{Confirmed: true, Goal: GoalMet, ObservationID: result.ObservationID}, nil

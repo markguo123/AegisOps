@@ -137,13 +137,7 @@ func New(ctx context.Context, opts Options) (*Plane, error) {
 	if opts.Resource != nil {
 		mux.Handle("/gateway/v1/secret-reveal", opts.Resource)
 	}
-	mux.HandleFunc("/gateway/v1/clusters/", func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/exec") || r.Header.Get("Upgrade") != "" || opts.Resource == nil {
-			exec.ServeHTTP(w, r)
-			return
-		}
-		opts.Resource.ServeHTTP(w, r)
-	})
+	mux.Handle("/gateway/v1/clusters/", k8sgateway.ClusterHandler(exec, opts.Resource))
 	return &Plane{instance: instance, addr: strings.TrimSpace(opts.Config.Addr), dir: dir, enrol: opts.Enroller, trust: opts.Trust, store: registry,
 		tls: material, streams: streams, handler: mux, logger: logger}, nil
 }

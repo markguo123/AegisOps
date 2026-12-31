@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -84,7 +85,7 @@ func (c RuntimeClient) WriteChatCheckpoint(ctx context.Context, runID, commandID
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, errors.New("chat checkpoint not accepted")
+		return 0, fmt.Errorf("chat checkpoint not accepted (HTTP %d)", resp.StatusCode)
 	}
 	var envelope struct {
 		Data struct {

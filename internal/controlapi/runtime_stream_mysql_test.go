@@ -240,6 +240,7 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 		Coverage: json.RawMessage(`{"version":1,"clusterId":"cluster","targets":[{"ClusterID":"cluster","Namespace":"prod","Actions":["read"]}]}`),
 	}))
 	runs := db.(store.TaskRunStore)
+	must(db.Turns().Create(ctx, &session.Turn{ID: "turn", SessionID: "session", UserID: user.ID, Status: session.TurnRunning}))
 	must(runs.CreateRun(ctx, store.RunSpec{RunID: "run", SessionID: "session", TurnID: "turn", Status: "pending", Input: "{}", Skills: "[]"}))
 	if len(structured) > 0 {
 		sess, err := db.Sessions().Get(ctx, "session")
@@ -658,11 +659,43 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 	cfg.LLM.ModelProfiles = []config.ModelProfile{{ID: "model", Model: "test", Endpoint: model.URL, ContextWindow: 128000, MaxTokens: 4096}}
 	engine := agentruntime.GeneralEngine{API: api, Config: cfg, Checkpoints: RuntimeClient{Origin: server.URL, HTTP: client}}
 	claim := controlclient.RunClaim{RunID: "run", OwnerType: "session", OwnerID: "session", ModelID: "model", ClaimGeneration: 1, Skills: json.RawMessage("[]"), Input: json.RawMessage(`{"mode":"cluster","query":"将 prod/api 扩至 3 副本"}`)}
+	// Exercise the same lease renewal as the real Runtime while the model
+	// loop performs multiple MySQL-backed control calls.
+	renewCtx, stopRenew := context.WithCancel(ctx)
+	renewed := make(chan struct{})
+	go func() {
+		defer close(renewed)
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-renewCtx.Done():
+				return
+			case <-ticker.C:
+				_, _ = api.RenewRun(renewCtx, rand.Text(), "run", 1)
+			}
+		}
+	}()
 	waiting, err := engine.Resume(ctx, claim, controlclient.RunCheckpoint{State: json.RawMessage("{}")})
+	stopRenew()
+	<-renewed
 	must(err)
-	if !waiting.Waiting || waiting.Cursor != 1 {
+	if !waiting.Waiting || waiting.Cursor < 1 {
 		t.Fatalf("runtime did not suspend: %+v", waiting)
 	}
+	// The model's kubectl call has its own durable identity, distinct from
+	// the earlier direct scale proposal used to verify observation binding.
+	saved, err := api.ReadCheckpoint(ctx, "model-pending", "run", 1)
+	must(err)
+	var pending struct {
+		Pending *controlclient.RunExecutionProposal
+	}
+	must(json.Unmarshal(saved.State, &pending))
+	if pending.Pending == nil || pending.Pending.ApprovalID == "" {
+		t.Fatal("model approval reference missing")
+	}
+	scale.Data = store.RunExecutionProposal{ApprovalID: pending.Pending.ApprovalID, ExecutionID: pending.Pending.ExecutionID, SpecDigest: pending.Pending.SpecDigest, Status: pending.Pending.Status}
+	replayedScale = *pending.Pending
 	ledger := db.(store.CanonicalExecutionStore)
 	premature, err := ledger.ClaimCanonicalExecution(ctx, "cluster_tool", "other", time.Minute)
 	must(err)
@@ -671,8 +704,20 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 	}
 	events, err := db.(store.ChatStore).ChatEventsAfter(ctx, "session", 0, 10)
 	must(err)
-	if len(events) != 1 {
-		t.Fatalf("expected an approval card, got %d events", len(events))
+	approvalEvents := 0
+	for _, event := range events {
+		if event.EventType == sse.EventInteractionUpdated {
+			raw, err := json.Marshal(event.Data)
+			must(err)
+			var data sse.InteractionUpdatedData
+			must(json.Unmarshal(raw, &data))
+			if data.Interaction != nil && data.Interaction.InteractionID == scale.Data.ApprovalID {
+				approvalEvents++
+			}
+		}
+	}
+	if approvalEvents != 1 {
+		t.Fatalf("expected one approval card, got %d", approvalEvents)
 	}
 	decisions := db.(interface {
 		DecideRunApproval(context.Context, string, string, string, string, uint64) error

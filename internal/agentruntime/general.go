@@ -64,7 +64,7 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 		return Result{}, errors.New("invalid General run checkpoint")
 	}
 	// Display-only checkpoints cannot safely replay a partially executed conversation.
-	if checkpoint.Cursor > 0 && state.DisplayProgress && state.Pending == nil && len(state.Messages) == 0 {
+	if checkpoint.Cursor > 0 && state.DisplayProgress {
 		return e.failChat(ctx, run, errors.New("conversation checkpoint has no resumable model history"))
 	}
 	cfg, selected, err := service.ResolveConfiguredModel(e.Config, run.ModelID)
@@ -199,14 +199,19 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 	streamCtx, stopStream := context.WithCancel(ctx)
 	defer stopStream()
 	var streamErr error
-	state.DisplayProgress = true
+	// Progress cannot resume the model loop. Never retain a consumed approval
+	// continuation in a later display checkpoint.
+	progressState := generalState{DisplayProgress: true}
+	progressCtx := streamCtx
 	writeProgress := func(activity sse.Activity, tool *sse.ToolCall) {
 		if streamErr != nil || suspendedState != nil {
 			return
 		}
-		raw, err := json.Marshal(state)
+		writeCtx, cancel := context.WithTimeout(progressCtx, 10*time.Second)
+		defer cancel()
+		raw, err := json.Marshal(progressState)
 		if err == nil {
-			checkpoint.Cursor, err = e.Checkpoints.WriteChatCheckpoint(streamCtx, run.RunID, rand.Text(), run.ClaimGeneration, checkpoint.Cursor, raw, store.RuntimeChatText{MessageID: "answer-" + run.RunID, PartID: "text-" + run.RunID, Activity: activity, Tool: tool})
+			checkpoint.Cursor, err = e.Checkpoints.WriteChatCheckpoint(writeCtx, run.RunID, rand.Text(), run.ClaimGeneration, checkpoint.Cursor, raw, store.RuntimeChatText{MessageID: "answer-" + run.RunID, PartID: "text-" + run.RunID, Activity: activity, Tool: tool})
 		}
 		if err != nil {
 			streamErr = err
@@ -239,7 +244,8 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 	var previewSeq uint64
 	var previewIndex int
 	textParts := map[string]bool{}
-	flow := runtimeTextFlow(func(event sse.Event) {
+	flow := runtimeTextFlow(func(eventCtx context.Context, event sse.Event) {
+		progressCtx = eventCtx
 		if streamErr != nil {
 			return
 		}
@@ -285,7 +291,7 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 			if time.Since(lastWrite) < 750*time.Millisecond {
 				if publisher != nil && time.Since(lastPreview) >= 100*time.Millisecond && len(streamText)-len(sent) <= 4096 {
 					previewSeq++
-					previewCtx, cancel := context.WithTimeout(streamCtx, 500*time.Millisecond)
+					previewCtx, cancel := context.WithTimeout(eventCtx, 500*time.Millisecond)
 					err := publisher.PublishDelta(previewCtx, run.RunID, run.ClaimGeneration, previewSeq, sse.MessageDeltaData{MessageID: "answer-" + run.RunID, PartID: "text-" + run.RunID, Index: previewIndex, Delta: streamText[len(sent):]})
 					cancel()
 					if err != nil {
@@ -297,9 +303,11 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 				}
 				return
 			}
-			raw, err := json.Marshal(state)
+			writeCtx, cancel := context.WithTimeout(eventCtx, 10*time.Second)
+			defer cancel()
+			raw, err := json.Marshal(progressState)
 			if err == nil {
-				checkpoint.Cursor, err = e.Checkpoints.WriteChatCheckpoint(streamCtx, run.RunID, rand.Text(), run.ClaimGeneration, checkpoint.Cursor, raw,
+				checkpoint.Cursor, err = e.Checkpoints.WriteChatCheckpoint(writeCtx, run.RunID, rand.Text(), run.ClaimGeneration, checkpoint.Cursor, raw,
 					store.RuntimeChatText{MessageID: "answer-" + run.RunID, PartID: "text-" + run.RunID, Text: security.NewRedactor().Redact(streamText), LastIndex: previewIndex})
 			}
 			if err != nil {
@@ -373,18 +381,24 @@ func (e *GeneralEngine) finishChat(ctx context.Context, run controlclient.RunCla
 	return result, err
 }
 
-type runtimeTextFlow func(sse.Event)
+type runtimeTextFlow func(context.Context, sse.Event)
 
-func (f runtimeTextFlow) Emit(_ context.Context, event sse.Event) { f(event) }
+func (f runtimeTextFlow) Emit(ctx context.Context, event sse.Event) { f(ctx, event) }
 
 // failChat closes the conversation without dispatching or retrying target operations.
 func (e *GeneralEngine) failChat(ctx context.Context, run controlclient.RunClaim, cause error) (Result, error) {
 	if ctx.Err() != nil {
 		return Result{}, cause
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	latest, err := e.API.ReadCheckpoint(ctx, rand.Text(), run.RunID, run.ClaimGeneration)
 	if err != nil {
 		return Result{}, err
+	}
+	var final generalState
+	if json.Unmarshal(latest.State, &final) == nil && (final.FinalStatus == "succeeded" || final.FinalStatus == "failed") {
+		return Result{Cursor: latest.Cursor, Status: final.FinalStatus, Summary: final.Summary}, nil
 	}
 	const summary = "本轮诊断中断，未能完成全部检查。已取得的结果保留在过程记录中，执行中的操作结果尚未确认，请勿据此重复执行。"
 	return e.finishChat(ctx, run, latest.Cursor, Result{Status: "failed", Summary: summary}, summary)

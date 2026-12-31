@@ -126,9 +126,32 @@ func TestChatFailureUsesLatestCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine.Config = &config.Config{}
-	result, err = engine.Resume(context.Background(), controlclient.RunClaim{RunID: "run", ClaimGeneration: 2, OwnerType: "session", OwnerID: "session", Skills: json.RawMessage("[]"), Input: json.RawMessage(`{"mode":"general","query":"read"}`)}, controlclient.RunCheckpoint{Cursor: 7, State: json.RawMessage(`{"displayProgress":true}`)})
+	result, err = engine.Resume(context.Background(), controlclient.RunClaim{RunID: "run", ClaimGeneration: 2, OwnerType: "session", OwnerID: "session", Skills: json.RawMessage("[]"), Input: json.RawMessage(`{"mode":"general","query":"read"}`)}, controlclient.RunCheckpoint{Cursor: 7, State: json.RawMessage(`{"displayProgress":true,"pending":{"purpose":"secret"},"messages":[{"role":"user","content":"stale"}]}`)})
 
 	if err != nil || !completed || result.Cursor != 8 || result.Status != "failed" {
 		t.Fatalf("failure not closed: %+v %v", result, err)
+	}
+}
+
+// A checkpoint can commit even when its HTTP response is lost. Failure cleanup
+// must preserve the authoritative final result instead of replacing it.
+func TestChatFailurePreservesCommittedFinalCheckpoint(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Error("attempted to overwrite committed final checkpoint")
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"cursor":9,"revision":1,"checkpoint":{"finalStatus":"succeeded","summary":"complete"}}}`))
+	}))
+	defer server.Close()
+	client, err := controlclient.New(server.URL, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := &GeneralEngine{API: client, Checkpoints: controlapi.RuntimeClient{Origin: server.URL, HTTP: server.Client()}}
+	result, err := engine.failChat(t.Context(), controlclient.RunClaim{RunID: "run", ClaimGeneration: 2}, errors.New("response lost"))
+	if err != nil || result.Status != "succeeded" || result.Cursor != 9 {
+		t.Fatalf("committed result lost: %+v %v", result, err)
 	}
 }
