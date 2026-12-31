@@ -63,6 +63,10 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 	if (checkpoint.Cursor != 0 && !state.DisplayProgress && input.Mode != session.ModeCluster) || result.Status != "" {
 		return Result{}, errors.New("invalid General run checkpoint")
 	}
+	// Display-only checkpoints cannot safely replay a partially executed conversation.
+	if checkpoint.Cursor > 0 && state.DisplayProgress && state.Pending == nil && len(state.Messages) == 0 {
+		return e.failChat(ctx, run, errors.New("conversation checkpoint has no resumable model history"))
+	}
 	cfg, selected, err := service.ResolveConfiguredModel(e.Config, run.ModelID)
 	if err != nil {
 		return Result{Status: "failed", Summary: "当前会话选择的模型不可用。"}, nil
@@ -186,7 +190,7 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 		}
 		continuation, transient, unknown, err = e.resumePlatformTool(ctx, run, state, &resumed)
 		if err != nil {
-			return Result{}, err
+			return e.failChat(ctx, run, err)
 		}
 		maxIterations = max(1, state.Remaining)
 	}
@@ -325,7 +329,7 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 	})
 	answer, _, err := ag.Chat(streamCtx, input.Query)
 	if streamErr != nil {
-		return Result{}, streamErr
+		return e.failChat(ctx, run, streamErr)
 	}
 	if errors.Is(err, agent.ErrToolSuspended) {
 		if suspended.Waiting {
@@ -372,3 +376,16 @@ func (e *GeneralEngine) finishChat(ctx context.Context, run controlclient.RunCla
 type runtimeTextFlow func(sse.Event)
 
 func (f runtimeTextFlow) Emit(_ context.Context, event sse.Event) { f(event) }
+
+// failChat closes the conversation without dispatching or retrying target operations.
+func (e *GeneralEngine) failChat(ctx context.Context, run controlclient.RunClaim, cause error) (Result, error) {
+	if ctx.Err() != nil {
+		return Result{}, cause
+	}
+	latest, err := e.API.ReadCheckpoint(ctx, rand.Text(), run.RunID, run.ClaimGeneration)
+	if err != nil {
+		return Result{}, err
+	}
+	const summary = "本轮诊断中断，未能完成全部检查。已取得的结果保留在过程记录中，执行中的操作结果尚未确认，请勿据此重复执行。"
+	return e.finishChat(ctx, run, latest.Cursor, Result{Status: "failed", Summary: summary}, summary)
+}

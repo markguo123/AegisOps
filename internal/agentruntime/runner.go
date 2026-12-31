@@ -98,6 +98,11 @@ func (r *Runner) Poll(ctx context.Context) (bool, error) {
 		return true, context.Cause(runCtx)
 	}
 	result, err := r.engine.Resume(runCtx, *claim, checkpoint)
+	if err != nil && runCtx.Err() == nil {
+		if chat, ok := r.engine.(*GeneralEngine); ok && claim.OwnerType == "session" {
+			result, err = chat.failChat(runCtx, *claim, err)
+		}
+	}
 	if err != nil {
 		return true, err
 	}

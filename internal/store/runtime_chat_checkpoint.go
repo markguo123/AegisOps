@@ -155,10 +155,35 @@ func (s *dbStore) completeRuntimeChatTurn(ctx context.Context, tx *sql.Tx, runID
 	e := sse.NewEvent(sessionID, turnID, sse.EventTurnStatus, sse.TurnStatusData{
 		TurnID: turnID, SessionID: sessionID, Input: runtimeChatTextRedactor.Redact(input), Status: state, Error: reason, FinishedAt: &now,
 	})
-	if _, _, err := appendChatEvents(ctx, tx, sessionID, head, []sse.Event{e}, now); err != nil {
+	commit := ChatCommit{SessionID: sessionID}
+	events := []sse.Event{e}
+	items, err := readSnapshotItems(ctx, tx, sessionID, []string{turnID})
+	if err != nil {
 		return err
 	}
-	return advanceChatHead(ctx, tx, sessionID, head+1, now)
+	for _, item := range items {
+		if tool := item.Tool; tool != nil && (tool.Status == sse.ToolRunning || tool.Status == sse.ToolStarted) {
+			tool.Status = sse.ToolUnknown
+			tool.Error = "本轮已结束，未取得该调用的最终回执"
+			tool.FinishedAt = &now
+			commit.Tools = append(commit.Tools, tool)
+			events = append(events, sse.NewEvent(sessionID, turnID, sse.EventToolUpdated, sse.ToolUpdatedData{Tool: tool}))
+		}
+		if m := item.Message; m != nil && m.Status == sse.MessageStreaming {
+			m.Status = sse.MessageInterrupted
+			m.Error = "本轮已结束，部分输出未完成"
+			commit.Messages = append(commit.Messages, m)
+			events = append(events, sse.NewEvent(sessionID, turnID, sse.EventMessageFailed, sse.MessageFailedData{Message: m, Code: "PROCESS_INTERRUPTED"}))
+		}
+	}
+	_, revisions, err := appendChatEvents(ctx, tx, sessionID, head, events, now)
+	if err != nil {
+		return err
+	}
+	if err := upsertChatObjects(ctx, tx, s.dialect, commit, revisions, head, now); err != nil {
+		return err
+	}
+	return advanceChatHead(ctx, tx, sessionID, head+uint64(len(events)), now)
 }
 
 func (s *dbStore) runtimeProgress(ctx context.Context, tx *sql.Tx, sid, tid, run string, head uint64, in RuntimeChatText, now time.Time) error {
@@ -169,6 +194,9 @@ func (s *dbStore) runtimeProgress(ctx context.Context, tx *sql.Tx, sid, tid, run
 	}
 	if in.Complete || in.Text != "" {
 		return ErrRunClaimConflict
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE turns SET status='running',updated_at=? WHERE id=? AND session_id=? AND status IN ('pending','running','waiting')", now, tid, sid); err != nil {
+		return err
 	}
 	var input string
 	if err := tx.QueryRowContext(ctx, "SELECT input FROM turns WHERE id=? AND session_id=?", tid, sid).Scan(&input); err != nil {

@@ -1,6 +1,10 @@
 package cli
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -83,5 +87,35 @@ func TestGatewayConfigValidationAcceptsMatchingConfig(t *testing.T) {
 	cfg.Platform.Internal.Names = []string{"api.aegisops.internal", "gateway.aegisops.internal"}
 	if err := validateGatewayConfig(cfg.Platform.Gateway, cfg.Platform.Internal); err != nil {
 		t.Fatalf("valid gateway config rejected: %v", err)
+	}
+}
+
+func TestGatewayNativeTLSKeepsVerifiedChains(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	transport := verifiedWorkloadTransport(roots, tls.Certificate{}, "")
+	defer transport.CloseIdleConnections()
+	req, _ := http.NewRequest("GET", server.URL, nil)
+	response, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.TLS == nil || len(response.TLS.VerifiedChains) == 0 {
+		t.Fatal("Gateway authority cannot verify native TLS chain")
+	}
+	untrusted := verifiedWorkloadTransport(x509.NewCertPool(), tls.Certificate{}, "")
+	defer untrusted.CloseIdleConnections()
+	if r, err := untrusted.RoundTrip(req); err == nil {
+		r.Body.Close()
+		t.Fatal("untrusted API accepted")
+	}
+	wrongName := verifiedWorkloadTransport(roots, tls.Certificate{}, "wrong.invalid")
+	defer wrongName.CloseIdleConnections()
+	if r, err := wrongName.RoundTrip(req); err == nil {
+		r.Body.Close()
+		t.Fatal("wrong API hostname accepted")
 	}
 }

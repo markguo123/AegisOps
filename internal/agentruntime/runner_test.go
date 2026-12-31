@@ -3,6 +3,9 @@ package agentruntime
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"github.com/k8s-ai/k8s-ai/internal/config"
+	"github.com/k8s-ai/k8s-ai/internal/controlapi"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -89,5 +92,43 @@ func TestRuntimeRecoversCheckpointBeforeCompleting(t *testing.T) {
 				t.Fatalf("runtime calls %v, want %v", paths, want)
 			}
 		})
+	}
+}
+
+func TestChatFailureUsesLatestCursor(t *testing.T) {
+	var completed bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			_, _ = w.Write([]byte(`{"data":{"cursor":7,"revision":1,"checkpoint":{}}}`))
+			return
+		}
+		var body struct {
+			ExpectedCursor int64
+			ChatText       struct {
+				Text     string
+				Complete bool
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		completed = body.ExpectedCursor == 7 && body.ChatText.Complete && body.ChatText.Text != ""
+		_, _ = w.Write([]byte(`{"data":{"cursor":8}}`))
+	}))
+	defer server.Close()
+	client, err := controlclient.New(server.URL, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := &GeneralEngine{API: client, Checkpoints: controlapi.RuntimeClient{Origin: server.URL, HTTP: server.Client()}}
+	result, err := engine.failChat(context.Background(), controlclient.RunClaim{RunID: "run", ClaimGeneration: 2}, errors.New("private diagnostic"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.Config = &config.Config{}
+	result, err = engine.Resume(context.Background(), controlclient.RunClaim{RunID: "run", ClaimGeneration: 2, OwnerType: "session", OwnerID: "session", Skills: json.RawMessage("[]"), Input: json.RawMessage(`{"mode":"general","query":"read"}`)}, controlclient.RunCheckpoint{Cursor: 7, State: json.RawMessage(`{"displayProgress":true}`)})
+
+	if err != nil || !completed || result.Cursor != 8 || result.Status != "failed" {
+		t.Fatalf("failure not closed: %+v %v", result, err)
 	}
 }

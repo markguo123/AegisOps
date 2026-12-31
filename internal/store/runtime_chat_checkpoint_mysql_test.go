@@ -78,11 +78,15 @@ func TestRuntimeChatCheckpointMySQL(t *testing.T) {
 	if len(progress) != 4 || progress[1].EventType != sse.EventToolUpdated || progress[3].EventType != sse.EventToolUpdated {
 		t.Fatal("missing progress replay")
 	}
-	_, err = db.CompleteRunRequest(ctx, key("end"), claim.Fence, 4, "succeeded", "done", nil)
+	input.ExpectedCursor = 4
+	input.ChatText = &RuntimeChatText{MessageID: "m", PartID: "p", Activity: sse.ActivityExecuting, Tool: &sse.ToolCall{ToolCallID: "unfinished", Name: "get", Status: sse.ToolRunning}}
+	_, err = db.WriteRunCheckpointOptions(ctx, key("unfinished"), claim.Fence, input)
+	must(err)
+	_, err = db.CompleteRunRequest(ctx, key("end"), claim.Fence, 5, "succeeded", "done", nil)
 	must(err)
 	finished, err := db.ChatSnapshot(ctx, "runtime-chat", 10)
 	must(err)
-	if len(finished.Turns) != 1 || finished.Turns[0].Status != sse.TurnDone || finished.Cursor != 7 {
+	if len(finished.Turns) != 1 || finished.Turns[0].Status != sse.TurnDone || finished.Cursor != 10 || len(finished.Items) != 3 || finished.Items[2].Tool.Status != sse.ToolUnknown {
 		t.Fatalf("terminal checkpoint not published: %+v", finished)
 	}
 }
