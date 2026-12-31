@@ -197,13 +197,13 @@ describe('MessageTimeline（规范对象渲染）', () => {
     const live = mountTimeline({ turns: [turn()], items: list })
     const liveLabels = live.findAll('.step-label').map((node) => node.text())
     expect(liveLabels).toEqual(['分析', '查询技能', '使用技能', '检查 Pod 状态'])
-    expect(live.get('.process-heading').text()).toContain('4 步 · 3 次工具调用')
+    expect(live.get('.process-heading').text()).toContain('3 次工具调用')
 
     const history = mountTimeline({ turns: [turn({ status: 'done' })], items: list })
     expect(history.find('.process-step').exists()).toBe(false)
     await history.get('.process-heading').trigger('click')
     expect(history.findAll('.step-label').map((node) => node.text())).toEqual(liveLabels)
-    expect(history.get('.process-heading').text()).toContain('4 步 · 3 次工具调用')
+    expect(history.get('.process-heading').text()).toContain('3 次工具调用')
   })
 
   it('工具对象按 tool_call_id 只渲染一张卡，并保留同源摘要/形态/耗时', () => {

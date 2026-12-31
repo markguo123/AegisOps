@@ -60,6 +60,9 @@ type streamRedactor struct {
 	pending strings.Builder
 }
 
+// NewStreamRedactor shares the chat writer's cross-chunk redaction with Runtime.
+func NewStreamRedactor() *streamRedactor { return newStreamRedactor() }
+
 func newStreamRedactor() *streamRedactor { return &streamRedactor{} }
 
 // openSecretRe 匹配“已开始但可能未结束”的敏感字段/凭据前缀。

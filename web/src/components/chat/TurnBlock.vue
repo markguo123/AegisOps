@@ -70,6 +70,10 @@ const statusType = computed<'primary' | 'success' | 'danger' | 'warning' | 'info
 })
 
 const statusLabel = computed(() => {
+  if (['running', 'pending'].includes(props.turn.status) &&
+      props.turn.items.some(item => item.type === 'approval' && item.data.decision === 'pending')) {
+    return '等待确认'
+  }
   switch (props.turn.status) {
     case 'running':
       return activityText.value || '运行中'
@@ -141,7 +145,7 @@ const groups = computed(() => {
     // §12.3：update_plan 是任务进度展示协议，不是排查步骤，不进「查看过程」计数。
     if (item.type === 'tool' && item.data.name === 'update_plan') continue
     const process = item.type === 'tool' || item.type === 'reasoning' ||
-      (item.type === 'report' && item.data.purpose !== 'final')
+      (item.type === 'report' && item.data.purpose !== 'final' && !item.data.streaming)
     const previous = result[result.length - 1]
     if (process && previous?.process) previous.items.push(item)
     else result.push({ key: item.data.key, process, items: [item] })

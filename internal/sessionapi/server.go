@@ -941,6 +941,8 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if !catchUp() {
 		return
 	}
+	poll := time.NewTicker(time.Second)
+	defer poll.Stop()
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	for {
@@ -964,6 +966,10 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if bytes.HasPrefix(frame, []byte("event: stream.delta\n")) && !write(frame) {
+				return
+			}
+		case <-poll.C:
+			if !catchUp() {
 				return
 			}
 		case <-heartbeat.C:

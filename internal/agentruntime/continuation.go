@@ -11,17 +11,18 @@ import (
 )
 
 type generalState struct {
-	FinalStatus  string                   `json:"finalStatus,omitempty"`
-	Summary      string                   `json:"summary,omitempty"`
-	ApprovalID   string                   `json:"approvalId,omitempty"`
-	Pending      *tools.DeferredExecution `json:"pending,omitempty"`
-	Call         llm.ToolCall             `json:"call,omitempty"`
-	Messages     []llm.Message            `json:"messages,omitempty"`
-	UnknownWrite bool                     `json:"unknownWrite,omitempty"`
-	Remaining    int                      `json:"remaining,omitempty"`
+	DisplayProgress bool                     `json:"displayProgress,omitempty"`
+	FinalStatus     string                   `json:"finalStatus,omitempty"`
+	Summary         string                   `json:"summary,omitempty"`
+	ApprovalID      string                   `json:"approvalId,omitempty"`
+	Pending         *tools.DeferredExecution `json:"pending,omitempty"`
+	Call            llm.ToolCall             `json:"call,omitempty"`
+	Messages        []llm.Message            `json:"messages,omitempty"`
+	UnknownWrite    bool                     `json:"unknownWrite,omitempty"`
+	Remaining       int                      `json:"remaining,omitempty"`
 }
 
-func (e *GeneralEngine) resumePlatformTool(ctx context.Context, run controlclient.RunClaim, state generalState) ([]llm.Message, *tools.ToolResult, bool, error) {
+func (e *GeneralEngine) resumePlatformTool(ctx context.Context, run controlclient.RunClaim, state generalState, receipt *tools.ToolResult) ([]llm.Message, *tools.ToolResult, bool, error) {
 	p := controlclient.RunExecutionProposal{ApprovalID: state.Pending.ApprovalID, ExecutionID: state.Pending.ExecutionID, SpecDigest: state.Pending.SpecDigest}
 	var transient *tools.ToolResult
 	var result tools.ToolResult
@@ -64,6 +65,7 @@ func (e *GeneralEngine) resumePlatformTool(ctx context.Context, run controlclien
 	if err != nil {
 		return nil, nil, unknown, err
 	}
+	*receipt = result
 	text, _ := tools.MarshalSafe(result, 256<<10)
 	messages := append([]llm.Message(nil), state.Messages...)
 	answered := map[string]bool{}

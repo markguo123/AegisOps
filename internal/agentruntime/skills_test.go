@@ -15,10 +15,12 @@ import (
 )
 
 type skillTestCheckpointer struct {
-	text store.RuntimeChatText
+	progress []store.RuntimeChatText
+	text     store.RuntimeChatText
 }
 
 func (c *skillTestCheckpointer) WriteChatCheckpoint(_ context.Context, _, _ string, _, cursor int64, _ json.RawMessage, text store.RuntimeChatText) (int64, error) {
+	c.progress = append(c.progress, text)
 	c.text = text
 	return cursor + 1, nil
 }
@@ -83,7 +85,10 @@ func TestExplicitSkillReachesRuntimeModel(t *testing.T) {
 			if !available {
 				wantStatus, wantText = "failed", "selected Skill disabled"
 			}
-			if err != nil || result.Status != wantStatus || result.Cursor != 1 || checkpoints.text.Text != wantText || !checkpoints.text.Complete {
+			if available && (len(checkpoints.progress) < 3 || checkpoints.progress[0].Activity == "" || checkpoints.progress[len(checkpoints.progress)-2].Complete || checkpoints.progress[len(checkpoints.progress)-2].Text == "") {
+				t.Fatal("missing activity or intermediate answer")
+			}
+			if err != nil || result.Status != wantStatus || result.Cursor != int64(len(checkpoints.progress)) || checkpoints.text.Text != wantText || !checkpoints.text.Complete {
 				t.Fatalf("result = %+v, text = %+v, err = %v", result, checkpoints.text, err)
 			}
 		})

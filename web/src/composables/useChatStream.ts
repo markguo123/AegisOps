@@ -155,6 +155,10 @@ export function useChatStream() {
         return
       case 'event': {
         const result = applyChatEvent(state.value, frame.event)
+        if (result.state.cursor > state.value.cursor && frame.event.event_type === 'message.started') {
+          // A cumulative Runtime checkpoint supersedes the previous preview.
+          previews.value = []
+        }
         state.value = result.state
         if (result.needSync) {
           // 缺口：中止当前连接并从最后已应用游标重新订阅（异步，避免在帧回调里重入）。

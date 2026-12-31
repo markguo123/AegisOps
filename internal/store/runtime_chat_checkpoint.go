@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -18,11 +20,13 @@ var runtimeChatTextRedactor = security.NewRedactor()
 // RuntimeChatText is a cumulative safe text checkpoint, using the same part
 // indexes as transient deltas. It is committed with the run checkpoint.
 type RuntimeChatText struct {
-	MessageID string `json:"messageId"`
-	PartID    string `json:"partId"`
-	LastIndex int    `json:"lastIndex"`
-	Text      string `json:"text"`
-	Complete  bool   `json:"complete,omitempty"`
+	Activity  sse.Activity  `json:"activity,omitempty"`
+	Tool      *sse.ToolCall `json:"tool,omitempty"`
+	MessageID string        `json:"messageId"`
+	PartID    string        `json:"partId"`
+	LastIndex int           `json:"lastIndex"`
+	Text      string        `json:"text"`
+	Complete  bool          `json:"complete,omitempty"`
 }
 
 func (s *dbStore) checkpointChatText(ctx context.Context, tx *sql.Tx, runID, sessionID string, in RuntimeChatText, now time.Time) error {
@@ -43,6 +47,9 @@ func (s *dbStore) checkpointChatText(ctx context.Context, tx *sql.Tx, runID, ses
 	if err != nil {
 		return err
 	}
+	if in.Activity != "" || in.Tool != nil {
+		return s.runtimeProgress(ctx, tx, sessionID, turnID, runID, head, in, now)
+	}
 	message := &sse.Message{MessageID: in.MessageID, TurnID: turnID, InvocationID: runID, Role: "assistant",
 		Purpose: sse.PurposePending, Status: sse.MessageStreaming,
 		Parts: []sse.Part{{PartID: in.PartID, Type: sse.PartText, Text: runtimeChatTextRedactor.Redact(in.Text), LastIndex: in.LastIndex}},
@@ -54,10 +61,13 @@ func (s *dbStore) checkpointChatText(ctx context.Context, tx *sql.Tx, runID, ses
 		var old sse.Message
 		if kind != string(sse.ItemMessage) || json.Unmarshal(raw, &old) != nil || old.InvocationID != runID || old.TurnID != turnID ||
 			old.Status != sse.MessageStreaming || len(old.Parts) != 1 || old.Parts[0].PartID != in.PartID ||
-			old.Parts[0].LastIndex > in.LastIndex {
+			(!in.Complete && old.Parts[0].LastIndex > in.LastIndex) {
 			return ErrRunClaimConflict
 		}
 		message.ItemOrder = old.ItemOrder
+		if in.Complete && message.Parts[0].LastIndex < old.Parts[0].LastIndex {
+			message.Parts[0].LastIndex = old.Parts[0].LastIndex
+		}
 	} else if errors.Is(err, sql.ErrNoRows) {
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(item_order),0)+1 FROM chat_items WHERE session_id=?`, sessionID).Scan(&message.ItemOrder); err != nil {
 			return err
@@ -149,4 +159,80 @@ func (s *dbStore) completeRuntimeChatTurn(ctx context.Context, tx *sql.Tx, runID
 		return err
 	}
 	return advanceChatHead(ctx, tx, sessionID, head+1, now)
+}
+
+func (s *dbStore) runtimeProgress(ctx context.Context, tx *sql.Tx, sid, tid, run string, head uint64, in RuntimeChatText, now time.Time) error {
+	switch in.Activity {
+	case sse.ActivityChecking, sse.ActivityGenerating, sse.ActivityExecuting, sse.ActivityVerifying:
+	default:
+		return ErrRunClaimConflict
+	}
+	if in.Complete || in.Text != "" {
+		return ErrRunClaimConflict
+	}
+	var input string
+	if err := tx.QueryRowContext(ctx, "SELECT input FROM turns WHERE id=? AND session_id=?", tid, sid).Scan(&input); err != nil {
+		return err
+	}
+	events := []sse.Event{sse.NewEvent(sid, tid, sse.EventTurnStatus, sse.TurnStatusData{SessionID: sid, TurnID: tid, Input: runtimeChatTextRedactor.Redact(input), Status: sse.TurnRunning, Activity: in.Activity})}
+	commit := ChatCommit{SessionID: sid}
+	if t := in.Tool; t != nil {
+		if t.ToolCallID == "" || t.Name == "" {
+			return ErrRunClaimConflict
+		}
+		switch t.Status {
+		case sse.ToolRunning, sse.ToolDenied, sse.ToolUnknown, sse.ToolFailed, sse.ToolSucceeded:
+		default:
+			return ErrRunClaimConflict
+		}
+		clean := runtimeChatTextRedactor.Redact
+		id := fmt.Sprintf("rt-%x", sha256.Sum256([]byte(run+"\x00"+t.ToolCallID)))
+		tool := &sse.ToolCall{ToolCallID: id, TurnID: tid, Name: clean(t.Name), StartedAt: &now}
+		var raw []byte
+		err := tx.QueryRowContext(ctx, "SELECT payload FROM chat_items WHERE session_id=? AND item_id=? AND turn_id=? AND item_type=?", sid, id, tid, string(sse.ItemTool)).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(item_order),0)+1 FROM chat_items WHERE session_id=?", sid).Scan(&tool.ItemOrder); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		} else if json.Unmarshal(raw, tool) != nil || tool.Name != clean(t.Name) {
+			return ErrRunClaimConflict
+		}
+		if t.Params != "" {
+			tool.Params = RedactJSONPayload(t.Params)
+		}
+		if t.Risk != "" {
+			tool.Risk = clean(t.Risk)
+		}
+		tool.Status = t.Status
+		if t.Status != sse.ToolRunning {
+			ok := t.Status == sse.ToolSucceeded
+			tool.Ok = &ok
+			tool.FinishedAt = &now
+			tool.Result = clean(t.Result)
+			tool.Summary = clean(t.Summary)
+			tool.Command = clean(t.Command)
+			tool.ResultClass = clean(t.ResultClass)
+			tool.ErrorCode = clean(t.ErrorCode)
+			tool.ExitCode = t.ExitCode
+			if tool.StartedAt != nil {
+				tool.DurationMs = now.Sub(*tool.StartedAt).Milliseconds()
+			}
+		}
+		events = append(events, sse.NewEvent(sid, tid, sse.EventToolUpdated, sse.ToolUpdatedData{Tool: tool}))
+		commit.Tools = []*sse.ToolCall{tool}
+	}
+	_, rev, err := appendChatEvents(ctx, tx, sid, head, events, now)
+	if err != nil {
+		return err
+	}
+	if err := upsertChatObjects(ctx, tx, s.dialect, commit, rev, head, now); err != nil {
+		return err
+	}
+	next := head + uint64(len(events))
+	if err := advanceChatHead(ctx, tx, sid, next, now); err != nil {
+		return err
+	}
+	return pruneChatEvents(ctx, tx, sid, next, now)
 }
