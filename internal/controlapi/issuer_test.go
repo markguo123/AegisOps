@@ -81,3 +81,58 @@ func TestWorkloadIssuerLifecycle(t *testing.T) {
 		t.Fatal("revoked enrollment renewed")
 	}
 }
+
+func TestGatewayIdentityRenewalAudience(t *testing.T) {
+	f := newFixture(t)
+	registry := f.store.(store.WorkloadIdentityStore)
+	issuer := WorkloadIssuer{Registry: registry, CA: f.ca, Signer: f.caKey, TrustDomain: "test.internal"}
+	ctx := context.Background()
+	enrollment, secret, err := issuer.CreateEnrollment(ctx, "gateway", "tool-executor", "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	csr, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+	cert, err := issuer.Enroll(ctx, enrollment.ID, secret, csr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(cert)
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := New(f.ledger, Config{ClientCAs: f.h.ca, TrustDomain: "test.internal", CertificateActive: registry.WorkloadCertificateActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest("POST", "https://internal/internal/v1/workloads/"+enrollment.ID+"/certificates/renew", nil)
+	request.TLS = &tls.ConnectionState{HandshakeComplete: true, PeerCertificates: []*x509.Certificate{leaf, f.ca}, VerifiedChains: [][]*x509.Certificate{{leaf, f.ca}}}
+	if _, err := handler.identity(request); err != nil {
+		t.Fatalf("Gateway renewal rejected: %v", err)
+	}
+	for _, path := range []string{"/internal/v1/executions/claims", "/internal/v1/workloads/" + enrollment.ID + "/serving-certificates"} {
+		other := request.Clone(ctx)
+		other.URL.Path = path
+		if _, err := handler.identity(other); err != errWrongAudience {
+			t.Fatalf("Gateway business access accepted: %v", err)
+		}
+	}
+	wrong, wrongSecret, err := issuer.CreateEnrollment(ctx, "gateway", "tool-executor", "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = wrongSecret
+	if _, err := issuer.Renew(request, wrong.ID, csr); err == nil {
+		t.Fatal("renewed another enrollment")
+	}
+	if _, err := issuer.Renew(request, enrollment.ID, csr); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RevokeWorkloadEnrollment(ctx, enrollment.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handler.identity(request); err != errUnauthenticated {
+		t.Fatalf("revoked certificate accepted: %v", err)
+	}
+}
