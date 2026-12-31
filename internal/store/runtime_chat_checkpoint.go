@@ -20,13 +20,27 @@ var runtimeChatTextRedactor = security.NewRedactor()
 // RuntimeChatText is a cumulative safe text checkpoint, using the same part
 // indexes as transient deltas. It is committed with the run checkpoint.
 type RuntimeChatText struct {
-	Activity  sse.Activity  `json:"activity,omitempty"`
-	Tool      *sse.ToolCall `json:"tool,omitempty"`
-	MessageID string        `json:"messageId"`
-	PartID    string        `json:"partId"`
-	LastIndex int           `json:"lastIndex"`
-	Text      string        `json:"text"`
-	Complete  bool          `json:"complete,omitempty"`
+	// Message is an in-process carrier. The HTTP adapter sends chatMessage,
+	// mutually exclusive with the legacy chatText field.
+	Message   *RuntimeChatMessage `json:"-"`
+	NoMessage bool                `json:"-"`
+	Activity  sse.Activity        `json:"activity,omitempty"`
+	Tool      *sse.ToolCall       `json:"tool,omitempty"`
+	MessageID string              `json:"messageId"`
+	PartID    string              `json:"partId"`
+	LastIndex int                 `json:"lastIndex"`
+	Text      string              `json:"text"`
+	Complete  bool                `json:"complete,omitempty"`
+}
+
+// RuntimeChatMessage contains only model-authored display fields. Ownership,
+// turn, invocation, order and revision are assigned by the API transaction.
+type RuntimeChatMessage struct {
+	Version   int                `json:"version"`
+	MessageID string             `json:"messageId"`
+	Purpose   sse.MessagePurpose `json:"purpose"`
+	Status    sse.MessageStatus  `json:"status"`
+	Parts     []sse.Part         `json:"parts"`
 }
 
 func (s *dbStore) checkpointChatText(ctx context.Context, tx *sql.Tx, runID, sessionID string, in RuntimeChatText, now time.Time) error {
@@ -77,6 +91,9 @@ func (s *dbStore) checkpointChatText(ctx context.Context, tx *sql.Tx, runID, ses
 	}
 	event := sse.NewEvent(sessionID, turnID, sse.EventMessageStarted, sse.MessageStartedData{Message: message})
 	if in.Complete {
+		if err := ensureRuntimeFinalUnique(ctx, tx, sessionID, turnID); err != nil {
+			return err
+		}
 		message.Status, message.Purpose = sse.MessageCompleted, sse.PurposeFinal
 		event = sse.NewEvent(sessionID, turnID, sse.EventMessageCompleted, sse.MessageCompletedData{Message: message})
 	}

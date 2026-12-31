@@ -222,3 +222,7 @@ Gateway 的升级入口调用已锁定的 Kubernetes apimachinery v0.36.3 `pkg/u
 - 内部复用 cmdplan 的完整命令 AST 与受限过滤、executor 受控 argv/UID-RV/Apply/Verify、manifestx 与创建 CodeGuard、原 Secret 读取及比较工具、ModelOnly/精确值脱敏、密码输入卡和执行账。新代码仅承载远程接入和已批准的逐请求准入。
 - 沿用固定依赖 mvdan.cc/sh/v3 v3.14.1、client-go v0.36.3 的公开接口。服务端 dry-run 与原子 Create 使用 Kubernetes 原生 API，未 fork 或提取上游源码。
 - Secret 当轮密文交付调用现有 golang.org/x/crypto v0.57.0 的 nacl/box.GenerateKey、SealAnonymous、OpenAnonymous。沿用上游 BSD 许可与原版依赖，未修改或复制加密实现；用户输入静态加密复用现有 cluster.Cipher。没有新增部署依赖。
+
+### S3-04F / 1.5-R 内部复用
+
+Runtime 多消息投影复用本项目 Agent Flow、SSE Message / Part、service.NewStreamRedactor 及其跨分片测试语义、现有 Chat 事务与模型历史写入。结果端点沿用 decodeLimit、控制客户端、执行账、受控输出引用和幂等回执；没有新增上游依赖、Fork 或并行执行机制。

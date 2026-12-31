@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"log/slog"
 
 	"slices"
 	"strings"
@@ -43,6 +44,8 @@ type GeneralEngine struct {
 	budgetStarted  time.Time
 	budgetDeadline time.Time
 	budgetUsed     time.Duration
+	previewSeq     uint64
+	finalMessage   bool
 }
 
 func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, checkpoint controlclient.RunCheckpoint) (Result, error) {
@@ -118,6 +121,7 @@ func (e *GeneralEngine) resume(ctx context.Context, run controlclient.RunClaim, 
 	if err != nil {
 		return Result{Status: "failed", Summary: "当前会话选择的模型不可用。"}, nil
 	}
+	slog.Info("Runtime model profile selected", "run_id", run.RunID, "generation", run.ClaimGeneration, "profile_id", selected, "stream", cfg.LLM.Stream, "context_window", cfg.Agent.ContextWindow, "max_output", cfg.LLM.MaxTokens)
 	client := llm.New(llm.Options{
 		Endpoint: cfg.LLM.Endpoint, APIKey: cfg.LLM.APIKey, Model: cfg.LLM.Model,
 		Temperature: cfg.LLM.Temperature, MaxTokens: cfg.LLM.MaxTokens, Timeout: cfg.LLM.Timeout,
@@ -282,17 +286,16 @@ func (e *GeneralEngine) resume(ctx context.Context, run controlclient.RunClaim, 
 		writeProgress(sse.ActivityChecking, &sse.ToolCall{ToolCallID: state.Call.ID, Name: state.Call.Name, Status: status, ResultClass: tools.ResultClass(view), Result: resumed.Text, ErrorCode: resumed.ErrorCode, ExitCode: view.ExitCode, Command: view.Command})
 	}
 	var activity sse.Activity
-	var lastWrite time.Time
-	var streamText string
-	redactor := service.NewStreamRedactor()
-	var sent string
-	var lastPreview time.Time
-	publisher, _ := e.Checkpoints.(interface {
-		PublishDelta(context.Context, string, int64, uint64, sse.MessageDeltaData) error
+	messageFlow := newRuntimeMessageFlow(e, run, func(eventCtx context.Context, text store.RuntimeChatText) error {
+		writeCtx, cancel := context.WithTimeout(eventCtx, 10*time.Second)
+		defer cancel()
+		progressState.ActiveMillis = e.activeMillis()
+		raw, err := json.Marshal(progressState)
+		if err == nil {
+			checkpoint.Cursor, err = e.Checkpoints.WriteChatCheckpoint(writeCtx, run.RunID, rand.Text(), run.ClaimGeneration, checkpoint.Cursor, raw, text)
+		}
+		return err
 	})
-	var previewSeq uint64
-	var previewIndex int
-	textParts := map[string]bool{}
 	flow := runtimeTextFlow(func(eventCtx context.Context, event sse.Event) {
 		progressCtx = eventCtx
 		if streamErr != nil {
@@ -312,62 +315,11 @@ func (e *GeneralEngine) resume(ctx context.Context, run controlclient.RunClaim, 
 				}
 				writeProgress(activity, data.Tool)
 			}
-		case sse.MessageStartedData:
-			for _, part := range data.Message.Parts {
-				if part.Type == sse.PartText {
-					textParts[part.PartID] = true
-				}
-			}
-		case sse.MessageDeltaData:
-			if !textParts[data.PartID] {
-				return
-			}
-			safe, err := redactor.Push(data.Delta)
-			if err != nil {
+		default:
+			if err := messageFlow.emit(eventCtx, event); err != nil {
 				streamErr = err
 				stopStream()
-				return
 			}
-			if len(streamText)+len(safe) > 256<<10 {
-				streamErr = errors.New("runtime answer exceeds checkpoint limit")
-				stopStream()
-				return
-			}
-			if safe == "" {
-				return
-			}
-			streamText += safe
-			if time.Since(lastWrite) < 750*time.Millisecond {
-				if publisher != nil && time.Since(lastPreview) >= 100*time.Millisecond && len(streamText)-len(sent) <= 4096 {
-					previewSeq++
-					previewCtx, cancel := context.WithTimeout(eventCtx, 500*time.Millisecond)
-					err := publisher.PublishDelta(previewCtx, run.RunID, run.ClaimGeneration, previewSeq, sse.MessageDeltaData{MessageID: "answer-" + run.RunID, PartID: "text-" + run.RunID, Index: previewIndex, Delta: streamText[len(sent):]})
-					cancel()
-					if err != nil {
-						publisher = nil
-					}
-					previewIndex++
-					sent = streamText
-					lastPreview = time.Now()
-				}
-				return
-			}
-			writeCtx, cancel := context.WithTimeout(eventCtx, 10*time.Second)
-			defer cancel()
-			progressState.ActiveMillis = e.activeMillis()
-			raw, err := json.Marshal(progressState)
-			if err == nil {
-				checkpoint.Cursor, err = e.Checkpoints.WriteChatCheckpoint(writeCtx, run.RunID, rand.Text(), run.ClaimGeneration, checkpoint.Cursor, raw,
-					store.RuntimeChatText{MessageID: "answer-" + run.RunID, PartID: "text-" + run.RunID, Text: security.NewRedactor().Redact(streamText), LastIndex: previewIndex})
-			}
-			if err != nil {
-				streamErr = err
-				stopStream()
-				return
-			}
-			sent = streamText
-			lastPreview = time.Now()
-			lastWrite = lastPreview
 		}
 	})
 	ag := agent.New(agent.Options{
@@ -427,6 +379,7 @@ func (e *GeneralEngine) finishChat(ctx context.Context, run controlclient.RunCla
 	text := store.RuntimeChatText{
 		MessageID: "answer-" + run.RunID, PartID: "text-" + run.RunID,
 		Text: answer, Complete: true,
+		NoMessage: e.finalMessage,
 	}
 	result.Cursor, err = e.Checkpoints.WriteChatCheckpoint(ctx, run.RunID, rand.Text(), run.ClaimGeneration, cursor, raw, text)
 	return result, err

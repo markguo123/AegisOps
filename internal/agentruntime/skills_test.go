@@ -99,8 +99,8 @@ func TestExplicitSkillReachesRuntimeModel(t *testing.T) {
 			if !available {
 				wantStatus, wantText = "failed", "selected Skill disabled"
 			}
-			if available && (len(checkpoints.progress) < 3 || checkpoints.progress[0].Activity == "" || checkpoints.progress[len(checkpoints.progress)-2].Complete || checkpoints.progress[len(checkpoints.progress)-2].Text == "") {
-				t.Fatal("missing activity or intermediate answer")
+			if available && (len(checkpoints.progress) < 3 || checkpoints.progress[0].Activity == "" || !checkpoints.progress[len(checkpoints.progress)-2].Complete || checkpoints.progress[len(checkpoints.progress)-2].Text != "runtime reply" || !checkpoints.text.NoMessage) {
+				t.Fatal("missing activity, completed model message or final state checkpoint")
 			}
 			if err != nil || result.Status != wantStatus || result.Cursor != int64(len(checkpoints.progress)) || checkpoints.text.Text != wantText || !checkpoints.text.Complete {
 				t.Fatalf("result = %+v, text = %+v, err = %v", result, checkpoints.text, err)

@@ -17,6 +17,10 @@ import (
 
 const responseLimit = 2 << 20
 
+const MaxResultRequestBytes = 512 << 10
+
+var ErrResultOutputLimit = errors.New("execution result exceeds output limit")
+
 type Client struct {
 	origin url.URL
 	http   http.Client
@@ -256,7 +260,22 @@ func (c *Client) Result(ctx context.Context, key, executionID string, result Res
 	if !workloadidentity.Identifier(result.ID) || !json.Valid(result.Summary) {
 		return errors.New("invalid execution result binding")
 	}
+	if err := ValidateResultSize(result); err != nil {
+		return err
+	}
 	return c.executionCommand(ctx, key, executionID, result.Generation, "results", result)
+}
+
+// ValidateResultSize measures the actual JSON envelope, including escaping.
+func ValidateResultSize(result Result) error {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	if len(raw) > MaxResultRequestBytes {
+		return ErrResultOutputLimit
+	}
+	return nil
 }
 
 func (c *Client) Reconcile(ctx context.Context, key, executionID string, generation int64, dispatchID, conclusion string, observations []Observation, evidence []string) error {

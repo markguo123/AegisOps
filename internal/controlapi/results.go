@@ -21,7 +21,7 @@ func (h *Handler) recordResult(w http.ResponseWriter, r *http.Request, identity 
 		EvidenceRefs []string        `json:"evidenceRefs"`
 		OutputRef    string          `json:"outputRef,omitempty"`
 	}
-	if !decode(w, r, &input) {
+	if !decodeLimit(w, r, &input, 512<<10) {
 		return
 	}
 	if input.Generation <= 0 || !token(input.ResultID) || !json.Valid(input.Summary) || input.OutputRef != "" && !token(input.OutputRef) {

@@ -280,12 +280,13 @@ func (w *Worker) executeClaim(ctx context.Context, claim store.CanonicalExecutio
 	}
 	result := makeResult(dispatchID, outcome, err)
 	result.OutputRef = outputRef
+	result = w.boundResult(ctx, claim.Fence, result)
 	for attempt := range 3 {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		_, err = w.store.SubmitExecutionResult(ctx, claim.Fence, result)
-		if err == nil || errors.Is(err, store.ErrExecutionClaimConflict) || errors.Is(err, store.ErrExecutionResultConflict) || attempt == 2 {
+		if err == nil || errors.Is(err, store.ErrExecutionClaimConflict) || errors.Is(err, store.ErrExecutionResultConflict) || !retryableResult(err) || attempt == 2 {
 			break
 		}
 		if !w.wait(ctx, time.Duration(attempt+1)*100*time.Millisecond) {

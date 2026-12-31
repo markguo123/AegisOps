@@ -274,17 +274,9 @@ func (d ClusterDispatcher) dispatchScanRead(ctx context.Context, request Dispatc
 		data["gatewayReadRequests"] = count.Load()
 		data["requestBudget"] = scanread.MaxRequests
 	}
-	raw, err := json.Marshal(result)
+	safe, err := safeScanResult(result)
 	if err != nil {
 		return Outcome{}, err
-	}
-	if len(raw) > 256<<10 {
-		result = tools.ResultErrorWithCode("OUTPUT_LIMIT", "诊断结果超过输出预算，请缩小命名空间或对象范围。")
-		raw, _ = json.Marshal(result)
-	}
-	var safe tools.ToolResult
-	if json.Unmarshal([]byte(store.RedactJSONPayload(string(raw))), &safe) != nil {
-		return Outcome{}, errors.New("invalid scan result")
 	}
 	code := 0
 	goal := GoalMet
@@ -293,4 +285,20 @@ func (d ClusterDispatcher) dispatchScanRead(ctx context.Context, request Dispatc
 		goal = GoalNotMet
 	}
 	return Outcome{Confirmed: true, Goal: goal, ExitCode: &code, ResourceResult: &safe}, nil
+}
+
+func safeScanResult(result tools.ToolResult) (tools.ToolResult, error) {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return tools.ToolResult{}, err
+	}
+	if len(raw) > 256<<10 {
+		result = tools.ResultErrorWithCode("OUTPUT_LIMIT", "诊断结果超过输出预算，请缩小命名空间或对象范围。")
+		raw, _ = json.Marshal(result)
+	}
+	var safe tools.ToolResult
+	if json.Unmarshal([]byte(store.RedactJSONPayload(string(raw))), &safe) != nil {
+		return tools.ToolResult{}, errors.New("invalid scan result")
+	}
+	return safe, nil
 }

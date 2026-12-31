@@ -101,23 +101,24 @@ func (h *Handler) runtimeRequest(w http.ResponseWriter, r *http.Request, identit
 		return
 	}
 	var input struct {
-		Generation       int64                  `json:"claimGeneration"`
-		ChatText         *store.RuntimeChatText `json:"chatText,omitempty"`
-		CommandID        string                 `json:"commandId,omitempty"`
-		LeaseSeconds     int                    `json:"leaseSeconds,omitempty"`
-		ExpectedCursor   int64                  `json:"expectedCursor,omitempty"`
-		ExpectedRevision *int64                 `json:"expectedRevision,omitempty"`
-		Checkpoint       json.RawMessage        `json:"checkpoint,omitempty"`
-		WaitReason       string                 `json:"waitReason,omitempty"`
-		GoalVersion      *int64                 `json:"goalVersion,omitempty"`
-		StepChanges      json.RawMessage        `json:"stepChanges,omitempty"`
-		Verification     json.RawMessage        `json:"verification,omitempty"`
-		NextCheckAt      *time.Time             `json:"nextCheckAt,omitempty"`
-		Deadline         *time.Time             `json:"deadline,omitempty"`
-		BudgetUsed       *int                   `json:"budgetUsed,omitempty"`
-		Status           string                 `json:"status,omitempty"`
-		Summary          string                 `json:"summary,omitempty"`
-		EvidenceRefs     []string               `json:"evidenceRefs,omitempty"`
+		Generation       int64                     `json:"claimGeneration"`
+		ChatText         *store.RuntimeChatText    `json:"chatText,omitempty"`
+		ChatMessage      *store.RuntimeChatMessage `json:"chatMessage,omitempty"`
+		CommandID        string                    `json:"commandId,omitempty"`
+		LeaseSeconds     int                       `json:"leaseSeconds,omitempty"`
+		ExpectedCursor   int64                     `json:"expectedCursor,omitempty"`
+		ExpectedRevision *int64                    `json:"expectedRevision,omitempty"`
+		Checkpoint       json.RawMessage           `json:"checkpoint,omitempty"`
+		WaitReason       string                    `json:"waitReason,omitempty"`
+		GoalVersion      *int64                    `json:"goalVersion,omitempty"`
+		StepChanges      json.RawMessage           `json:"stepChanges,omitempty"`
+		Verification     json.RawMessage           `json:"verification,omitempty"`
+		NextCheckAt      *time.Time                `json:"nextCheckAt,omitempty"`
+		Deadline         *time.Time                `json:"deadline,omitempty"`
+		BudgetUsed       *int                      `json:"budgetUsed,omitempty"`
+		Status           string                    `json:"status,omitempty"`
+		Summary          string                    `json:"summary,omitempty"`
+		EvidenceRefs     []string                  `json:"evidenceRefs,omitempty"`
 	}
 	limit := int64(32 << 10)
 	if action == "checkpoint" && r.Method == http.MethodPut {
@@ -132,6 +133,10 @@ func (h *Handler) runtimeRequest(w http.ResponseWriter, r *http.Request, identit
 	}
 	if input.ChatText != nil && (action != "checkpoint" || !token(input.ChatText.MessageID) || !token(input.ChatText.PartID)) {
 		fail(w, r, 400, "INVALID_ARGUMENT", "正文检查点标识无效")
+		return
+	}
+	if input.ChatMessage != nil && (input.ChatText != nil || action != "checkpoint" || !token(input.ChatMessage.MessageID)) {
+		fail(w, r, 400, "INVALID_ARGUMENT", "消息检查点标识或类型无效")
 		return
 	}
 	if input.Generation <= 0 || input.ExpectedCursor < 0 || input.ExpectedRevision != nil && (*input.ExpectedRevision <= 0 || action != "checkpoint") ||
@@ -211,7 +216,7 @@ func (h *Handler) runtimeRequest(w http.ResponseWriter, r *http.Request, identit
 			}
 		}
 		options := store.RunCheckpointInput{
-			ExpectedCursor: input.ExpectedCursor, Checkpoint: store.RedactJSONPayload(string(input.Checkpoint)), ChatText: input.ChatText,
+			ExpectedCursor: input.ExpectedCursor, Checkpoint: store.RedactJSONPayload(string(input.Checkpoint)), ChatText: input.ChatText, ChatMessage: input.ChatMessage,
 			StepChanges: input.StepChanges, EvidenceRefs: input.EvidenceRefs, Verification: input.Verification,
 			WaitReason: input.WaitReason, NextCheckAt: input.NextCheckAt, Deadline: input.Deadline, BudgetUsed: input.BudgetUsed,
 		}
