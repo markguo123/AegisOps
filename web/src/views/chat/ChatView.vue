@@ -1130,6 +1130,7 @@ watch(
                 </div>
               </div>
             </section>
+            <p v-if="submitting && !stream.running.value" role="status">正在发送…</p>
             <MessageTimeline
               :turns="stream.turns.value"
               :question-index="stream.questions.value"

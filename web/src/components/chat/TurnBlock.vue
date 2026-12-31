@@ -141,7 +141,10 @@ const reportDone = computed(() =>
 
 const groups = computed(() => {
   const result: Array<{ key: string; process: boolean; items: TurnItem[] }> = []
-  for (const item of props.turn.items) {
+  // A streaming message can acquire its final purpose after later tools are inserted.
+  const final = (item: TurnItem) => item.type === 'report' && item.data.purpose === 'final'
+  const ordered = [...props.turn.items.filter(item => !final(item)), ...props.turn.items.filter(final)]
+  for (const item of ordered) {
     // §12.3：update_plan 是任务进度展示协议，不是排查步骤，不进「查看过程」计数。
     if (item.type === 'tool' && item.data.name === 'update_plan') continue
     const process = item.type === 'tool' || item.type === 'reasoning' ||
@@ -206,6 +209,10 @@ function itemAnchor(item: { data: { key: string } }): string {
         <MessageActionBar :text="turn.input" :timestamp="turn.startedAt" :time-label="timeLabel(turn.startedAt)" />
       </div>
 
+      <p v-if="turn.status === 'pending' || (turn.status === 'running' && !turn.items.length)"
+         class="turn-progress" role="status">
+        {{ turn.status === 'pending' ? '已接收，等待处理…' : (activityText || '正在处理') + '…' }}
+      </p>
       <div v-if="turn.error" class="turn-error">
         <el-icon><WarningFilled /></el-icon>
         <span>{{ turn.error }}</span>
@@ -338,6 +345,8 @@ function itemAnchor(item: { data: { key: string } }): string {
   gap: 10px;
 }
 
+.turn-progress { color: var(--el-text-color-secondary); font-size: 14px; margin: 10px 0; }
+.turn-progress::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--el-color-primary); margin-right: 8px; }
 .turn-head {
   display: flex;
   align-items: center;

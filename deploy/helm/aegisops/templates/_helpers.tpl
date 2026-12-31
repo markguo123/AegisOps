@@ -35,6 +35,10 @@ app.kubernetes.io/managed-by: Helm
 {{- end }}
 {{- range $role := list "agent-runtime" "tool-executor" "access-gateway" }}
 {{- if or (eq $.role "all") (eq $.role $role) }}
+{{- if eq $role "tool-executor" }}
+- name: executor-tmp
+  emptyDir: {medium: Memory, sizeLimit: 64Mi}
+{{- end }}
 - name: {{ $role }}-state
   persistentVolumeClaim: {claimName: {{ include "aegisops.name" $root }}-{{ $role }}-id}
 {{- end }}
@@ -78,6 +82,9 @@ app.kubernetes.io/managed-by: Helm
   {{- end }}
   volumeMounts:
     - {name: {{ $role }}-state, mountPath: /identity}
+    {{- if eq $role "tool-executor" }}
+    - {name: executor-tmp, mountPath: /tmp}
+    {{- end }}
     {{- if eq $role "access-gateway" }}
     - {name: config, mountPath: /etc/aegisops, readOnly: true}
     {{- if eq .root.Values.database.driver "sqlite" }}

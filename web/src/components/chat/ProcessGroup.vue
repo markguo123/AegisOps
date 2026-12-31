@@ -22,7 +22,7 @@ const props = withDefaults(
   { sessionId: '', reportDone: false, collapseAll: 0, expandAll: 0 },
 )
 const manual = ref<boolean | null>(null)
-const open = computed(() => manual.value ?? (!props.completed || props.failed || issues.value > 0))
+const open = computed(() => manual.value ?? (!props.completed || props.failed))
 const tools = computed(() => props.items.filter((item) => item.type === 'tool'))
 const issues = computed(
   () =>

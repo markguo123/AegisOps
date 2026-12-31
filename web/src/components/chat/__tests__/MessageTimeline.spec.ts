@@ -163,6 +163,14 @@ describe('MessageTimeline（规范对象渲染）', () => {
       vi.useRealTimers()
     }
   })
+  it('早期正文最终变成结论时仍在工具过程之后', () => {
+    const wrapper = mountTimeline({ items: items(
+      { type: 'message', item_order: 1, message: message({ purpose: 'final' }) },
+      { type: 'tool', item_order: 2, tool: tool({ tool_call_id: 'late' }) },
+    ) })
+    expect(wrapper.get('.process-group').element.compareDocumentPosition(wrapper.get('.report-block').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('同一消息的多段正文只渲染一块报告，最终回答单独标识', () => {
     const wrapper = mountTimeline({
       items: items({ type: 'message', item_order: 1, message: message() }),

@@ -296,6 +296,7 @@ func newServerCmd(deps Dependencies) *cobra.Command {
 					return fmt.Errorf("--chat-runtime requires the internal control API and durable chat storage")
 				}
 				chatAPI.WithChatRuntime(cancelStore.CancelRuntimeChatRun)
+				chatAPI.SetRuntimeWake(func() { internalPlane.Handler().Notify("runtime") })
 			}
 			sessionHandler := server.CORS(server.DefaultCORS())(
 				server.RequestID(chatAPI.AuthenticatedHandler(authSvc.RecheckToken)),

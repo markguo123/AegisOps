@@ -71,6 +71,8 @@ describe('ProcessGroup（§12.1 查看过程）', () => {
 
     await wrapper.setProps({ items: [toolItem({ status: 'error', ok: false })], failed: false })
     expect(wrapper.text()).toContain('1 项异常或受限')
+    expect(wrapper.find('.process-step').exists()).toBe(false)
+    await wrapper.get('.process-heading').trigger('click')
     expect(wrapper.find('.process-step').exists()).toBe(true)
   })
 })

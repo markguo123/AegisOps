@@ -549,7 +549,7 @@ func (a *Agent) Chat(ctx context.Context, query string) (string, llm.TokenUsage,
 				switch {
 				case batchDeclined[call.ID], a.declinedResult(tr.Text), presentation.Status == tools.ToolStatusDenied:
 					flowTool.Status = sse.ToolDenied
-				case !writeWasUnknown && a.unknownWrite:
+				case tr.ErrorCode == tools.ErrorSubmissionUnknown || (!writeWasUnknown && a.unknownWrite):
 					flowTool.Status = sse.ToolUnknown
 				default:
 					flowTool.Status = sse.ToolFailed
