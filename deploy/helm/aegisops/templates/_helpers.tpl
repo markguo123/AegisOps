@@ -80,6 +80,8 @@ app.kubernetes.io/managed-by: Helm
     - name: AEGISOPS_EXECUTOR_GATEWAY_BOOTSTRAP_TOKEN
       valueFrom: {secretKeyRef: {name: {{ $name }}-workloads, key: executor-gateway-token}}
   {{- end }}
+    # Object storage belongs to the API; workers must not require its S3 secrets.
+    - {name: AEGISOPS_PLATFORM_BLOBS_DRIVER, value: "off"}
   volumeMounts:
     - {name: {{ $role }}-state, mountPath: /identity}
     {{- if eq $role "tool-executor" }}
