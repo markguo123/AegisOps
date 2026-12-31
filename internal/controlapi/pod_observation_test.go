@@ -25,6 +25,10 @@ func completeRuntimePodObservation(t *testing.T, f *fixture, upstream *execE2EUp
 		}
 		return res.Body.Bytes()
 	}
+	// Complete TLS enrollment and server assembly before acquiring a short
+	// execution lease. The real executor has these services ready beforehand.
+	env := &execE2E{f: f}
+	configureExecGateway(t, env, upstream, nil)
 	performOK("/internal/v1/executions/claims", "observation-claim", `{"workerId":"worker","executorType":"cluster_tool","capabilities":[{"toolName":"pod_exec_observe","toolVersion":"1"}],"waitSeconds":0}`)
 	path := "/internal/v1/executions/" + proposal.ExecutionID
 	var issued struct {
@@ -42,8 +46,8 @@ func completeRuntimePodObservation(t *testing.T, f *fixture, upstream *execE2EUp
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := &execE2E{f: f, claim: *claim, permit: store.ExecutionPermit{ExecutionID: proposal.ExecutionID, SpecDigest: proposal.SpecDigest, ClaimGeneration: 1, PermitID: issued.Data.PermitID, TargetLeaseRef: issued.Data.LeaseID, DispatchID: "observe-dispatch", ConsumedAt: sql.NullTime{Time: time.Now(), Valid: true}}}
-	configureExecGateway(t, env, upstream, nil)
+	env.claim = *claim
+	env.permit = store.ExecutionPermit{ExecutionID: proposal.ExecutionID, SpecDigest: proposal.SpecDigest, ClaimGeneration: 1, PermitID: issued.Data.PermitID, TargetLeaseRef: issued.Data.LeaseID, DispatchID: "observe-dispatch", ConsumedAt: sql.NullTime{Time: time.Now(), Valid: true}}
 	outcome, err := env.dispatch(ctx)
 	if err != nil || !outcome.Confirmed || outcome.ObservationID == "" || upstream.execs.Load() != 0 {
 		t.Fatalf("observation dispatched exec or failed: %+v %v", outcome, err)

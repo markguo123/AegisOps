@@ -305,7 +305,28 @@ func configureExecGateway(t *testing.T, env *execE2E, upstream *execE2EUpstream,
 	}
 	proxy := k8sgateway.ExecProxy{Authority: authorizer, Streams: k8sgateway.NewStreamRegistry()}
 	resources := gatewayresolver.Resolver{Authority: authority, Credentials: credentials, Identity: authorizer.Identity}
-	gateway := httptest.NewUnstartedServer(k8sgateway.ClusterHandler(proxy, resources))
+	gateway := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/exec") || r.Header.Get("Upgrade") != "" {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		if r.Header.Get("X-AegisOps-Observe-Exec") == "1" {
+			rec := httptest.NewRecorder()
+			resources.ServeHTTP(rec, r)
+			if rec.Code != http.StatusOK {
+				t.Logf("observation resolver rejected request: HTTP %d, %s", rec.Code, rec.Body.String())
+			}
+			for k, values := range rec.Header() {
+				for _, v := range values {
+					w.Header().Add(k, v)
+				}
+			}
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write(rec.Body.Bytes())
+			return
+		}
+		resources.ServeHTTP(w, r)
+	}))
 	gateway.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: f.h.ca}
 	gateway.StartTLS()
 	t.Cleanup(gateway.Close)

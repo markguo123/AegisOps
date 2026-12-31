@@ -685,17 +685,34 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 	}
 	// The model's kubectl call has its own durable identity, distinct from
 	// the earlier direct scale proposal used to verify observation binding.
-	saved, err := api.ReadCheckpoint(ctx, "model-pending", "run", 1)
+	// Waiting releases the Runtime claim. Its old identity must not read the
+	// checkpoint until a new claim is granted. Inspect API-owned facts here.
+	if _, err := api.ReadCheckpoint(ctx, "released-holder", "run", 1); err == nil {
+		t.Fatal("released Runtime read a waiting checkpoint")
+	}
+	snapshot, err := db.(store.ChatStore).ChatSnapshot(ctx, "session", 100)
 	must(err)
-	var pending struct {
-		Pending *controlclient.RunExecutionProposal
+	originalApproval := scale.Data.ApprovalID
+	var modelApprovalID string
+	var cardRevision uint64
+	for _, item := range snapshot.Items {
+		if item.Interaction != nil && item.Interaction.Kind == sse.InteractionApproval && item.Interaction.InteractionID != originalApproval {
+			modelApprovalID = item.Interaction.InteractionID
+			cardRevision = item.Interaction.Revision
+		}
 	}
-	must(json.Unmarshal(saved.State, &pending))
-	if pending.Pending == nil || pending.Pending.ApprovalID == "" {
-		t.Fatal("model approval reference missing")
+	if modelApprovalID == "" {
+		t.Fatal("model approval card missing")
 	}
-	scale.Data = store.RunExecutionProposal{ApprovalID: pending.Pending.ApprovalID, ExecutionID: pending.Pending.ExecutionID, SpecDigest: pending.Pending.SpecDigest, Status: pending.Pending.Status}
-	replayedScale = *pending.Pending
+	approval, err := db.(store.TaskApprovalStore).GetApproval(ctx, modelApprovalID)
+	must(err)
+	if len(approval.ExecutionIDs) != 1 {
+		t.Fatal("unexpected model approval execution count")
+	}
+	modelExecution, err := db.(executioncontrol.Store).GetCanonicalExecution(ctx, approval.ExecutionIDs[0])
+	must(err)
+	scale.Data = store.RunExecutionProposal{ApprovalID: modelApprovalID, ExecutionID: modelExecution.ExecutionID, SpecDigest: modelExecution.SpecDigest}
+	replayedScale = controlclient.RunExecutionProposal{ApprovalID: modelApprovalID, ExecutionID: modelExecution.ExecutionID, SpecDigest: modelExecution.SpecDigest}
 	ledger := db.(store.CanonicalExecutionStore)
 	premature, err := ledger.ClaimCanonicalExecution(ctx, "cluster_tool", "other", time.Minute)
 	must(err)
@@ -725,11 +742,11 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 	decide := func(revision uint64) error {
 		return decisions.DecideRunApproval(ctx, "session", user.ID, scale.Data.ApprovalID, "yes", revision)
 	}
-	if decide(2) == nil {
+	if decide(cardRevision+1) == nil {
 		t.Fatal("stale approval revision accepted")
 	}
-	must(decide(1))
-	if decide(1) == nil {
+	must(decide(cardRevision))
+	if decide(cardRevision) == nil {
 		t.Fatal("duplicate decision accepted")
 	}
 	replacementLeaf, replacementKey := f.issue(t, "spiffe://test.internal/api/runtime/runtime2", time.Now().Add(time.Hour))
