@@ -39,6 +39,10 @@ app.kubernetes.io/managed-by: Helm
 {{- end }}
 {{- range $role := list "agent-runtime" "tool-executor" "access-gateway" }}
 {{- if or (eq $.role "all") (eq $.role $role) }}
+{{- if eq $role "tool-executor" }}
+- name: executor-tmp
+  emptyDir: {medium: Memory, sizeLimit: 64Mi}
+{{- end }}
 - name: {{ $role }}-state
   {{- if $root.Values.persistence.enabled }}
   persistentVolumeClaim: {claimName: {{ include "aegisops.name" $root }}-{{ $role }}-id}
@@ -85,8 +89,13 @@ app.kubernetes.io/managed-by: Helm
     - name: AEGISOPS_EXECUTOR_GATEWAY_BOOTSTRAP_TOKEN
       valueFrom: {secretKeyRef: {name: {{ $name }}-workloads, key: executor-gateway-token}}
   {{- end }}
+    # Object storage belongs to the API; workers must not require its S3 secrets.
+    - {name: AEGISOPS_PLATFORM_BLOBS_DRIVER, value: "off"}
   volumeMounts:
     - {name: {{ $role }}-state, mountPath: /identity}
+    {{- if eq $role "tool-executor" }}
+    - {name: executor-tmp, mountPath: /tmp}
+    {{- end }}
     {{- if eq $role "access-gateway" }}
     - {name: config, mountPath: /etc/aegisops, readOnly: true}
     {{- if eq .root.Values.database.driver "sqlite" }}

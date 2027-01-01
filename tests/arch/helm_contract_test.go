@@ -380,6 +380,56 @@ func TestHelmDBOnlyConfigLoadsWithoutS3Credentials(t *testing.T) {
 	}
 }
 
+func TestHelmWorkersDoNotRequireAPIBlobCredentials(t *testing.T) {
+	for _, profile := range []string{"production", "quickstart"} {
+		t.Run(profile, func(t *testing.T) {
+			docs := hcMustRender(t, "--set", "profile="+profile, "--set", "blobs.driver=s3")
+			body := hcAt(hcFind(t, docs, "ConfigMap", "aegisops-config"), "data", "config.yaml").(string)
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AEGISOPS_PLATFORM_STORE_DSN", "app:test@tcp(db.invalid:3306)/aegisops?parseTime=true")
+			for _, key := range []string{"ENDPOINT", "ACCESS_KEY", "SECRET_KEY"} {
+				t.Setenv("AEGISOPS_PLATFORM_BLOBS_"+key, "")
+			}
+			t.Setenv("AEGISOPS_PLATFORM_BLOBS_DRIVER", "")
+			if _, err := config.Load(config.LoadOptions{ConfigFile: path}); err == nil {
+				t.Fatal("API must still reject missing S3 credentials")
+			}
+			seen := 0
+			for _, doc := range docs {
+				if doc["kind"] != "Deployment" {
+					continue
+				}
+				containers, _ := hcPod(doc)["containers"].([]any)
+				for _, item := range containers {
+					c := hcMap(item)
+					role := hcAt(c, "name")
+					if role != "access-gateway" && role != "agent-runtime" && role != "tool-executor" {
+						continue
+					}
+					seen++
+					driver, _ := hcAt(hcEnv(c, "AEGISOPS_PLATFORM_BLOBS_DRIVER"), "value").(string)
+					if driver != "off" {
+						t.Errorf("%s lacks blob isolation", role)
+					}
+					if c["envFrom"] != nil {
+						t.Errorf("%s must not receive API S3 secrets", role)
+					}
+					t.Setenv("AEGISOPS_PLATFORM_BLOBS_DRIVER", driver)
+					if _, err := config.Load(config.LoadOptions{ConfigFile: path}); err != nil {
+						t.Errorf("%s cannot load shared config without S3 credentials: %v", role, err)
+					}
+				}
+			}
+			if seen != 3 {
+				t.Fatalf("checked %d workers, want 3", seen)
+			}
+		})
+	}
+}
+
 func TestHelmDefaultRBACAndContainerBoundaries(t *testing.T) {
 	docs := hcMustRender(t)
 	roleCount := 0

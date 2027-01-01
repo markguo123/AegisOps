@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,11 +60,33 @@ func TestRuntimeChatCheckpointMySQL(t *testing.T) {
 	if len(events) != 1 || events[0].EventType != sse.EventMessageCompleted {
 		t.Fatalf("bad recovered events: %+v", events)
 	}
-	_, err = db.CompleteRunRequest(ctx, key("end"), claim.Fence, 2, "succeeded", "done", nil)
+	tool := &sse.ToolCall{ToolCallID: "call", Name: "get", Params: `{"password":"never-visible"}`, Status: sse.ToolRunning}
+	for i, status := range []sse.ToolStatus{sse.ToolRunning, sse.ToolSucceeded} {
+		tool.Status = status
+		input.ExpectedCursor = int64(2 + i)
+		input.ChatText = &RuntimeChatText{MessageID: "m", PartID: "p", Activity: sse.ActivityExecuting, Tool: tool}
+		_, err = db.WriteRunCheckpointOptions(ctx, key(string(status)), claim.Fence, input)
+		must(err)
+	}
+	snap, err := db.ChatSnapshot(ctx, "runtime-chat", 10)
+	must(err)
+	if len(snap.Items) != 2 || snap.Items[1].Tool == nil || snap.Items[1].Tool.Status != sse.ToolSucceeded || strings.Contains(snap.Items[1].Tool.Params, "never-visible") {
+		t.Fatal("tool projection not safely updated")
+	}
+	progress, err := db.ChatEventsAfter(ctx, "runtime-chat", 2, 20)
+	must(err)
+	if len(progress) != 4 || progress[1].EventType != sse.EventToolUpdated || progress[3].EventType != sse.EventToolUpdated {
+		t.Fatal("missing progress replay")
+	}
+	input.ExpectedCursor = 4
+	input.ChatText = &RuntimeChatText{MessageID: "m", PartID: "p", Activity: sse.ActivityExecuting, Tool: &sse.ToolCall{ToolCallID: "unfinished", Name: "get", Status: sse.ToolRunning}}
+	_, err = db.WriteRunCheckpointOptions(ctx, key("unfinished"), claim.Fence, input)
+	must(err)
+	_, err = db.CompleteRunRequest(ctx, key("end"), claim.Fence, 5, "succeeded", "done", nil)
 	must(err)
 	finished, err := db.ChatSnapshot(ctx, "runtime-chat", 10)
 	must(err)
-	if len(finished.Turns) != 1 || finished.Turns[0].Status != sse.TurnDone || finished.Cursor != 3 {
+	if len(finished.Turns) != 1 || finished.Turns[0].Status != sse.TurnDone || finished.Cursor != 10 || len(finished.Items) != 3 || finished.Items[2].Tool.Status != sse.ToolUnknown {
 		t.Fatalf("terminal checkpoint not published: %+v", finished)
 	}
 }

@@ -60,7 +60,7 @@ func newAgentRuntimeCmd(deps Dependencies) *cobra.Command {
 			engine := &agentruntime.GeneralEngine{
 				Config: cfg, API: api, Checkpoints: controlapi.RuntimeClient{Origin: apiOrigin, HTTP: httpClient},
 			}
-			runner, err := agentruntime.New(api, instance, engine)
+			runner, err := agentruntime.New(api, instance, engine, agentruntime.RunnerOptions{Concurrency: cfg.Agent.RuntimeConcurrency})
 			if err != nil {
 				return err
 			}

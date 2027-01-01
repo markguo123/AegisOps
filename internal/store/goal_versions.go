@@ -76,6 +76,7 @@ func (s *dbStore) ReviseGoalVersion(ctx context.Context, goalID string, expected
 // Runtime checkpoint API. Zero values keep legacy checkpoint behavior.
 type RunCheckpointInput struct {
 	ChatText       *RuntimeChatText
+	ChatMessage    *RuntimeChatMessage
 	ExpectedCursor int64
 	Checkpoint     string
 	GoalVersion    int64
@@ -147,6 +148,14 @@ func (s *dbStore) WriteRunCheckpointOptions(ctx context.Context, key ExecutionRe
 			}
 			if head.GoalVersion != runGoalVersion || (head.ActiveRunID != "" && head.ActiveRunID != fence.RunID) {
 				return nil, ErrGoalVersionConflict
+			}
+		}
+		if input.ChatText != nil && input.ChatMessage != nil {
+			return nil, ErrRunClaimConflict
+		}
+		if input.ChatMessage != nil {
+			if err := s.checkpointChatMessage(ctx, tx, fence.RunID, sessionID, *input.ChatMessage, now); err != nil {
+				return nil, err
 			}
 		}
 		if input.ChatText != nil {

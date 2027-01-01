@@ -58,6 +58,8 @@ type SecretValueApprover interface {
 
 // Options 是 Agent 装配参数。
 type Options struct {
+	// FlowOnly disables the legacy message bus when Flow owns delivery.
+	FlowOnly                 bool
 	ContinuationUnknownWrite bool
 	ContinuationSecret       *tools.ToolResult
 	ContinuationSecretCallID string
@@ -125,6 +127,7 @@ type Options struct {
 
 // Agent 是 Agent 实例：消息总线 + 状态机 + Agentic Loop（P2）。
 type Agent struct {
+	flowOnly                 bool
 	continuationUnknownWrite bool
 	continuationSecret       *tools.ToolResult
 	continuationSecretCallID string
@@ -206,6 +209,7 @@ func New(opts Options) *Agent {
 		ID:                       newID(),
 		State:                    AgentStateIdle,
 		Output:                   make(chan Message, 64),
+		flowOnly:                 opts.FlowOnly && opts.Flow != nil,
 		Input:                    make(chan any, 16),
 		LLM:                      opts.LLM,
 		Tools:                    opts.Tools,
@@ -457,6 +461,9 @@ func (a *Agent) audit(ctx context.Context, action string, payload any) {
 
 // Emit 向消息总线发送可合并的消息；通道满时丢弃，调用方不应使用它发送控制事件。
 func (a *Agent) Emit(m Message) {
+	if a.flowOnly {
+		return
+	}
 	a.prepareMessage(&m)
 	select {
 	case a.Output <- m:
@@ -466,6 +473,9 @@ func (a *Agent) Emit(m Message) {
 
 // EmitCritical 可靠发送工具、错误等控制消息。Agent 运行期间总有转发协程消费 Output。
 func (a *Agent) EmitCritical(m Message) {
+	if a.flowOnly {
+		return
+	}
 	a.prepareMessage(&m)
 	a.Output <- m
 }

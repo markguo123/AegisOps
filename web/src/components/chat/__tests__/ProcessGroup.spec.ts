@@ -37,7 +37,7 @@ describe('ProcessGroup（§12.1 查看过程）', () => {
       props: { items: [reasoning, toolItem()], completed: true, failed: false, turnKey: 't1' },
     })
     expect(wrapper.text()).toContain('查看过程')
-    expect(wrapper.text()).toContain('2 步 · 1 次工具调用')
+    expect(wrapper.text()).toContain('1 次工具调用')
     expect(wrapper.find('.process-step').exists()).toBe(false)
 
     await wrapper.get('.process-heading').trigger('click')
@@ -67,9 +67,12 @@ describe('ProcessGroup（§12.1 查看过程）', () => {
     expect(wrapper.find('.process-step').exists()).toBe(true)
     await wrapper.setProps({ completed: true, failed: true })
     expect(wrapper.text()).toContain('已中断')
-    expect(wrapper.find('.process-step').exists()).toBe(false)
+    expect(wrapper.find('.process-step').exists()).toBe(true)
 
     await wrapper.setProps({ items: [toolItem({ status: 'error', ok: false })], failed: false })
     expect(wrapper.text()).toContain('1 项异常或受限')
+    expect(wrapper.find('.process-step').exists()).toBe(false)
+    await wrapper.get('.process-heading').trigger('click')
+    expect(wrapper.find('.process-step').exists()).toBe(true)
   })
 })

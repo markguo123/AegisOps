@@ -9,8 +9,12 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/auth"
 	"github.com/k8s-ai/k8s-ai/internal/authz"
 	"github.com/k8s-ai/k8s-ai/internal/cluster"
+	"github.com/k8s-ai/k8s-ai/internal/controlclient"
 	"github.com/k8s-ai/k8s-ai/internal/executioncontrol"
 	"github.com/k8s-ai/k8s-ai/internal/store"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -145,6 +149,34 @@ func TestStartPermitHTTPRealAuthorities(t *testing.T) {
 	// already dispatched operation is unknown. Reporting grants no new access.
 	resultPath := "/internal/v1/executions/execution/results"
 	resultBody := `{"claimGeneration":1,"resultId":"dispatch-result","status":"needs_review","summary":{"submissionStatus":"unknown","password":"test-only-sensitive-value"},"evidenceRefs":["evidence1"]}`
+	server := httptest.NewUnstartedServer(f.h)
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: f.h.ca}
+	server.StartTLS()
+	defer server.Close()
+	httpClient := server.Client()
+	httpClient.Transport.(*http.Transport).TLSClientConfig.Certificates = []tls.Certificate{{Certificate: [][]byte{f.leaf.Raw, f.ca.Raw}, PrivateKey: f.clientKey}}
+	wire, err := controlclient.New(server.URL, httpClient)
+	must(err)
+	largeSummary, _ := json.Marshal(map[string]string{"submissionStatus": "unknown", "password": strings.Repeat("测试<&>", 6000)})
+	must(wire.Result(ctx, "large-wire-result", "execution", controlclient.Result{Generation: 1, ID: "dispatch-result", Status: "needs_review", Summary: largeSummary, EvidenceRefs: []string{"evidence1"}}))
+	for _, size := range []int{(32 << 10) - 1, (32 << 10) + 1, 512 << 10, (512 << 10) + 1} {
+		padded := resultBody + strings.Repeat(" ", size-len(resultBody))
+		got := perform(f.h, f.request(padded, "size-"+strconv.Itoa(size), resultPath))
+		want := 200
+		if size > 512<<10 {
+			want = 413
+		}
+		if got.Code != want {
+			t.Fatalf("result envelope size %d: %d, want %d", size, got.Code, want)
+		}
+	}
+	// A normal structured scan can exceed the generic 32 KiB control limit.
+	// JSON whitespace keeps the immutable result identical for the replay checks.
+	largeResult := strings.Replace(resultBody, `"summary":`, `"summary":`+strings.Repeat(" ", 40<<10), 1)
+	result = perform(f.h, f.request(largeResult, "large-result", resultPath))
+	if result.Code != 200 {
+		t.Fatalf("large structured result: %d %s", result.Code, result.Body)
+	}
 	result = perform(f.h, f.request(resultBody, "result", resultPath))
 	if result.Code != 200 {
 		t.Fatalf("unknown result: %d %s", result.Code, result.Body)

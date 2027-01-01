@@ -210,48 +210,23 @@ type workloadTransport struct {
 }
 
 func (t *workloadTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: t.tlsConfig()}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return client.Do(request)
+	roots, err := rootsFromTrust(t.trust)(request.Context())
+	if err != nil {
+		return nil, err
+	}
+	certificate, err := t.enroller.ClientCertificate(request.Context())
+	if err != nil {
+		return nil, err
+	}
+	transport := verifiedWorkloadTransport(roots, certificate, t.serverName)
+	defer transport.CloseIdleConnections()
+	return transport.RoundTrip(request)
 }
 
-func (t *workloadTransport) tlsConfig() *tls.Config {
-	return &tls.Config{
-		MinVersion: tls.VersionTLS12,
-		// Verification is performed in VerifyConnection against the current
-		// trust bundle, so rotation is observed without a restart.
-		InsecureSkipVerify: true,
-		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-			certificate, err := t.enroller.ClientCertificate(context.Background())
-			if err != nil {
-				return nil, err
-			}
-			return &certificate, nil
-		},
-		VerifyConnection: func(state tls.ConnectionState) error {
-			if len(state.PeerCertificates) == 0 {
-				return errors.New("internal API presented no certificate")
-			}
-			bundle, err := t.trust.TrustBundle(context.Background())
-			if err != nil {
-				return err
-			}
-			roots := x509.NewCertPool()
-			if !roots.AppendCertsFromPEM(bundle) {
-				return errors.New("internal trust bundle contains no certificate")
-			}
-			intermediates := x509.NewCertPool()
-			for _, certificate := range state.PeerCertificates[1:] {
-				intermediates.AddCert(certificate)
-			}
-			_, err = state.PeerCertificates[0].Verify(x509.VerifyOptions{
-				Roots:         roots,
-				Intermediates: intermediates,
-				DNSName:       t.serverName,
-				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-			})
-			return err
-		},
-	}
+func verifiedWorkloadTransport(roots *x509.CertPool, certificate tls.Certificate, serverName string) *http.Transport {
+	return &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{
+		MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: serverName, Certificates: []tls.Certificate{certificate},
+	}}
 }
 
 func rootsFromTrust(trust controlapi.TrustStore) func(context.Context) (*x509.CertPool, error) {

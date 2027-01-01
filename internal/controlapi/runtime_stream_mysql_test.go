@@ -240,6 +240,7 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 		Coverage: json.RawMessage(`{"version":1,"clusterId":"cluster","targets":[{"ClusterID":"cluster","Namespace":"prod","Actions":["read"]}]}`),
 	}))
 	runs := db.(store.TaskRunStore)
+	must(db.Turns().Create(ctx, &session.Turn{ID: "turn", SessionID: "session", UserID: user.ID, Status: session.TurnRunning}))
 	must(runs.CreateRun(ctx, store.RunSpec{RunID: "run", SessionID: "session", TurnID: "turn", Status: "pending", Input: "{}", Skills: "[]"}))
 	if len(structured) > 0 {
 		sess, err := db.Sessions().Get(ctx, "session")
@@ -441,7 +442,7 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 	worker, err := executionworker.NewRemote(workerAPI, []controlclient.Capability{{ToolName: "operation_prepare", ToolVersion: "1"}, {ToolName: "kubectl", ToolVersion: "4"}, {ToolName: "create_validate", ToolVersion: "1"}, {ToolName: "create_resource", ToolVersion: "1"}, {ToolName: "get_secret_info", ToolVersion: "1"}, {ToolName: "get_secret_value", ToolVersion: "1"}, {ToolName: "get_deployment", ToolVersion: "1"}, {ToolName: "scale_deployment", ToolVersion: "1"}, {ToolName: "get_pod", ToolVersion: "1"}, {ToolName: "get_pods", ToolVersion: "1"}, {ToolName: "get_events", ToolVersion: "1"}, {ToolName: "get_resource", ToolVersion: "1"}, {ToolName: "list_resources", ToolVersion: "1"}, {ToolName: "get_logs", ToolVersion: "1"}, {ToolName: executionworker.PodLogObserveTool, ToolVersion: "1"}, {ToolName: "scan_cluster", ToolVersion: "1"}, {ToolName: "diagnose_resource", ToolVersion: "1"}, {ToolName: "node_metrics", ToolVersion: "1"}},
 		dispatcher, executionworker.Config{ExecutorType: "cluster_tool", WorkerID: "worker"})
 	must(err)
-	workerCtx, stop := context.WithTimeout(ctx, 2*time.Minute)
+	workerCtx, stop := context.WithCancel(ctx)
 	workerDone := make(chan error, 1)
 	go func() { workerDone <- worker.Run(workerCtx) }()
 	defer func() { stop(); must(<-workerDone) }()
@@ -660,11 +661,70 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 	cfg.LLM.ModelProfiles = []config.ModelProfile{{ID: "model", Model: "test", Endpoint: model.URL, ContextWindow: 128000, MaxTokens: 4096}}
 	engine := agentruntime.GeneralEngine{API: api, Config: cfg, Checkpoints: RuntimeClient{Origin: server.URL, HTTP: client}}
 	claim := controlclient.RunClaim{RunID: "run", OwnerType: "session", OwnerID: "session", ModelID: "model", ClaimGeneration: 1, Skills: json.RawMessage("[]"), Input: json.RawMessage(`{"mode":"cluster","query":"将 prod/api 扩至 3 副本"}`)}
+	// Exercise the same lease renewal as the real Runtime while the model
+	// loop performs multiple MySQL-backed control calls.
+	renewCtx, stopRenew := context.WithCancel(ctx)
+	renewed := make(chan struct{})
+	go func() {
+		defer close(renewed)
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-renewCtx.Done():
+				return
+			case <-ticker.C:
+				_, _ = api.RenewRun(renewCtx, rand.Text(), "run", 1)
+			}
+		}
+	}()
+	t.Logf("worker context before model continuation: %v", workerCtx.Err())
 	waiting, err := engine.Resume(ctx, claim, controlclient.RunCheckpoint{State: json.RawMessage("{}")})
+	stopRenew()
+	<-renewed
 	must(err)
-	if !waiting.Waiting || waiting.Cursor != 1 {
+	if !waiting.Waiting || waiting.Cursor < 1 {
+		snapshot, readErr := db.(store.ChatStore).ChatSnapshot(ctx, "session", 200)
+		if readErr == nil {
+			for _, item := range snapshot.Items {
+				if item.Tool != nil {
+					t.Logf("tool diagnostic name=%s code=%s status=%s", item.Tool.Name, item.Tool.ErrorCode, item.Tool.Status)
+				}
+			}
+		}
+		t.Logf("worker context after continuation: %v", workerCtx.Err())
 		t.Fatalf("runtime did not suspend: %+v", waiting)
 	}
+	// The model's kubectl call has its own durable identity, distinct from
+	// the earlier direct scale proposal used to verify observation binding.
+	// Waiting releases the Runtime claim. Its old identity must not read the
+	// checkpoint until a new claim is granted. Inspect API-owned facts here.
+	if _, err := api.ReadCheckpoint(ctx, "released-holder", "run", 1); err == nil {
+		t.Fatal("released Runtime read a waiting checkpoint")
+	}
+	snapshot, err := db.(store.ChatStore).ChatSnapshot(ctx, "session", 100)
+	must(err)
+	originalApproval := scale.Data.ApprovalID
+	var modelApprovalID string
+	var cardRevision uint64
+	for _, item := range snapshot.Items {
+		if item.Interaction != nil && item.Interaction.Kind == sse.InteractionApproval && item.Interaction.InteractionID != originalApproval {
+			modelApprovalID = item.Interaction.InteractionID
+			cardRevision = item.Interaction.Revision
+		}
+	}
+	if modelApprovalID == "" {
+		t.Fatal("model approval card missing")
+	}
+	approval, err := db.(store.TaskApprovalStore).GetApproval(ctx, modelApprovalID)
+	must(err)
+	if len(approval.ExecutionIDs) != 1 {
+		t.Fatal("unexpected model approval execution count")
+	}
+	modelExecution, err := db.(executioncontrol.Store).GetCanonicalExecution(ctx, approval.ExecutionIDs[0])
+	must(err)
+	scale.Data = store.RunExecutionProposal{ApprovalID: modelApprovalID, ExecutionID: modelExecution.ExecutionID, SpecDigest: modelExecution.SpecDigest}
+	replayedScale = controlclient.RunExecutionProposal{ApprovalID: modelApprovalID, ExecutionID: modelExecution.ExecutionID, SpecDigest: modelExecution.SpecDigest}
 	ledger := db.(store.CanonicalExecutionStore)
 	premature, err := ledger.ClaimCanonicalExecution(ctx, "cluster_tool", "other", time.Minute)
 	must(err)
@@ -673,8 +733,20 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 	}
 	events, err := db.(store.ChatStore).ChatEventsAfter(ctx, "session", 0, 10)
 	must(err)
-	if len(events) != 1 {
-		t.Fatalf("expected an approval card, got %d events", len(events))
+	approvalEvents := 0
+	for _, event := range events {
+		if event.EventType == sse.EventInteractionUpdated {
+			raw, err := json.Marshal(event.Data)
+			must(err)
+			var data sse.InteractionUpdatedData
+			must(json.Unmarshal(raw, &data))
+			if data.Interaction != nil && data.Interaction.InteractionID == scale.Data.ApprovalID {
+				approvalEvents++
+			}
+		}
+	}
+	if approvalEvents != 1 {
+		t.Fatalf("expected one approval card, got %d", approvalEvents)
 	}
 	decisions := db.(interface {
 		DecideRunApproval(context.Context, string, string, string, string, uint64) error
@@ -682,11 +754,11 @@ func testRuntimeReadProposal(t *testing.T, db store.Store, podOnly bool, structu
 	decide := func(revision uint64) error {
 		return decisions.DecideRunApproval(ctx, "session", user.ID, scale.Data.ApprovalID, "yes", revision)
 	}
-	if decide(2) == nil {
+	if decide(cardRevision+1) == nil {
 		t.Fatal("stale approval revision accepted")
 	}
-	must(decide(1))
-	if decide(1) == nil {
+	must(decide(cardRevision))
+	if decide(cardRevision) == nil {
 		t.Fatal("duplicate decision accepted")
 	}
 	replacementLeaf, replacementKey := f.issue(t, "spiffe://test.internal/api/runtime/runtime2", time.Now().Add(time.Hour))

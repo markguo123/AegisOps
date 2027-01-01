@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ErrMalformedRequest 表示实际 HTTP 请求无法被解析成受控的请求事实。
@@ -41,7 +42,7 @@ func Facts(method, requestURI string) (Request, error) {
 			return Request{}, err
 		}
 		if timeout := query.Get("timeout"); timeout != "" {
-			if _, err := parseBoundedSeconds(timeout, 60); err != nil {
+			if _, err := parseRequestTimeout(timeout); err != nil {
 				return Request{}, err
 			}
 		}
@@ -67,7 +68,7 @@ func Facts(method, requestURI string) (Request, error) {
 		return Request{}, err
 	}
 	if timeout := query.Get("timeout"); timeout != "" {
-		if _, err := parseBoundedSeconds(timeout, 60); err != nil {
+		if _, err := parseRequestTimeout(timeout); err != nil {
 			return Request{}, err
 		}
 	}
@@ -119,7 +120,7 @@ func splitResourcePath(path string) (group, version, namespace, resource, name, 
 	default:
 		return "", "", "", "", "", "", false
 	}
-	if len(parts) >= 2 && parts[0] == "namespaces" && validNamespaceName(parts[1]) {
+	if len(parts) >= 3 && parts[0] == "namespaces" && validNamespaceName(parts[1]) {
 		namespace = parts[1]
 		parts = parts[2:]
 	}
@@ -178,7 +179,7 @@ func parseLogQuery(query url.Values, facts *Request) error {
 		}
 	}
 	if timeout := query.Get("timeout"); timeout != "" {
-		if _, err := parseBoundedSeconds(timeout, 60); err != nil {
+		if _, err := parseRequestTimeout(timeout); err != nil {
 			return err
 		}
 	}
@@ -257,4 +258,18 @@ func validObjectName(name string) bool {
 		}
 	}
 	return true
+}
+func parseRequestTimeout(raw string) (time.Duration, error) {
+	duration, err := time.ParseDuration(raw)
+	if err != nil {
+		seconds, parseErr := parseBoundedSeconds(raw, 60)
+		if parseErr != nil {
+			return 0, parseErr
+		}
+		duration = time.Duration(seconds) * time.Second
+	}
+	if duration < 0 || duration > 60*time.Second {
+		return 0, fmt.Errorf("%w: timeout out of range", ErrMalformedRequest)
+	}
+	return duration, nil
 }

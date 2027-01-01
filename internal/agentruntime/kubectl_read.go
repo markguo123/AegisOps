@@ -67,7 +67,7 @@ func (t kubectlReadTool) Execute(ctx context.Context, args json.RawMessage) (too
 		return proposalToolResult(command, err), nil
 	}
 	if view.Result == nil {
-		return tools.ResultError("kubectl 查询未返回可确认的结果。"), nil
+		return tools.ResultErrorWithCode(tools.ErrorSubmissionUnknown, "kubectl 查询结果尚未确认，请按原执行身份核对，不得重发。"), nil
 	}
 	var receipt struct {
 		Confirmed  bool   `json:"confirmed"`
@@ -78,7 +78,7 @@ func (t kubectlReadTool) Execute(ctx context.Context, args json.RawMessage) (too
 		OutputNote string `json:"outputNote"`
 	}
 	if json.Unmarshal(view.Result.Summary, &receipt) != nil || !receipt.Confirmed {
-		return tools.ResultError("kubectl 查询未获得可确认的观测。"), nil
+		return tools.ResultErrorWithCode(tools.ErrorSubmissionUnknown, "kubectl 查询未获得可确认的观测，请按原执行身份核对，不得重发。"), nil
 	}
 	code := 0
 	if receipt.ExitCode != nil {

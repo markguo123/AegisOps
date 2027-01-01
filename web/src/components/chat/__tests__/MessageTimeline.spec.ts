@@ -163,6 +163,14 @@ describe('MessageTimeline（规范对象渲染）', () => {
       vi.useRealTimers()
     }
   })
+  it('早期正文最终变成结论时仍在工具过程之后', () => {
+    const wrapper = mountTimeline({ items: items(
+      { type: 'message', item_order: 1, message: message({ purpose: 'final' }) },
+      { type: 'tool', item_order: 2, tool: tool({ tool_call_id: 'late' }) },
+    ) })
+    expect(wrapper.get('.process-group').element.compareDocumentPosition(wrapper.get('.report-block').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('同一消息的多段正文只渲染一块报告，最终回答单独标识', () => {
     const wrapper = mountTimeline({
       items: items({ type: 'message', item_order: 1, message: message() }),
@@ -197,13 +205,13 @@ describe('MessageTimeline（规范对象渲染）', () => {
     const live = mountTimeline({ turns: [turn()], items: list })
     const liveLabels = live.findAll('.step-label').map((node) => node.text())
     expect(liveLabels).toEqual(['分析', '查询技能', '使用技能', '检查 Pod 状态'])
-    expect(live.get('.process-heading').text()).toContain('4 步 · 3 次工具调用')
+    expect(live.get('.process-heading').text()).toContain('3 次工具调用')
 
     const history = mountTimeline({ turns: [turn({ status: 'done' })], items: list })
     expect(history.find('.process-step').exists()).toBe(false)
     await history.get('.process-heading').trigger('click')
     expect(history.findAll('.step-label').map((node) => node.text())).toEqual(liveLabels)
-    expect(history.get('.process-heading').text()).toContain('4 步 · 3 次工具调用')
+    expect(history.get('.process-heading').text()).toContain('3 次工具调用')
   })
 
   it('工具对象按 tool_call_id 只渲染一张卡，并保留同源摘要/形态/耗时', () => {

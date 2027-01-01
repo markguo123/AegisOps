@@ -171,9 +171,10 @@ type RulesConfig struct {
 
 // AgentConfig 控制二期 Agent（需求规格 §24）。
 type AgentConfig struct {
-	MaxIterations int           `mapstructure:"max_iterations"`
-	MaxToolCalls  int           `mapstructure:"max_tool_calls"`
-	Timeout       time.Duration `mapstructure:"timeout"`
+	RuntimeConcurrency int           `mapstructure:"runtime_concurrency"`
+	MaxIterations      int           `mapstructure:"max_iterations"`
+	MaxToolCalls       int           `mapstructure:"max_tool_calls"`
+	Timeout            time.Duration `mapstructure:"timeout"`
 	// ClosingWindow 是软预算到期后的收口窗口：用独立 context 强制模型给出部分结论。
 	ClosingWindow   time.Duration `mapstructure:"closing_window"`
 	ToolCalling     string        `mapstructure:"tool_calling"`  // native | shim | auto
@@ -607,6 +608,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("agent.create.max_manifest_bytes", 8*1024)
 	v.SetDefault("agent.secret.access", "read_on_demand")
 	v.SetDefault("agent.secret.read_approval", SecretReadApprovalAlways)
+	v.SetDefault("agent.runtime_concurrency", 4)
 	v.SetDefault("agent.exec_pod.timeout_seconds", 15)
 	v.SetDefault("agent.exec_pod.max_timeout_seconds", 30)
 	v.SetDefault("agent.exec_pod.max_output_bytes", 65536)
@@ -828,6 +830,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Agent.MaxToolCalls <= 0 {
 		return fmt.Errorf("agent.max_tool_calls must be > 0")
+	}
+	if n := c.Agent.RuntimeConcurrency; n != 0 && (n < 2 || n > 64) {
+		return fmt.Errorf("agent.runtime_concurrency must be between 2 and 64")
 	}
 	if c.Agent.Timeout <= 0 {
 		return fmt.Errorf("agent.timeout must be > 0")

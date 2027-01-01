@@ -15,10 +15,14 @@ import (
 )
 
 type skillTestCheckpointer struct {
-	text store.RuntimeChatText
+	states   []json.RawMessage
+	progress []store.RuntimeChatText
+	text     store.RuntimeChatText
 }
 
-func (c *skillTestCheckpointer) WriteChatCheckpoint(_ context.Context, _, _ string, _, cursor int64, _ json.RawMessage, text store.RuntimeChatText) (int64, error) {
+func (c *skillTestCheckpointer) WriteChatCheckpoint(_ context.Context, _, _ string, _, cursor int64, state json.RawMessage, text store.RuntimeChatText) (int64, error) {
+	c.states = append(c.states, append(json.RawMessage(nil), state...))
+	c.progress = append(c.progress, text)
 	c.text = text
 	return cursor + 1, nil
 }
@@ -79,11 +83,26 @@ func TestExplicitSkillReachesRuntimeModel(t *testing.T) {
 				ModelID: "test-model", Input: json.RawMessage(`{"mode":"cluster","query":"diagnose","disabledTools":["get_deployment","list_skills","fetch_skill"]}`),
 				Skills: json.RawMessage(`["picked-skill"]`)}
 			result, err := engine.Resume(t.Context(), run, controlclient.RunCheckpoint{State: json.RawMessage(`{}`)})
+			for i, raw := range checkpoints.states {
+				if checkpoints.progress[i].Complete {
+					continue
+				}
+				var state generalState
+				if err := json.Unmarshal(raw, &state); err != nil {
+					t.Fatal(err)
+				}
+				if !state.DisplayProgress || state.Pending != nil || len(state.Messages) != 0 {
+					t.Fatalf("progress must not carry an approval continuation: %s", raw)
+				}
+			}
 			wantStatus, wantText := "succeeded", "runtime reply"
 			if !available {
 				wantStatus, wantText = "failed", "selected Skill disabled"
 			}
-			if err != nil || result.Status != wantStatus || result.Cursor != 1 || checkpoints.text.Text != wantText || !checkpoints.text.Complete {
+			if available && (len(checkpoints.progress) < 3 || checkpoints.progress[0].Activity == "" || !checkpoints.progress[len(checkpoints.progress)-2].Complete || checkpoints.progress[len(checkpoints.progress)-2].Text != "runtime reply" || !checkpoints.text.NoMessage) {
+				t.Fatal("missing activity, completed model message or final state checkpoint")
+			}
+			if err != nil || result.Status != wantStatus || result.Cursor != int64(len(checkpoints.progress)) || checkpoints.text.Text != wantText || !checkpoints.text.Complete {
 				t.Fatalf("result = %+v, text = %+v, err = %v", result, checkpoints.text, err)
 			}
 		})

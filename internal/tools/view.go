@@ -196,7 +196,7 @@ func classifyToolError(message string) string {
 			return code
 		}
 	}
-	if strings.Contains(message, "ACTION_DENIED:") {
+	if message == "target access denied" || message == "invalid execution binding" || message == "invalid request set binding" || strings.Contains(message, "TARGET_ACCESS_DENIED:") || strings.Contains(message, "SCOPE_DENIED:") || strings.Contains(message, "ACTION_DENIED:") {
 		return ErrorScopeDenied
 	}
 	if strings.Contains(message, executor.ErrTargetIsolation.Error()) {

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/k8s-ai/k8s-ai/internal/controlclient"
@@ -13,6 +14,7 @@ import (
 
 const pollBackoff = time.Second
 
+// Engine implementations used by Run must support concurrent independent claims.
 type Engine interface {
 	Resume(context.Context, controlclient.RunClaim, controlclient.RunCheckpoint) (Result, error)
 }
@@ -27,13 +29,24 @@ type Result struct {
 }
 
 type Runner struct {
-	api        *controlclient.Client
-	instance   string
-	engine     Engine
-	capability string
+	api         *controlclient.Client
+	instance    string
+	engine      Engine
+	capability  string
+	concurrency int
 }
 
-func New(api *controlclient.Client, instance string, engine Engine) (*Runner, error) {
+// RunnerOptions bounds the number of active claims in this process. Zero uses four.
+type RunnerOptions struct{ Concurrency int }
+
+func New(api *controlclient.Client, instance string, engine Engine, options ...RunnerOptions) (*Runner, error) {
+	concurrency := 4
+	if len(options) > 0 && options[0].Concurrency != 0 {
+		concurrency = options[0].Concurrency
+	}
+	if concurrency < 2 || concurrency > 64 {
+		return nil, errors.New("runtime concurrency must be between 2 and 64")
+	}
 	if api == nil || !workloadidentity.Identifier(instance) || engine == nil {
 		return nil, errors.New("incomplete Agent Runtime configuration")
 	}
@@ -44,10 +57,25 @@ func New(api *controlclient.Client, instance string, engine Engine) (*Runner, er
 			capability = "agent.chat.skills.v1"
 		}
 	}
-	return &Runner{api: api, instance: instance, engine: engine, capability: capability}, nil
+	return &Runner{api: api, instance: instance, engine: engine, capability: capability, concurrency: concurrency}, nil
 }
 
 func (r *Runner) Run(ctx context.Context) error {
+	var workers sync.WaitGroup
+	// Bounded workers acquire only when they have capacity, through the same
+	// transactional claim and fencing contract as Poll.
+	for i := 0; i < r.concurrency; i++ {
+		worker := *r
+		if i == 0 && r.capability == "agent.chat.skills.v1" {
+			worker.capability = "agent.general.v1"
+		}
+		workers.Add(1)
+		go func() { defer workers.Done(); worker.runWorker(ctx) }()
+	}
+	workers.Wait()
+	return nil
+}
+func (r *Runner) runWorker(ctx context.Context) {
 	for ctx.Err() == nil {
 		worked, err := r.Poll(ctx)
 		if err != nil && ctx.Err() == nil {
@@ -63,7 +91,6 @@ func (r *Runner) Run(ctx context.Context) error {
 		case <-timer.C:
 		}
 	}
-	return nil
 }
 
 // Poll acquires at most one run and loads the current checkpoint before
@@ -80,6 +107,11 @@ func (r *Runner) Poll(ctx context.Context) (bool, error) {
 	if !claim.LeaseUntil.After(time.Now()) {
 		return true, errors.New("runtime claim already expired")
 	}
+	started := time.Now()
+	slog.Info("Runtime run claimed", "run_id", claim.RunID, "generation", claim.ClaimGeneration)
+	defer func() {
+		slog.Info("Runtime run released", "run_id", claim.RunID, "generation", claim.ClaimGeneration, "elapsed_ms", time.Since(started).Milliseconds())
+	}()
 	runCtx, cancel := context.WithCancelCause(ctx)
 	stopRenewal := make(chan struct{})
 	go func() {
@@ -98,6 +130,11 @@ func (r *Runner) Poll(ctx context.Context) (bool, error) {
 		return true, context.Cause(runCtx)
 	}
 	result, err := r.engine.Resume(runCtx, *claim, checkpoint)
+	if err != nil && runCtx.Err() == nil {
+		if chat, ok := r.engine.(*GeneralEngine); ok && claim.OwnerType == "session" {
+			result, err = chat.failChat(runCtx, *claim, err)
+		}
+	}
 	if err != nil {
 		return true, err
 	}

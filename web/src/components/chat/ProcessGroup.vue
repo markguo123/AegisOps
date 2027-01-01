@@ -22,24 +22,25 @@ const props = withDefaults(
   { sessionId: '', reportDone: false, collapseAll: 0, expandAll: 0 },
 )
 const manual = ref<boolean | null>(null)
-const open = computed(() => manual.value ?? !props.completed)
+const open = computed(() => manual.value ?? (!props.completed || props.failed))
 const tools = computed(() => props.items.filter((item) => item.type === 'tool'))
 const issues = computed(
   () =>
     tools.value.filter(
       (item) =>
-        item.type === 'tool' && (item.data.status === 'error' || item.data.status === 'unknown'),
+        item.type === 'tool' && (!['running', 'done'].includes(item.data.status)),
     ).length,
 )
+const current = computed(() => tools.value.find(item => item.data.status === 'running')?.data.shortName)
 </script>
 
 <template>
   <section class="process-group">
     <button class="process-heading" type="button" :aria-expanded="open" @click="manual = !open">
       <span class="caret">{{ open ? '⌄' : '›' }}</span>
-      <span>查看过程</span>
-      <span class="detail">
-        {{ items.length }} 步<template v-if="tools.length"> · {{ tools.length }} 次工具调用</template>
+      <span>{{ current && !completed ? `正在执行 · ${current}` : '查看过程' }}</span>
+      <span v-if="tools.length" class="detail">
+        {{ tools.length }} 次工具调用
       </span>
       <span v-if="issues" class="issues">{{ issues }} 项异常或受限</span>
       <span v-if="failed" class="issues">已中断</span>

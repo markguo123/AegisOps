@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -69,12 +70,17 @@ func (c RuntimeClient) WriteChatCheckpoint(ctx context.Context, runID, commandID
 	if !token(runID) || !token(commandID) || generation <= 0 || expectedCursor < 0 || !json.Valid(state) {
 		return 0, errors.New("invalid chat checkpoint binding")
 	}
+	var legacy *store.RuntimeChatText
+	if text.Message == nil && !text.NoMessage {
+		legacy = &text
+	}
 	raw, err := json.Marshal(struct {
-		Generation     int64                 `json:"claimGeneration"`
-		ExpectedCursor int64                 `json:"expectedCursor"`
-		Checkpoint     json.RawMessage       `json:"checkpoint"`
-		Text           store.RuntimeChatText `json:"chatText"`
-	}{generation, expectedCursor, state, text})
+		Generation     int64                     `json:"claimGeneration"`
+		ExpectedCursor int64                     `json:"expectedCursor"`
+		Checkpoint     json.RawMessage           `json:"checkpoint"`
+		Text           *store.RuntimeChatText    `json:"chatText,omitempty"`
+		Message        *store.RuntimeChatMessage `json:"chatMessage,omitempty"`
+	}{generation, expectedCursor, state, legacy, text.Message})
 	if err != nil {
 		return 0, err
 	}
@@ -84,7 +90,7 @@ func (c RuntimeClient) WriteChatCheckpoint(ctx context.Context, runID, commandID
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, errors.New("chat checkpoint not accepted")
+		return 0, fmt.Errorf("chat checkpoint not accepted (HTTP %d)", resp.StatusCode)
 	}
 	var envelope struct {
 		Data struct {

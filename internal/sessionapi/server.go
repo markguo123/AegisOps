@@ -134,6 +134,7 @@ type Server struct {
 	chat               chatService
 	model              string
 	platform           *service.PlatformAccess
+	runtimeWake        func()
 	runtimeCancel      func(context.Context, string, string) error
 	runtimeDecide      func(context.Context, string, string, string, string, uint64) error
 	remoteSecretReveal func(context.Context, string, string, string, string, string, []string) (map[string][]byte, error)
@@ -198,6 +199,8 @@ func (s *Server) WithOwnerNames(resolve func(context.Context) (map[string]string
 }
 
 func (s *Server) WithPlatformAccess(p *service.PlatformAccess) *Server { s.platform = p; return s }
+
+func (s *Server) SetRuntimeWake(wake func()) { s.runtimeWake = wake }
 
 func (s *Server) WithChatRuntime(cancel func(context.Context, string, string) error) *Server {
 	s.runtimeCancel = cancel
@@ -941,6 +944,8 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if !catchUp() {
 		return
 	}
+	poll := time.NewTicker(time.Second)
+	defer poll.Stop()
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	for {
@@ -964,6 +969,10 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if bytes.HasPrefix(frame, []byte("event: stream.delta\n")) && !write(frame) {
+				return
+			}
+		case <-poll.C:
+			if !catchUp() {
 				return
 			}
 		case <-heartbeat.C:
@@ -1215,6 +1224,9 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeSendDuplicate(w, reservation)
 		return
 	}
+	if s.runtimeWake != nil {
+		s.runtimeWake()
+	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"sessionId": reservation.SessionID, "turnId": reservation.TurnID,
 		"status": reservation.Status, "protocolVersion": sse.ProtocolVersion,
@@ -1305,6 +1317,9 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, status, fmt.Errorf("approval decision was not accepted"))
 		return
+	}
+	if s.runtimeWake != nil {
+		s.runtimeWake()
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"sessionId": id})
 }

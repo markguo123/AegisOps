@@ -16,6 +16,8 @@
 
 ## V5 开发
 
+- [04F 最终整改裁决与 Sol 实施单](architecture/V5/18-V5核心能力复核与1.5-R整改裁决.md)
+
 - [产品与架构总纲](architecture/V5/01-v5.0.0产品与架构总纲.md)
 - [开发计划与进度](architecture/V5/05-v5.0.0开发计划与进度.md) · [大模块验收规则](architecture/V5/05-v5.0.0开发计划与进度.md#v5-大模块验收规则)
 - [控制面与组件职责](architecture/V5/02-Web平台服务拆分与运维控制面.md) · [架构风险](architecture/V5/11-V5架构风险与实施护栏.md) · [工具边界与退役裁决](architecture/V5/17-S3-04工具边界与退役裁决.md)

@@ -5,9 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"log/slog"
+
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/k8s-ai/k8s-ai/internal/agent"
@@ -19,6 +22,7 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/service"
 	"github.com/k8s-ai/k8s-ai/internal/session"
 	"github.com/k8s-ai/k8s-ai/internal/skills"
+	"github.com/k8s-ai/k8s-ai/internal/sse"
 	"github.com/k8s-ai/k8s-ai/internal/store"
 	"github.com/k8s-ai/k8s-ai/internal/tools"
 )
@@ -35,11 +39,60 @@ type GeneralEngine struct {
 
 	// callMu/callParams 记录本次运行内每个逻辑调用已使用的参数摘要，
 	// 用于按 07 报「同一调用参数变化」冲突而不是另起执行。
-	callMu     sync.Mutex
-	callParams map[string]string
+	callMu         sync.Mutex
+	callParams     map[string]string
+	budgetStarted  time.Time
+	budgetDeadline time.Time
+	budgetUsed     time.Duration
+	previewSeq     uint64
+	finalMessage   bool
 }
 
 func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, checkpoint controlclient.RunCheckpoint) (Result, error) {
+	local := &GeneralEngine{API: e.API, Config: e.Config, Checkpoints: e.Checkpoints, budgetStarted: time.Now()}
+	var state generalState
+	if err := json.Unmarshal(checkpoint.State, &state); err != nil {
+		return Result{}, err
+	}
+	limit := 10 * time.Minute
+	if e.Config != nil && e.Config.Agent.Timeout > 0 {
+		limit = e.Config.Agent.Timeout
+	}
+	if state.ActiveMillis < 0 || state.ActiveMillis > int64(limit/time.Millisecond) {
+		return local.failChat(ctx, run, context.DeadlineExceeded)
+	}
+	local.budgetUsed = time.Duration(state.ActiveMillis) * time.Millisecond
+	remaining := limit - local.budgetUsed
+	if remaining <= 0 {
+		return local.failChat(ctx, run, context.DeadlineExceeded)
+	}
+	local.budgetDeadline = time.Now().Add(remaining)
+	closing := time.Minute
+	if e.Config != nil && e.Config.Agent.ClosingWindow > 0 {
+		closing = e.Config.Agent.ClosingWindow
+	}
+	executionCtx, cancel := context.WithTimeout(ctx, remaining+closing+10*time.Second)
+	defer cancel()
+	result, err := local.resume(executionCtx, run, checkpoint)
+	if err != nil && ctx.Err() == nil {
+		return local.failChat(ctx, run, err)
+	}
+	return result, err
+}
+func (e *GeneralEngine) activeMillis() int64 {
+	if e.budgetStarted.IsZero() {
+		return e.budgetUsed.Milliseconds()
+	}
+	return (e.budgetUsed + time.Since(e.budgetStarted)).Milliseconds()
+}
+func (e *GeneralEngine) remainingBudget() time.Duration {
+	if !e.budgetDeadline.IsZero() {
+		return max(time.Millisecond, time.Until(e.budgetDeadline))
+	}
+	return 10 * time.Minute
+}
+func (e *GeneralEngine) resume(ctx context.Context, run controlclient.RunClaim, checkpoint controlclient.RunCheckpoint) (Result, error) {
+
 	var input session.RuntimeChatInput
 	var selectedSkills []string
 	if run.OwnerType != "session" || run.OwnerID == "" || run.GoalID != "" || json.Unmarshal(run.Skills, &selectedSkills) != nil ||
@@ -57,13 +110,18 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 	if result.Status == "succeeded" || result.Status == "failed" {
 		return result, nil
 	}
-	if (checkpoint.Cursor != 0 && input.Mode != session.ModeCluster) || result.Status != "" {
+	if (checkpoint.Cursor != 0 && !state.DisplayProgress && input.Mode != session.ModeCluster) || result.Status != "" {
 		return Result{}, errors.New("invalid General run checkpoint")
+	}
+	// Display-only checkpoints cannot safely replay a partially executed conversation.
+	if checkpoint.Cursor > 0 && state.DisplayProgress {
+		return e.failChat(ctx, run, errors.New("conversation checkpoint has no resumable model history"))
 	}
 	cfg, selected, err := service.ResolveConfiguredModel(e.Config, run.ModelID)
 	if err != nil {
 		return Result{Status: "failed", Summary: "当前会话选择的模型不可用。"}, nil
 	}
+	slog.Info("Runtime model profile selected", "run_id", run.RunID, "generation", run.ClaimGeneration, "profile_id", selected, "stream", cfg.LLM.Stream, "context_window", cfg.Agent.ContextWindow, "max_output", cfg.LLM.MaxTokens)
 	client := llm.New(llm.Options{
 		Endpoint: cfg.LLM.Endpoint, APIKey: cfg.LLM.APIKey, Model: cfg.LLM.Model,
 		Temperature: cfg.LLM.Temperature, MaxTokens: cfg.LLM.MaxTokens, Timeout: cfg.LLM.Timeout,
@@ -138,7 +196,7 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 				input.Query += "\n已选 Skill 当前不可用，请在答复中说明，并报告已有执行回执。"
 			}
 		}
-		if checkpoint.Cursor > 0 && state.Pending == nil && len(state.Messages) == 0 {
+		if checkpoint.Cursor > 0 && !state.DisplayProgress && state.Pending == nil && len(state.Messages) == 0 {
 			observation, progress, err := e.resumeLegacyDeployment(ctx, run, checkpoint)
 			if err != nil || progress.Waiting {
 				return progress, err
@@ -157,6 +215,7 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 	}
 	var continuation []llm.Message
 	var transient *tools.ToolResult
+	var resumed tools.ToolResult
 	unknown := state.UnknownWrite
 	if state.Pending != nil {
 		if state.Pending.Purpose == "secret" {
@@ -168,6 +227,7 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 				}
 				if v.Status == "pending_approval" {
 					state.ApprovalID = item.ApprovalID
+					state.ActiveMillis = e.activeMillis()
 					raw, _ := json.Marshal(state)
 					receipt, er := e.API.WaitForRunApproval(ctx, rand.Text(), run.RunID, run.ClaimGeneration, checkpoint.Cursor, raw)
 					if er != nil {
@@ -176,19 +236,95 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 					if receipt.Status == "waiting" {
 						return Result{Cursor: receipt.Cursor, Waiting: true}, nil
 					}
-					return e.Resume(ctx, run, controlclient.RunCheckpoint{Cursor: receipt.Cursor, State: raw})
+					return e.resume(ctx, run, controlclient.RunCheckpoint{Cursor: receipt.Cursor, State: raw})
 				}
 			}
 		}
-		continuation, transient, unknown, err = e.resumePlatformTool(ctx, run, state)
+		continuation, transient, unknown, err = e.resumePlatformTool(ctx, run, state, &resumed)
 		if err != nil {
-			return Result{}, err
+			return e.failChat(ctx, run, err)
 		}
 		maxIterations = max(1, state.Remaining)
 	}
 	var suspended Result
 	var suspendedState json.RawMessage
+	streamCtx, stopStream := context.WithCancel(ctx)
+	defer stopStream()
+	var streamErr error
+	// Progress cannot resume the model loop. Never retain a consumed approval
+	// continuation in a later display checkpoint.
+	progressState := generalState{DisplayProgress: true}
+	progressCtx := streamCtx
+	writeProgress := func(activity sse.Activity, tool *sse.ToolCall) {
+		if streamErr != nil || suspendedState != nil {
+			return
+		}
+		writeCtx, cancel := context.WithTimeout(progressCtx, 10*time.Second)
+		defer cancel()
+		progressState.ActiveMillis = e.activeMillis()
+		raw, err := json.Marshal(progressState)
+		if err == nil {
+			checkpoint.Cursor, err = e.Checkpoints.WriteChatCheckpoint(writeCtx, run.RunID, rand.Text(), run.ClaimGeneration, checkpoint.Cursor, raw, store.RuntimeChatText{MessageID: "answer-" + run.RunID, PartID: "text-" + run.RunID, Activity: activity, Tool: tool})
+		}
+		if err != nil {
+			streamErr = err
+			stopStream()
+		}
+	}
+	if state.Pending != nil {
+		view := tools.Present(resumed)
+		status := sse.ToolSucceeded
+		if !view.Ok || resumed.ErrorCode != "" {
+			status = sse.ToolFailed
+		}
+		if resumed.ErrorCode == tools.ErrorPolicyDenied {
+			status = sse.ToolDenied
+		}
+		if resumed.ErrorCode == tools.ErrorSubmissionUnknown {
+			status = sse.ToolUnknown
+		}
+		writeProgress(sse.ActivityChecking, &sse.ToolCall{ToolCallID: state.Call.ID, Name: state.Call.Name, Status: status, ResultClass: tools.ResultClass(view), Result: resumed.Text, ErrorCode: resumed.ErrorCode, ExitCode: view.ExitCode, Command: view.Command})
+	}
+	var activity sse.Activity
+	messageFlow := newRuntimeMessageFlow(e, run, func(eventCtx context.Context, text store.RuntimeChatText) error {
+		writeCtx, cancel := context.WithTimeout(eventCtx, 10*time.Second)
+		defer cancel()
+		progressState.ActiveMillis = e.activeMillis()
+		raw, err := json.Marshal(progressState)
+		if err == nil {
+			checkpoint.Cursor, err = e.Checkpoints.WriteChatCheckpoint(writeCtx, run.RunID, rand.Text(), run.ClaimGeneration, checkpoint.Cursor, raw, text)
+		}
+		return err
+	})
+	flow := runtimeTextFlow(func(eventCtx context.Context, event sse.Event) {
+		progressCtx = eventCtx
+		if streamErr != nil {
+			return
+		}
+		switch data := event.Data.(type) {
+		case sse.TurnStatusData:
+			if data.Status == sse.TurnRunning && data.Activity != "" && data.Activity != activity {
+				activity = data.Activity
+				writeProgress(activity, nil)
+			}
+		case sse.ToolUpdatedData:
+			if data.Tool != nil && data.Tool.Status != sse.ToolStarted {
+				activity = sse.ActivityChecking
+				if data.Tool.Status == sse.ToolRunning {
+					activity = sse.ActivityExecuting
+				}
+				writeProgress(activity, data.Tool)
+			}
+		default:
+			if err := messageFlow.emit(eventCtx, event); err != nil {
+				streamErr = err
+				stopStream()
+			}
+		}
+	})
 	ag := agent.New(agent.Options{
+		Flow:               flow,
+		FlowOnly:           true,
 		Continuation:       continuation,
 		ContinuationSecret: transient, ContinuationSecretCallID: state.Call.ID, ContinuationUnknownWrite: unknown,
 		SuspendTool: func(ctx context.Context, call llm.ToolCall, pending tools.DeferredExecution, messages []llm.Message, remaining int) error {
@@ -198,16 +334,19 @@ func (e *GeneralEngine) Resume(ctx context.Context, run controlclient.RunClaim, 
 		},
 		ModelID: selected, LLM: client, Tools: registry, SkillContext: skillContext,
 		Session:      &session.Session{ID: run.OwnerID, Mode: input.Mode, Messages: input.History},
-		MaxToolCalls: cfg.Agent.MaxToolCalls, MaxIterations: maxIterations, Timeout: cfg.Agent.Timeout, ClosingWindow: cfg.Agent.ClosingWindow,
+		MaxToolCalls: cfg.Agent.MaxToolCalls, MaxIterations: maxIterations, Timeout: max(time.Millisecond, e.remainingBudget()), ClosingWindow: cfg.Agent.ClosingWindow,
 		ContextWindow: cfg.Agent.ContextWindow, ModelMaxOutput: cfg.LLM.MaxTokens,
 		HistoryTurns: cfg.Agent.HistoryTurns,
 	})
-	answer, _, err := ag.Chat(ctx, input.Query)
+	answer, _, err := ag.Chat(streamCtx, input.Query)
+	if streamErr != nil {
+		return e.failChat(ctx, run, streamErr)
+	}
 	if errors.Is(err, agent.ErrToolSuspended) {
 		if suspended.Waiting {
 			return suspended, nil
 		}
-		return e.Resume(ctx, run, controlclient.RunCheckpoint{Cursor: suspended.Cursor, State: suspendedState})
+		return e.resume(ctx, run, controlclient.RunCheckpoint{Cursor: suspended.Cursor, State: suspendedState})
 	}
 	if ctx.Err() != nil {
 		return Result{}, context.Cause(ctx)
@@ -240,7 +379,31 @@ func (e *GeneralEngine) finishChat(ctx context.Context, run controlclient.RunCla
 	text := store.RuntimeChatText{
 		MessageID: "answer-" + run.RunID, PartID: "text-" + run.RunID,
 		Text: answer, Complete: true,
+		NoMessage: e.finalMessage,
 	}
 	result.Cursor, err = e.Checkpoints.WriteChatCheckpoint(ctx, run.RunID, rand.Text(), run.ClaimGeneration, cursor, raw, text)
 	return result, err
+}
+
+type runtimeTextFlow func(context.Context, sse.Event)
+
+func (f runtimeTextFlow) Emit(ctx context.Context, event sse.Event) { f(ctx, event) }
+
+// failChat closes the conversation without dispatching or retrying target operations.
+func (e *GeneralEngine) failChat(ctx context.Context, run controlclient.RunClaim, cause error) (Result, error) {
+	if ctx.Err() != nil || e.API == nil || e.Checkpoints == nil {
+		return Result{}, cause
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	latest, err := e.API.ReadCheckpoint(ctx, rand.Text(), run.RunID, run.ClaimGeneration)
+	if err != nil {
+		return Result{}, err
+	}
+	var final generalState
+	if json.Unmarshal(latest.State, &final) == nil && (final.FinalStatus == "succeeded" || final.FinalStatus == "failed") {
+		return Result{Cursor: latest.Cursor, Status: final.FinalStatus, Summary: final.Summary}, nil
+	}
+	const summary = "本轮诊断中断，未能完成全部检查。已取得的结果保留在过程记录中，执行中的操作结果尚未确认，请勿据此重复执行。"
+	return e.finishChat(ctx, run, latest.Cursor, Result{Status: "failed", Summary: summary}, summary)
 }

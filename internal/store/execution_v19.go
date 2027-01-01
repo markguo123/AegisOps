@@ -82,7 +82,7 @@ func (s *dbStore) ClaimCanonicalExecution(ctx context.Context, executorType, wor
 	return s.claimExecution(ctx, executorType, workerID, lease, false)
 }
 
-const recoveryClaimPredicate = "executor_type=? AND lease_until<=? AND (status IN ('running','canceling','needs_review') OR (status='claimed' AND EXISTS (SELECT 1 FROM execution_permits WHERE execution_permits.execution_id=executions.execution_id AND consumed_at IS NOT NULL)))"
+const recoveryClaimPredicate = "executor_type=? AND lease_until<=? AND NOT EXISTS (SELECT 1 FROM execution_results rr WHERE rr.execution_id=executions.execution_id AND rr.result_id LIKE 'reconciliation-%' AND rr.status='needs_review') AND (status IN ('running','canceling','needs_review') OR (status='claimed' AND EXISTS (SELECT 1 FROM execution_permits WHERE execution_permits.execution_id=executions.execution_id AND consumed_at IS NOT NULL)))"
 
 func (s *dbStore) ClaimExecutionRecovery(ctx context.Context, executorType, workerID string, lease time.Duration) (*CanonicalExecutionClaim, error) {
 	return s.claimExecution(ctx, executorType, workerID, lease, true)

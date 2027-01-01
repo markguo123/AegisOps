@@ -24,6 +24,7 @@ import (
 	"github.com/k8s-ai/k8s-ai/internal/cmdplan"
 	"github.com/k8s-ai/k8s-ai/internal/executioncontrol"
 	"github.com/k8s-ai/k8s-ai/internal/executionworker"
+
 	"github.com/k8s-ai/k8s-ai/internal/gatewayresolver"
 	"github.com/k8s-ai/k8s-ai/internal/k8sgateway"
 	"github.com/k8s-ai/k8s-ai/internal/session"
@@ -309,6 +310,21 @@ func configureExecGateway(t *testing.T, env *execE2E, upstream *execE2EUpstream,
 			proxy.ServeHTTP(w, r)
 			return
 		}
+		if r.Header.Get("X-AegisOps-Observe-Exec") == "1" {
+			rec := httptest.NewRecorder()
+			resources.ServeHTTP(rec, r)
+			if rec.Code != http.StatusOK {
+				t.Logf("observation resolver rejected request: HTTP %d, %s", rec.Code, rec.Body.String())
+			}
+			for k, values := range rec.Header() {
+				for _, v := range values {
+					w.Header().Add(k, v)
+				}
+			}
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write(rec.Body.Bytes())
+			return
+		}
 		resources.ServeHTTP(w, r)
 	}))
 	gateway.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: f.h.ca}
@@ -479,7 +495,7 @@ func testRuntimePodExecPersonalApproval(t *testing.T, f *fixture, scenario ...st
 		req.TLS = &tls.ConnectionState{HandshakeComplete: true, PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf, f.ca}}}
 		return req
 	}
-	if res := perform(f.h, call("/internal/v1/runs/claims", "claim", `{"workerId":"runtime1","capabilities":["agent.chat.v1"],"waitSeconds":0}`)); res.Code != 200 {
+	if res := perform(f.h, call("/internal/v1/runs/claims", "claim", `{"workerId":"runtime1","capabilities":["agent.chat.v1"],"leaseSeconds":120,"waitSeconds":0}`)); res.Code != 200 {
 		t.Fatalf("claim: %d %s", res.Code, res.Body)
 	}
 	res := perform(f.h, call("/internal/v1/runs/run/executions", "proposal", `{"claimGeneration":1,"toolCallId":"pod-exec","executionSpec":{"toolName":"kubectl","toolVersion":"2","arguments":{"command":"kubectl exec -n prod api -- ps -ef"}}}`))
